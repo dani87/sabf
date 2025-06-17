@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include "lang.h"
 #include "lexer.h"
 #include "variable_table.h"
@@ -23,10 +24,15 @@ static Value make_checked_int(long long value) {
     return make_int((int)value);
 }
 
+static Value make_checked_float(double value) {
+    return make_float(value);
+}
+
 static Value parse_primary() {
     if (strcmp(current_token.text, "not") == 0) {
         advance();
         Value val = parse_primary();
+        if (val.type == VAL_FLOAT) return make_checked_int(!val.as.f);
         return make_checked_int(!val.as.i);
     }
 
@@ -35,6 +41,7 @@ static Value parse_primary() {
         advance();
         Value val = parse_primary();
         if (unary_op == TOK_MINUS) {
+            if (val.type == VAL_FLOAT) return make_checked_float(-val.as.f);
             return make_checked_int(-val.as.i);
         } else if (unary_op == TOK_BITNOT) {
             return make_checked_int(~val.as.i);
@@ -55,10 +62,17 @@ static Value parse_primary() {
     }
 
     if (current_token.type == TOK_NUMBER) {
-        long long parsed = atoll(current_token.text);
-        Value val = make_checked_int(parsed);
-        advance();
-        return val;
+        if (strchr(current_token.text, '.')) {
+            double parsed = atof(current_token.text);
+            Value val = make_checked_float(parsed);
+            advance();
+            return val;
+        } else {
+            long long parsed = atoll(current_token.text);
+            Value val = make_checked_int(parsed);
+            advance();
+            return val;
+        }
     } else if (current_token.type == TOK_IDENTIFIER) {
         Value val = get_var(current_token.text);
         advance();
@@ -76,11 +90,17 @@ static Value parse_power() {
         advance();
         Value right = parse_primary();
 
-        long long result = 1;
-        for (int i = 0; i < right.as.i; ++i) {
-            result *= left.as.i;
+        if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+            double result = pow((left.type == VAL_FLOAT ? left.as.f : left.as.i),
+                                (right.type == VAL_FLOAT ? right.as.f : right.as.i));
+            left = make_checked_float(result);
+        } else {
+            long long result = 1;
+            for (int i = 0; i < right.as.i; ++i) {
+                result *= left.as.i;
+            }
+            left = make_checked_int(result);
         }
-        left = make_checked_int(result);
     }
 
     return left;
@@ -96,14 +116,23 @@ static Value parse_factor() {
         Value right = parse_power();
 
         if (op == TOK_STAR) {
-            left = make_checked_int((long long)left.as.i * right.as.i);
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
+                left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) *
+                                          (right.type == VAL_FLOAT ? right.as.f : right.as.i));
+            else
+                left = make_checked_int((long long)left.as.i * right.as.i);
         } else if (op == TOK_SLASH) {
-            if (right.as.i == 0) {
+            double divisor = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+            if (divisor == 0.0) {
                 fprintf(stderr, "Division by zero\n");
                 exit(1);
             }
-            left = make_checked_int(left.as.i / right.as.i);
+            left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) / divisor);
         } else if (op == TOK_PERCENT) {
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+                fprintf(stderr, "Modulo not supported on floats\n");
+                exit(1);
+            }
             if (right.as.i == 0) {
                 fprintf(stderr, "Modulo by zero\n");
                 exit(1);
@@ -114,7 +143,13 @@ static Value parse_factor() {
                 fprintf(stderr, "Floor division by zero\n");
                 exit(1);
             }
-            left = make_checked_int(left.as.i / right.as.i);
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+                double lhs = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
+                double rhs = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+                left = make_checked_float(floor(lhs / rhs));
+            } else {
+                left = make_checked_int(left.as.i / right.as.i);
+            }
         }
     }
 
@@ -130,9 +165,17 @@ static Value parse_term() {
         Value right = parse_factor();
 
         if (op == TOK_PLUS) {
-            left = make_checked_int((long long)left.as.i + right.as.i);
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
+                left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) +
+                                          (right.type == VAL_FLOAT ? right.as.f : right.as.i));
+            else
+                left = make_checked_int((long long)left.as.i + right.as.i);
         } else {
-            left = make_checked_int((long long)left.as.i - right.as.i);
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
+                left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) -
+                                          (right.type == VAL_FLOAT ? right.as.f : right.as.i));
+            else
+                left = make_checked_int((long long)left.as.i - right.as.i);
         }
     }
 
@@ -146,6 +189,11 @@ static Value parse_shifts() {
         int op = current_token.type;
         advance();
         Value right = parse_term();
+
+        if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+            fprintf(stderr, "Bitwise shift not supported on floats\n");
+            exit(1);
+        }
 
         if (op == TOK_SHL) {
             left = make_checked_int((long long)left.as.i << right.as.i);
@@ -164,6 +212,11 @@ static Value parse_bitwise() {
         int op = current_token.type;
         advance();
         Value right = parse_shifts();
+
+        if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+            fprintf(stderr, "Bitwise operations not supported on floats\n");
+            exit(1);
+        }
 
         if (op == TOK_AMPERSAND) {
             left = make_checked_int((long long)left.as.i & right.as.i);

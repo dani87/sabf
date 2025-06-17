@@ -56,9 +56,14 @@ Token next_token() {
         tok.type = TOK_NUMBER;
         char *start = src;
         while (isdigit(*src)) src++;
-        strncpy(tok.text, start, src - start);
-        tok.text[src - start] = '\0';
-        tok.line = line;
+        if (*src == '.') {
+            src++; // consume dot
+            while (isdigit(*src)) src++;
+        }
+        int len = src - start;
+        if (len >= sizeof(tok.text)) len = sizeof(tok.text) - 1;
+        strncpy(tok.text, start, len);
+        tok.text[len] = '\0';
         return tok;
     }
 

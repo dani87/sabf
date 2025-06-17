@@ -9,6 +9,10 @@ Value make_int(int i) {
     Value v; v.type = VAL_INT; v.as.i = i; return v;
 }
 
+Value make_float(double f) {
+    Value v; v.type = VAL_FLOAT; v.as.f = f; return v;
+}
+
 Value make_string(const char *s) {
     Value v; v.type = VAL_STRING; v.as.s = strdup(s); return v;
 }
@@ -22,8 +26,11 @@ void print_value(Value v) {
         case VAL_INT:
             printf("%d\n", v.as.i);
             break;
+        case VAL_FLOAT:
+            printf("%g\n", v.as.f);
+            break;
         case VAL_STRING:
-            fwrite(v.as.s, 1, strlen(v.as.s), stdout); // print raw string (respects embedded \n)
+            fwrite(v.as.s, 1, strlen(v.as.s), stdout);
             printf("\n");
             break;
         case VAL_NIL:
