@@ -21,6 +21,17 @@ static Value parse_primary() {
         return make_int(!val.as.i);
     }
 
+    if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS) {
+        int unary_op = current_token.type;
+        advance();
+        Value val = parse_primary();
+        if (unary_op == TOK_MINUS) {
+            return make_int(-val.as.i);
+        } else {
+            return val;
+        }
+    }
+
     if (current_token.type == TOK_LPAREN) {
         advance();
         Value val = parse_expression();
@@ -46,22 +57,52 @@ static Value parse_primary() {
     }
 }
 
-static Value parse_factor() {
+static Value parse_power() {
     Value left = parse_primary();
 
-    while (current_token.type == TOK_STAR || current_token.type == TOK_SLASH) {
-        int op = current_token.type;
+    while (current_token.type == TOK_POW) {
         advance();
         Value right = parse_primary();
 
+        int result = 1;
+        for (int i = 0; i < right.as.i; ++i) {
+            result *= left.as.i;
+        }
+        left = make_int(result);
+    }
+
+    return left;
+}
+
+static Value parse_factor() {
+    Value left = parse_power();
+
+    while (current_token.type == TOK_STAR || current_token.type == TOK_SLASH ||
+           current_token.type == TOK_PERCENT || current_token.type == TOK_FLOORDIV) {
+        int op = current_token.type;
+        advance();
+        Value right = parse_power();
+
         if (op == TOK_STAR) {
             left = make_int(left.as.i * right.as.i);
-        } else {
+        } else if (op == TOK_SLASH) {
             if (right.as.i == 0) {
                 fprintf(stderr, "Division by zero\n");
                 exit(1);
             }
             left = make_int(left.as.i / right.as.i);
+        } else if (op == TOK_PERCENT) {
+            if (right.as.i == 0) {
+                fprintf(stderr, "Modulo by zero\n");
+                exit(1);
+            }
+            left = make_int(left.as.i % right.as.i);
+        } else if (op == TOK_FLOORDIV) {
+            if (right.as.i == 0) {
+                fprintf(stderr, "Floor division by zero\n");
+                exit(1);
+            }
+            left = make_int(left.as.i / right.as.i);  // Integer division
         }
     }
 
@@ -90,10 +131,12 @@ static Value parse_comparison() {
     Value left = parse_term();
 
     if (current_token.type == TOK_EQEQ || current_token.type == TOK_LT ||
-        current_token.type == TOK_GT || current_token.type == TOK_NEQ) {
+        current_token.type == TOK_GT || current_token.type == TOK_NEQ ||
+        current_token.type == TOK_LE || current_token.type == TOK_GE) {
 
         while (current_token.type == TOK_EQEQ || current_token.type == TOK_LT ||
-               current_token.type == TOK_GT || current_token.type == TOK_NEQ) {
+               current_token.type == TOK_GT || current_token.type == TOK_NEQ ||
+               current_token.type == TOK_LE || current_token.type == TOK_GE) {
 
             int op = current_token.type;
             advance();
@@ -102,9 +145,11 @@ static Value parse_comparison() {
             int cmp_result = 0;
             switch (op) {
                 case TOK_EQEQ: cmp_result = left.as.i == right.as.i; break;
-                case TOK_LT:   cmp_result = left.as.i < right.as.i;  break;
-                case TOK_GT:   cmp_result = left.as.i > right.as.i;  break;
+                case TOK_LT:   cmp_result = left.as.i <  right.as.i; break;
+                case TOK_GT:   cmp_result = left.as.i >  right.as.i; break;
                 case TOK_NEQ:  cmp_result = left.as.i != right.as.i; break;
+                case TOK_LE:   cmp_result = left.as.i <= right.as.i; break;
+                case TOK_GE:   cmp_result = left.as.i >= right.as.i; break;
             }
 
             if (!cmp_result) return make_int(0);

@@ -73,10 +73,26 @@ Token next_token() {
         return tok;
     }
 
+    if (*src == '*' && *(src + 1) == '*') {
+        tok.type = TOK_POW;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
+        return tok;
+    }
+
     if (*src == '*') {
         tok.type = TOK_STAR;
         tok.text[0] = *src++;
         tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '/' && *(src + 1) == '/') {
+        tok.type = TOK_FLOORDIV;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
         return tok;
     }
 
@@ -87,8 +103,31 @@ Token next_token() {
         return tok;
     }
 
+    if (*src == '%' ) {
+        tok.type = TOK_PERCENT;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
     if (*src == '=' && *(src + 1) == '=') {
         tok.type = TOK_EQEQ;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
+        return tok;
+    }
+
+    if (*src == '<' && *(src + 1) == '=') {
+        tok.type = TOK_LE;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
+        return tok;
+    }
+
+    if (*src == '>' && *(src + 1) == '=') {
+        tok.type = TOK_GE;
         tok.text[0] = *src++;
         tok.text[1] = *src++;
         tok.text[2] = '\0';
