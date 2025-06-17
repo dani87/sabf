@@ -1,0 +1,52 @@
+# This is a comment
+print(2 + 3)          # 5
+print(10 - 4)         # 6
+print(6 * 7)          # 42
+print(8 / 2)          # 4
+print("Hello from SABF")  # Hello from SABF
+
+a = 5
+b = a + 3
+c = b - 2
+d = c * 4
+e = d / 2
+print(e)              # 12
+
+x = 42
+y = 42
+z = x == y
+print(z)              # 1
+
+print(5 == 5)         # 1
+print(6 == 7)         # 0
+print(4 + 5 - 2 * 3)  # 3
+
+print(3 < 4)          # 1
+print(4 < 4)          # 0
+print(5 > 2)          # 1
+print(5 > 5)          # 0
+print(10 != 10)       # 0
+print(10 != 9)        # 1
+
+m = 15
+n = 20
+print(m < n)          # 1
+print(m > n)          # 0
+print(m != n)         # 1
+
+x = 5
+print(1 < x < 10)     # 1
+print(1 < x < 4)      # 0
+print(3 < x == 5)     # 1
+print(3 < x != 6)     # 1
+print(3 < x == 6)     # 0
+
+print(1 < 2 and 2 < 3)  # 1
+print(1 < 2 and 2 > 3)  # 0
+print(1 < 2 or 2 > 3)   # 1
+print(1 > 2 or 2 > 3)   # 0
+
+print(not 0)  # 1
+print(not 1)  # 0
+print(not (3 < 2))  # 1
+

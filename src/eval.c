@@ -1,0 +1,191 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include "lang.h"
+#include "lexer.h"
+#include "variable_table.h"
+
+static Token current_token;
+
+static void advance() {
+    current_token = next_token();
+}
+
+static Value parse_expression();  // Forward declaration
+
+static Value parse_primary() {
+    if (strcmp(current_token.text, "not") == 0) {
+        advance();
+        Value val = parse_primary();
+        return make_int(!val.as.i);
+    }
+
+    if (current_token.type == TOK_LPAREN) {
+        advance();
+        Value val = parse_expression();
+        if (current_token.type != TOK_RPAREN) {
+            fprintf(stderr, "Expected ')'\n");
+            exit(1);
+        }
+        advance();
+        return val;
+    }
+
+    if (current_token.type == TOK_NUMBER) {
+        Value val = make_int(atoi(current_token.text));
+        advance();
+        return val;
+    } else if (current_token.type == TOK_IDENTIFIER) {
+        Value val = get_var(current_token.text);
+        advance();
+        return val;
+    } else {
+        fprintf(stderr, "Expected number or variable in expression\n");
+        exit(1);
+    }
+}
+
+static Value parse_factor() {
+    Value left = parse_primary();
+
+    while (current_token.type == TOK_STAR || current_token.type == TOK_SLASH) {
+        int op = current_token.type;
+        advance();
+        Value right = parse_primary();
+
+        if (op == TOK_STAR) {
+            left = make_int(left.as.i * right.as.i);
+        } else {
+            if (right.as.i == 0) {
+                fprintf(stderr, "Division by zero\n");
+                exit(1);
+            }
+            left = make_int(left.as.i / right.as.i);
+        }
+    }
+
+    return left;
+}
+
+static Value parse_term() {
+    Value left = parse_factor();
+
+    while (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS) {
+        int op = current_token.type;
+        advance();
+        Value right = parse_factor();
+
+        if (op == TOK_PLUS) {
+            left = make_int(left.as.i + right.as.i);
+        } else {
+            left = make_int(left.as.i - right.as.i);
+        }
+    }
+
+    return left;
+}
+
+static Value parse_comparison() {
+    Value left = parse_term();
+
+    if (current_token.type == TOK_EQEQ || current_token.type == TOK_LT ||
+        current_token.type == TOK_GT || current_token.type == TOK_NEQ) {
+
+        while (current_token.type == TOK_EQEQ || current_token.type == TOK_LT ||
+               current_token.type == TOK_GT || current_token.type == TOK_NEQ) {
+
+            int op = current_token.type;
+            advance();
+            Value right = parse_term();
+
+            int cmp_result = 0;
+            switch (op) {
+                case TOK_EQEQ: cmp_result = left.as.i == right.as.i; break;
+                case TOK_LT:   cmp_result = left.as.i < right.as.i;  break;
+                case TOK_GT:   cmp_result = left.as.i > right.as.i;  break;
+                case TOK_NEQ:  cmp_result = left.as.i != right.as.i; break;
+            }
+
+            if (!cmp_result) return make_int(0);
+
+            left = right;
+        }
+
+        return make_int(1);
+    }
+
+    return left;
+}
+
+static Value parse_logical() {
+    Value left = parse_comparison();
+
+    while (strcmp(current_token.text, "and") == 0 || strcmp(current_token.text, "or") == 0) {
+        int is_and = strcmp(current_token.text, "and") == 0;
+        advance();
+        Value right = parse_comparison();
+
+        if (is_and) {
+            left = make_int((left.as.i != 0) && (right.as.i != 0));
+        } else {
+            left = make_int((left.as.i != 0) || (right.as.i != 0));
+        }
+    }
+
+    return left;
+}
+
+static Value parse_expression() {
+    return parse_logical();
+}
+
+void interpret(const char *source) {
+    set_source((char *)source);
+    advance();
+    while (current_token.type != TOK_EOF) {
+        if (current_token.type == TOK_NEWLINE) {
+            advance();
+            continue;
+        }
+        if (current_token.type == TOK_PRINT) {
+            advance();
+            if (current_token.type != TOK_LPAREN) { fprintf(stderr, "Expected '('\n"); exit(1); }
+            advance();
+            Value val;
+            if (current_token.type == TOK_STRING) {
+                val = make_string(current_token.text);
+                advance();
+            } else {
+                val = parse_expression();
+            }
+            if (current_token.type != TOK_RPAREN) { fprintf(stderr, "Expected ')'\n"); exit(1); }
+            advance();
+            print_value(val);
+        } else if (current_token.type == TOK_IDENTIFIER) {
+            char var_name[64];
+            strncpy(var_name, current_token.text, sizeof(var_name));
+            advance();
+            if (current_token.type == TOK_ASSIGN) {
+                advance();
+                Value val;
+                if (current_token.type == TOK_STRING) {
+                    val = make_string(current_token.text);
+                    advance();
+                } else {
+                    val = parse_expression();
+                }
+                set_var(var_name, val);
+            } else {
+                fprintf(stderr, "Expected '=' after identifier\n");
+                exit(1);
+            }
+        } else {
+            if (strlen(current_token.text) == 0)
+                fprintf(stderr, "Unexpected token of type %d\n", current_token.type);
+            else
+                fprintf(stderr, "Unexpected token: %s\n", current_token.text);
+            exit(1);
+        }
+    }
+}

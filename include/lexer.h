@@ -1,0 +1,22 @@
+#ifndef LEXER_H
+#define LEXER_H
+
+#define MAX_TOK_LEN 64
+
+typedef enum {
+    TOK_EOF, TOK_DEF, TOK_IF, TOK_ELSE, TOK_RETURN,
+    TOK_IDENTIFIER, TOK_NUMBER, TOK_STRING,
+    TOK_LPAREN, TOK_RPAREN, TOK_COLON, TOK_NEWLINE, TOK_INDENT, TOK_DEDENT,
+    TOK_ASSIGN, TOK_PRINT, TOK_PLUS,
+    TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_EQEQ, TOK_LT, TOK_GT, TOK_NEQ
+} TokenType;
+
+typedef struct {
+    TokenType type;
+    char text[MAX_TOK_LEN];
+} Token;
+
+Token next_token();
+void set_source(char *input);
+
+#endif // LEXER_H
