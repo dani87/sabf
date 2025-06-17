@@ -16,6 +16,7 @@ typedef enum {
 typedef struct {
     TokenType type;
     char text[MAX_TOK_LEN];
+    int line;
 } Token;
 
 Token next_token();

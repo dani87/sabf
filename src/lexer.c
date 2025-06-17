@@ -5,6 +5,7 @@
 #include "lexer.h"
 
 char *src;
+static int line = 1;  // Global line counter
 
 Token next_token() {
     while (*src == ' ' || *src == '\t') src++;
@@ -15,7 +16,7 @@ Token next_token() {
         return next_token(); // Resume after comment
     }
 
-    Token tok = { TOK_EOF, "" };
+    Token tok = { TOK_EOF, "", line };
     if (*src == '\0') return tok;
 
     if (strncmp(src, "def", 3) == 0 && !isalnum(src[3])) {
@@ -30,7 +31,7 @@ Token next_token() {
 
     if (*src == '"') {
         tok.type = TOK_STRING;
-        src++; // skip opening quote
+        src++;
         char *dst = tok.text;
         while (*src && *src != '"') {
             if (*src == '\\') {
@@ -45,8 +46,9 @@ Token next_token() {
                 *dst++ = *src++;
             }
         }
-        if (*src == '"') src++; // skip closing quote
+        if (*src == '"') src++;
         *dst = '\0';
+        tok.line = line;
         return tok;
     }
 
@@ -56,182 +58,40 @@ Token next_token() {
         while (isdigit(*src)) src++;
         strncpy(tok.text, start, src - start);
         tok.text[src - start] = '\0';
+        tok.line = line;
         return tok;
     }
 
-    if (*src == '+') {
-        tok.type = TOK_PLUS;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '-') {
-        tok.type = TOK_MINUS;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '*' && *(src + 1) == '*') {
-        tok.type = TOK_POW;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '*') {
-        tok.type = TOK_STAR;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '/' && *(src + 1) == '/') {
-        tok.type = TOK_FLOORDIV;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '/') {
-        tok.type = TOK_SLASH;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '%' ) {
-        tok.type = TOK_PERCENT;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '&') {
-        tok.type = TOK_AMPERSAND;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '|') {
-        tok.type = TOK_PIPE;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '^') {
-        tok.type = TOK_CARET;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '~') {
-        tok.type = TOK_BITNOT;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '<' && *(src + 1) == '<') {
-        tok.type = TOK_SHL;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '>' && *(src + 1) == '>') {
-        tok.type = TOK_SHR;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '=' && *(src + 1) == '=') {
-        tok.type = TOK_EQEQ;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '<' && *(src + 1) == '=') {
-        tok.type = TOK_LE;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '>' && *(src + 1) == '=') {
-        tok.type = TOK_GE;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '<') {
-        tok.type = TOK_LT;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '>' ) {
-        tok.type = TOK_GT;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '!' && *(src + 1) == '=') {
-        tok.type = TOK_NEQ;
-        tok.text[0] = *src++;
-        tok.text[1] = *src++;
-        tok.text[2] = '\0';
-        return tok;
-    }
-
-    if (*src == '(') {
-        tok.type = TOK_LPAREN;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == ')') {
-        tok.type = TOK_RPAREN;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == ':') {
-        tok.type = TOK_COLON;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '=') {
-        tok.type = TOK_ASSIGN;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
+    if (*src == '+') { tok.type = TOK_PLUS; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '-') { tok.type = TOK_MINUS; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '*' && *(src + 1) == '*') { tok.type = TOK_POW; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '*') { tok.type = TOK_STAR; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '/' && *(src + 1) == '/') { tok.type = TOK_FLOORDIV; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '/') { tok.type = TOK_SLASH; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '%') { tok.type = TOK_PERCENT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '&') { tok.type = TOK_AMPERSAND; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '|') { tok.type = TOK_PIPE; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '^') { tok.type = TOK_CARET; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '~') { tok.type = TOK_BITNOT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '<' && *(src + 1) == '<') { tok.type = TOK_SHL; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '>' && *(src + 1) == '>') { tok.type = TOK_SHR; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '=' && *(src + 1) == '=') { tok.type = TOK_EQEQ; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '<' && *(src + 1) == '=') { tok.type = TOK_LE; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '>' && *(src + 1) == '=') { tok.type = TOK_GE; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '<') { tok.type = TOK_LT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '>') { tok.type = TOK_GT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '!' && *(src + 1) == '=') { tok.type = TOK_NEQ; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
+    if (*src == '(') { tok.type = TOK_LPAREN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == ')') { tok.type = TOK_RPAREN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == ':') { tok.type = TOK_COLON; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == '=') { tok.type = TOK_ASSIGN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
 
     if (*src == '\n') {
         tok.type = TOK_NEWLINE;
         tok.text[0] = *src++;
         tok.text[1] = '\0';
+        line++;  // Increment line counter
+        tok.line = line;
         return tok;
     }
 
@@ -241,6 +101,7 @@ Token next_token() {
         while (isalnum(*src) || *src == '_') src++;
         strncpy(tok.text, start, src - start);
         tok.text[src - start] = '\0';
+        tok.line = line;
         return tok;
     }
 
@@ -250,4 +111,5 @@ Token next_token() {
 
 void set_source(char *input) {
     src = input;
+    line = 1;
 }

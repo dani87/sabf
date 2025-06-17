@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include "lang.h"
 #include "lexer.h"
 #include "variable_table.h"
@@ -14,11 +15,19 @@ static void advance() {
 
 static Value parse_expression();  // Forward declaration
 
+static Value make_checked_int(long long value) {
+    if (value > INT_MAX || value < INT_MIN) {
+        fprintf(stderr, "Integer overflow on line %d\n", current_token.line);
+        exit(1);
+    }
+    return make_int((int)value);
+}
+
 static Value parse_primary() {
     if (strcmp(current_token.text, "not") == 0) {
         advance();
         Value val = parse_primary();
-        return make_int(!val.as.i);
+        return make_checked_int(!val.as.i);
     }
 
     if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS || current_token.type == TOK_BITNOT) {
@@ -26,9 +35,9 @@ static Value parse_primary() {
         advance();
         Value val = parse_primary();
         if (unary_op == TOK_MINUS) {
-            return make_int(-val.as.i);
+            return make_checked_int(-val.as.i);
         } else if (unary_op == TOK_BITNOT) {
-            return make_int(~val.as.i);
+            return make_checked_int(~val.as.i);
         } else {
             return val;
         }
@@ -46,7 +55,8 @@ static Value parse_primary() {
     }
 
     if (current_token.type == TOK_NUMBER) {
-        Value val = make_int(atoi(current_token.text));
+        long long parsed = atoll(current_token.text);
+        Value val = make_checked_int(parsed);
         advance();
         return val;
     } else if (current_token.type == TOK_IDENTIFIER) {
@@ -66,11 +76,11 @@ static Value parse_power() {
         advance();
         Value right = parse_primary();
 
-        int result = 1;
+        long long result = 1;
         for (int i = 0; i < right.as.i; ++i) {
             result *= left.as.i;
         }
-        left = make_int(result);
+        left = make_checked_int(result);
     }
 
     return left;
@@ -86,25 +96,25 @@ static Value parse_factor() {
         Value right = parse_power();
 
         if (op == TOK_STAR) {
-            left = make_int(left.as.i * right.as.i);
+            left = make_checked_int((long long)left.as.i * right.as.i);
         } else if (op == TOK_SLASH) {
             if (right.as.i == 0) {
                 fprintf(stderr, "Division by zero\n");
                 exit(1);
             }
-            left = make_int(left.as.i / right.as.i);
+            left = make_checked_int(left.as.i / right.as.i);
         } else if (op == TOK_PERCENT) {
             if (right.as.i == 0) {
                 fprintf(stderr, "Modulo by zero\n");
                 exit(1);
             }
-            left = make_int(left.as.i % right.as.i);
+            left = make_checked_int(left.as.i % right.as.i);
         } else if (op == TOK_FLOORDIV) {
             if (right.as.i == 0) {
                 fprintf(stderr, "Floor division by zero\n");
                 exit(1);
             }
-            left = make_int(left.as.i / right.as.i);
+            left = make_checked_int(left.as.i / right.as.i);
         }
     }
 
@@ -120,9 +130,9 @@ static Value parse_term() {
         Value right = parse_factor();
 
         if (op == TOK_PLUS) {
-            left = make_int(left.as.i + right.as.i);
+            left = make_checked_int((long long)left.as.i + right.as.i);
         } else {
-            left = make_int(left.as.i - right.as.i);
+            left = make_checked_int((long long)left.as.i - right.as.i);
         }
     }
 
@@ -138,9 +148,9 @@ static Value parse_shifts() {
         Value right = parse_term();
 
         if (op == TOK_SHL) {
-            left = make_int(left.as.i << right.as.i);
+            left = make_checked_int((long long)left.as.i << right.as.i);
         } else if (op == TOK_SHR) {
-            left = make_int(left.as.i >> right.as.i);
+            left = make_checked_int((long long)left.as.i >> right.as.i);
         }
     }
 
@@ -156,11 +166,11 @@ static Value parse_bitwise() {
         Value right = parse_shifts();
 
         if (op == TOK_AMPERSAND) {
-            left = make_int(left.as.i & right.as.i);
+            left = make_checked_int((long long)left.as.i & right.as.i);
         } else if (op == TOK_PIPE) {
-            left = make_int(left.as.i | right.as.i);
+            left = make_checked_int((long long)left.as.i | right.as.i);
         } else if (op == TOK_CARET) {
-            left = make_int(left.as.i ^ right.as.i);
+            left = make_checked_int((long long)left.as.i ^ right.as.i);
         }
     }
 
@@ -192,12 +202,12 @@ static Value parse_comparison() {
                 case TOK_GE:   cmp_result = left.as.i >= right.as.i; break;
             }
 
-            if (!cmp_result) return make_int(0);
+            if (!cmp_result) return make_checked_int(0);
 
             left = right;
         }
 
-        return make_int(1);
+        return make_checked_int(1);
     }
 
     return left;
@@ -212,9 +222,9 @@ static Value parse_logical() {
         Value right = parse_comparison();
 
         if (is_and) {
-            left = make_int((left.as.i != 0) && (right.as.i != 0));
+            left = make_checked_int((left.as.i != 0) && (right.as.i != 0));
         } else {
-            left = make_int((left.as.i != 0) || (right.as.i != 0));
+            left = make_checked_int((left.as.i != 0) || (right.as.i != 0));
         }
     }
 
