@@ -110,6 +110,50 @@ Token next_token() {
         return tok;
     }
 
+    if (*src == '&') {
+        tok.type = TOK_AMPERSAND;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '|') {
+        tok.type = TOK_PIPE;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '^') {
+        tok.type = TOK_CARET;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '~') {
+        tok.type = TOK_BITNOT;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '<' && *(src + 1) == '<') {
+        tok.type = TOK_SHL;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
+        return tok;
+    }
+
+    if (*src == '>' && *(src + 1) == '>') {
+        tok.type = TOK_SHR;
+        tok.text[0] = *src++;
+        tok.text[1] = *src++;
+        tok.text[2] = '\0';
+        return tok;
+    }
+
     if (*src == '=' && *(src + 1) == '=') {
         tok.type = TOK_EQEQ;
         tok.text[0] = *src++;

@@ -21,12 +21,14 @@ static Value parse_primary() {
         return make_int(!val.as.i);
     }
 
-    if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS) {
+    if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS || current_token.type == TOK_BITNOT) {
         int unary_op = current_token.type;
         advance();
         Value val = parse_primary();
         if (unary_op == TOK_MINUS) {
             return make_int(-val.as.i);
+        } else if (unary_op == TOK_BITNOT) {
+            return make_int(~val.as.i);
         } else {
             return val;
         }
@@ -102,7 +104,7 @@ static Value parse_factor() {
                 fprintf(stderr, "Floor division by zero\n");
                 exit(1);
             }
-            left = make_int(left.as.i / right.as.i);  // Integer division
+            left = make_int(left.as.i / right.as.i);
         }
     }
 
@@ -127,8 +129,46 @@ static Value parse_term() {
     return left;
 }
 
-static Value parse_comparison() {
+static Value parse_shifts() {
     Value left = parse_term();
+
+    while (current_token.type == TOK_SHL || current_token.type == TOK_SHR) {
+        int op = current_token.type;
+        advance();
+        Value right = parse_term();
+
+        if (op == TOK_SHL) {
+            left = make_int(left.as.i << right.as.i);
+        } else if (op == TOK_SHR) {
+            left = make_int(left.as.i >> right.as.i);
+        }
+    }
+
+    return left;
+}
+
+static Value parse_bitwise() {
+    Value left = parse_shifts();
+
+    while (current_token.type == TOK_AMPERSAND || current_token.type == TOK_PIPE || current_token.type == TOK_CARET) {
+        int op = current_token.type;
+        advance();
+        Value right = parse_shifts();
+
+        if (op == TOK_AMPERSAND) {
+            left = make_int(left.as.i & right.as.i);
+        } else if (op == TOK_PIPE) {
+            left = make_int(left.as.i | right.as.i);
+        } else if (op == TOK_CARET) {
+            left = make_int(left.as.i ^ right.as.i);
+        }
+    }
+
+    return left;
+}
+
+static Value parse_comparison() {
+    Value left = parse_bitwise();
 
     if (current_token.type == TOK_EQEQ || current_token.type == TOK_LT ||
         current_token.type == TOK_GT || current_token.type == TOK_NEQ ||
@@ -140,7 +180,7 @@ static Value parse_comparison() {
 
             int op = current_token.type;
             advance();
-            Value right = parse_term();
+            Value right = parse_bitwise();
 
             int cmp_result = 0;
             switch (op) {
