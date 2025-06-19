@@ -33,6 +33,15 @@ void print_value(Value v) {
             fwrite(v.as.s, 1, strlen(v.as.s), stdout);
             printf("\n");
             break;
+        case VAL_LIST:
+            printf("[");
+            for (int i = 0; i < v.as.list->count; ++i) {
+                print_value(v.as.list->items[i]);
+                if (i < v.as.list->count - 1)
+                    printf(", ");
+            }
+            printf("]\n");
+            break;
         case VAL_NIL:
             printf("nil\n");
             break;

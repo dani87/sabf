@@ -73,6 +73,12 @@ static Value parse_primary() {
         return val;
     }
 
+    if (current_token.type == TOK_STRING) {
+        Value val = make_string(current_token.text);
+        advance();
+        return val;
+    }
+
     if (current_token.type == TOK_NUMBER) {
         if (strchr(current_token.text, '.')) {
             float parsed = atof(current_token.text);
@@ -297,8 +303,53 @@ static Value parse_logical() {
     return left;
 }
 
+static Value parse_containment() {
+    Value left = parse_logical();
+
+    while (current_token.type == TOK_IN || current_token.type == TOK_NOTIN) {
+        int is_not = (current_token.type == TOK_NOTIN);
+        advance();
+        Value container = parse_logical();
+
+        int result = 0;
+
+        // Basic containment check logic for string and list
+        if (container.type == VAL_STRING && left.type == VAL_STRING) {
+            result = strstr(container.as.s, left.as.s) != NULL;
+        } else if (container.type == VAL_LIST) {
+            for (int i = 0; i < container.as.list->count; ++i) {
+                if (container.as.list->items[i].type == left.type) {
+                    if (left.type == VAL_FLOAT) {
+                        if (FLOAT_EQ(left.as.f, container.as.list->items[i].as.f)) {
+                            result = 1;
+                            break;
+                        }
+                    } else if (left.type == VAL_INT) {
+                        if (left.as.i == container.as.list->items[i].as.i) {
+                            result = 1;
+                            break;
+                        }
+                    } else if (left.type == VAL_STRING) {
+                        if (strcmp(left.as.s, container.as.list->items[i].as.s) == 0) {
+                            result = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            fprintf(stderr, "Unsupported containment operation\n");
+            exit(1);
+        }
+
+        left = make_checked_int(is_not ? !result : result);
+    }
+
+    return left;
+}
+
 static Value parse_expression() {
-    return parse_logical();
+    return parse_containment();
 }
 
 void interpret(const char *source) {
@@ -313,13 +364,7 @@ void interpret(const char *source) {
             advance();
             if (current_token.type != TOK_LPAREN) { fprintf(stderr, "Expected '('\n"); exit(1); }
             advance();
-            Value val;
-            if (current_token.type == TOK_STRING) {
-                val = make_string(current_token.text);
-                advance();
-            } else {
-                val = parse_expression();
-            }
+            Value val = parse_expression();
             if (current_token.type != TOK_RPAREN) { fprintf(stderr, "Expected ')'\n"); exit(1); }
             advance();
             print_value(val);

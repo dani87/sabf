@@ -1,14 +1,23 @@
 #ifndef SABF_LANG_H
 #define SABF_LANG_H
 
-typedef enum { VAL_INT, VAL_FLOAT, VAL_STRING, VAL_NIL } ValueType;
+typedef enum { VAL_INT, VAL_FLOAT, VAL_STRING, VAL_LIST, VAL_NIL } ValueType;
+
+typedef struct Value Value;
 
 typedef struct {
+    Value *items;
+    int    count;
+    int    capacity;
+} List;
+
+typedef struct Value {
     ValueType type;
     union {
-        int i;
-        float f;
-        char *s;
+        int    i;
+        float  f;
+        char  *s;
+        List  *list;
     } as;
 } Value;
 

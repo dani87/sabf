@@ -100,6 +100,20 @@ Token next_token() {
         return tok;
     }
 
+    if (strncmp(src, "not in", 6) == 0 && !isalnum(src[6])) {
+        tok.type = TOK_NOTIN;
+        strcpy(tok.text, "not in");
+        src += 6;
+        return tok;
+    }
+
+    if (strncmp(src, "in", 2) == 0 && !isalnum(src[2])) {
+        tok.type = TOK_IN;
+        strcpy(tok.text, "in");
+        src += 2;
+        return tok;
+    }
+
     if (isalpha(*src)) {
         tok.type = TOK_IDENTIFIER;
         char *start = src;

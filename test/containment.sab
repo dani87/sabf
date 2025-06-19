@@ -1,0 +1,20 @@
+print("string containment - in")
+print("he" in "hello")             # 1
+print("world" in "hello world")    # 1
+print("abc" in "xyz")              # 0
+print("" in "anything")            # 1 (empty string is in any string)
+
+print("string containment - not in")
+print("he" not in "hello")         # 0
+print("abc" not in "xyz")          # 1
+print("foo" not in "foobar")       # 0
+print("x" not in "")               # 1
+print("" not in "")                # 0
+
+print("variable containment")
+a = "test"
+b = "this is a test string"
+print(a in b)                      # 1
+
+print("multi-use in expression")
+print(("bar" in "foobar") and ("baz" not in "foobar"))  # 1
