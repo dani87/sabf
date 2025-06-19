@@ -9,7 +9,7 @@ Value make_int(int i) {
     Value v; v.type = VAL_INT; v.as.i = i; return v;
 }
 
-Value make_float(double f) {
+Value make_float(float f) {
     Value v; v.type = VAL_FLOAT; v.as.f = f; return v;
 }
 

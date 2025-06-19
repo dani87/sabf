@@ -7,13 +7,13 @@ typedef struct {
     ValueType type;
     union {
         int i;
-        double f;
+        float f;
         char *s;
     } as;
 } Value;
 
 Value make_int(int i);
-Value make_float(double f);
+Value make_float(float f);
 Value make_string(const char *s);
 Value make_nil();
 void print_value(Value v);

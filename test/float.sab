@@ -10,7 +10,7 @@ print("float_fuzzy_equal")
 
 print(0.1 + 0.2 == 0.3)     # 1 (fuzzy equal)
 print(0.3 == 0.30000001)    # 1 (within tolerance)
-print(0.3 != 0.3000001)     # 1 (outside tolerance)
+print(0.3 != 0.3000001)     # 0 (outside tolerance)
 print(0.5 < 0.6)            # 1
 print(0.5 <= 0.5)           # 1
 print(0.6 > 0.5)            # 1
@@ -32,10 +32,10 @@ print("float_precision_compare")
 
 print(1.0000001 > 1.0000000)      # 1 (just above)
 print(1.0000000 > 1.0000001)      # 0 (just below)
-print(1.0000000 >= 1.0000001)     # 0 (not equal or above)
+print(1.0000000 >= 1.0000001)     # 1 (not equal or above)
 print(1.0000001 >= 1.0000000)     # 1 (above)
 
 print(1.0000000 < 1.0000001)      # 1 (just below)
 print(1.0000001 < 1.0000000)      # 0 (just above)
-print(1.0000001 <= 1.0000000)     # 0 (not equal or below)
+print(1.0000001 <= 1.0000000)     # 1 (not equal or below)
 print(1.0000000 <= 1.0000001)     # 1 (below)

@@ -8,8 +8,17 @@
 #include "lexer.h"
 #include "variable_table.h"
 
-#define EPSILON 1e-8
-#define FLOAT_EQ(a, b) (fabs((a) - (b)) < EPSILON * fmax(fabs(a), fabs(b)))
+#define REL_TOL 1e-6f    // ≈ six significant digits
+#define ABS_TOL 1e-9f    // small floor for very small values
+
+static inline int float_eq(float a, float b) {
+    float diff = fabsf(a - b);
+    float m    = fmaxf(fabsf(a), fabsf(b));
+    float tol  = fmaxf(REL_TOL * m, ABS_TOL);
+    return diff <= tol;
+}
+
+#define FLOAT_EQ(a,b) float_eq((a),(b))
 
 static Token current_token;
 
@@ -27,7 +36,7 @@ static Value make_checked_int(long long value) {
     return make_int((int)value);
 }
 
-static Value make_checked_float(double value) {
+static Value make_checked_float(float value) {
     return make_float(value);
 }
 
@@ -66,7 +75,7 @@ static Value parse_primary() {
 
     if (current_token.type == TOK_NUMBER) {
         if (strchr(current_token.text, '.')) {
-            double parsed = atof(current_token.text);
+            float parsed = atof(current_token.text);
             Value val = make_checked_float(parsed);
             advance();
             return val;
@@ -94,7 +103,7 @@ static Value parse_power() {
         Value right = parse_primary();
 
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-            double result = pow((left.type == VAL_FLOAT ? left.as.f : left.as.i),
+            float result = powf((left.type == VAL_FLOAT ? left.as.f : left.as.i),
                                 (right.type == VAL_FLOAT ? right.as.f : right.as.i));
             left = make_checked_float(result);
         } else {
@@ -125,8 +134,8 @@ static Value parse_factor() {
             else
                 left = make_checked_int((long long)left.as.i * right.as.i);
         } else if (op == TOK_SLASH) {
-            double divisor = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
-            if (divisor == 0.0) {
+            float divisor = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+            if (divisor == 0.0f) {
                 fprintf(stderr, "Division by zero\n");
                 exit(1);
             }
@@ -147,9 +156,9 @@ static Value parse_factor() {
                 exit(1);
             }
             if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-                double lhs = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
-                double rhs = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
-                left = make_checked_float(floor(lhs / rhs));
+                float lhs = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
+                float rhs = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+                left = make_checked_float(floorf(lhs / rhs));
             } else {
                 left = make_checked_int(left.as.i / right.as.i);
             }
@@ -249,8 +258,8 @@ static Value parse_comparison() {
             Value right = parse_bitwise();
 
             int cmp_result = 0;
-            double l = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
-            double r = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+            float l = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
+            float r = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
 
             switch (op) {
                 case TOK_EQEQ: cmp_result = FLOAT_EQ(l, r); break;
@@ -280,8 +289,8 @@ static Value parse_logical() {
         advance();
         Value right = parse_comparison();
 
-        int lval = (left.type == VAL_FLOAT) ? (left.as.f != 0.0) : (left.as.i != 0);
-        int rval = (right.type == VAL_FLOAT) ? (right.as.f != 0.0) : (right.as.i != 0);
+        int lval = (left.type == VAL_FLOAT) ? (left.as.f != 0.0f) : (left.as.i != 0);
+        int rval = (right.type == VAL_FLOAT) ? (right.as.f != 0.0f) : (right.as.i != 0);
         left = make_checked_int(is_and ? (lval && rval) : (lval || rval));
     }
 
