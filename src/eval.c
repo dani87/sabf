@@ -8,6 +8,9 @@
 #include "lexer.h"
 #include "variable_table.h"
 
+#define EPSILON 1e-8
+#define FLOAT_EQ(a, b) (fabs((a) - (b)) < EPSILON * fmax(fabs(a), fabs(b)))
+
 static Token current_token;
 
 static void advance() {
@@ -246,13 +249,16 @@ static Value parse_comparison() {
             Value right = parse_bitwise();
 
             int cmp_result = 0;
+            double l = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
+            double r = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
+
             switch (op) {
-                case TOK_EQEQ: cmp_result = left.as.i == right.as.i; break;
-                case TOK_LT:   cmp_result = left.as.i <  right.as.i; break;
-                case TOK_GT:   cmp_result = left.as.i >  right.as.i; break;
-                case TOK_NEQ:  cmp_result = left.as.i != right.as.i; break;
-                case TOK_LE:   cmp_result = left.as.i <= right.as.i; break;
-                case TOK_GE:   cmp_result = left.as.i >= right.as.i; break;
+                case TOK_EQEQ: cmp_result = FLOAT_EQ(l, r); break;
+                case TOK_NEQ:  cmp_result = !FLOAT_EQ(l, r); break;
+                case TOK_LT:   cmp_result = l <  r; break;
+                case TOK_GT:   cmp_result = l >  r; break;
+                case TOK_LE:   cmp_result = l < r || FLOAT_EQ(l, r); break;
+                case TOK_GE:   cmp_result = l > r || FLOAT_EQ(l, r); break;
             }
 
             if (!cmp_result) return make_checked_int(0);
@@ -274,11 +280,9 @@ static Value parse_logical() {
         advance();
         Value right = parse_comparison();
 
-        if (is_and) {
-            left = make_checked_int((left.as.i != 0) && (right.as.i != 0));
-        } else {
-            left = make_checked_int((left.as.i != 0) || (right.as.i != 0));
-        }
+        int lval = (left.type == VAL_FLOAT) ? (left.as.f != 0.0) : (left.as.i != 0);
+        int rval = (right.type == VAL_FLOAT) ? (right.as.f != 0.0) : (right.as.i != 0);
+        left = make_checked_int(is_and ? (lval && rval) : (lval || rval));
     }
 
     return left;
