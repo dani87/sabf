@@ -5,7 +5,7 @@ print(b"\"")
 print(b"foo\\tbar\\nbaz")
 x = b"hello"
 print(x)
-#print(b"a" + b"b")
+print(b"a" + b"b")
 #lst = [ b"a", b"b", b"c" ]
 #print(lst)
 #print(b"te" in b"test")

@@ -189,11 +189,42 @@ static Value parse_term() {
         Value right = parse_factor();
 
         if (op == TOK_PLUS) {
-            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
-                left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) +
-                                          (right.type == VAL_FLOAT ? right.as.f : right.as.i));
-            else
+            // --- 1) byte‐string concat ---
+            if (left.type == VAL_BYTES && right.type == VAL_BYTES) {
+                size_t L = left.as.b.len;
+                size_t R = right.as.b.len;
+                unsigned char *buf = malloc(L + R);
+                memcpy(buf,         left.as.b.data, L);
+                memcpy(buf + L,     right.as.b.data, R);
+                Value v = make_bytes(buf, L + R);
+                free(buf);
+                left = v;
+                continue;
+            }
+            // --- 2) UTF-8 string concat ---
+            if (left.type == VAL_STRING && right.type == VAL_STRING) {
+                size_t A = strlen(left.as.s);
+                size_t B = strlen(right.as.s);
+                char *buf = malloc(A + B + 1);
+                memcpy(buf,            left.as.s, A);
+                memcpy(buf + A,        right.as.s, B + 1); // copy trailing NUL
+                Value v = make_string(buf);
+                free(buf);
+                left = v;
+                continue;
+            }
+            // --- fall back to numeric/fallback cases ---
+            if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+                float l = (left.type==VAL_FLOAT?left.as.f:left.as.i);
+                float r = (right.type==VAL_FLOAT?right.as.f:right.as.i);
+                left = make_checked_float(l + r);
+            } else if (left.type == VAL_INT && right.type == VAL_INT) {
                 left = make_checked_int((long long)left.as.i + right.as.i);
+            } else {
+                fprintf(stderr, "Unsupported '+' between types %d and %d\n",
+                        left.type, right.type);
+                exit(1);
+            }
         } else {
             if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
                 left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) -

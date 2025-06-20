@@ -4,6 +4,7 @@ print(10 - 4)         # 6
 print(6 * 7)          # 42
 print(8 / 2)          # 4
 print("Hello from SABF")  # Hello from SABF
+print("a" + "b") # ab
 
 a = 5
 b = a + 3
