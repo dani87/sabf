@@ -44,7 +44,7 @@ void print_value(Value v) {
             printf("\"\n");
             break;
         case VAL_STRING:
-            printf("\"%s\"\n", v.as.s);
+            printf("%s\n", v.as.s);
             break;
         case VAL_LIST:
             printf("[");
