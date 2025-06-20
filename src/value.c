@@ -13,6 +13,15 @@ Value make_float(float f) {
     Value v; v.type = VAL_FLOAT; v.as.f = f; return v;
 }
 
+Value make_bytes(const unsigned char *data, size_t len) {
+    Value v;
+    v.type        = VAL_BYTES;
+    v.as.b.len    = len;
+    v.as.b.data   = malloc(len);
+    memcpy(v.as.b.data, data, len);
+    return v;
+}
+
 Value make_string(const char *s) {
     Value v; v.type = VAL_STRING; v.as.s = strdup(s); return v;
 }
@@ -29,9 +38,13 @@ void print_value(Value v) {
         case VAL_FLOAT:
             printf("%g\n", v.as.f);
             break;
+        case VAL_BYTES:
+            printf("b\"");
+            fwrite(v.as.b.data, 1, v.as.b.len, stdout);
+            printf("\"\n");
+            break;
         case VAL_STRING:
-            fwrite(v.as.s, 1, strlen(v.as.s), stdout);
-            printf("\n");
+            printf("\"%s\"\n", v.as.s);
             break;
         case VAL_LIST:
             printf("[");

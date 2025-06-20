@@ -29,6 +29,34 @@ Token next_token() {
         tok.type = TOK_PRINT; strcpy(tok.text, "print"); src += 5; return tok;
     }
 
+    if (*src == 'b' && *(src + 1) == '"') {
+        tok.type    = TOK_BYTES;
+        tok.byte_len = 0;
+        src += 2;  // skip b"
+
+        while (*src && *src != '"') {
+            if (*src == '\\') {
+                src++;
+                unsigned char c;
+                switch (*src) {
+                  case 'n':  c = '\n'; break;
+                  case 't':  c = '\t'; break;
+                  case '"':  c = '"';  break;
+                  case '\\': c = '\\'; break;
+                  default:   c = (unsigned char)*src; break;
+                }
+                tok.bytes[tok.byte_len++] = c;
+                src++;
+            } else {
+                tok.bytes[tok.byte_len++] = (unsigned char)*src++;
+            }
+            // optional: if (tok.byte_len >= MAX_TOK_LEN) error out
+        }
+        if (*src == '"') src++;  // skip closing "
+        tok.line = line;
+        return tok;
+    }
+
     if (*src == '"') {
         tok.type = TOK_STRING;
         src++;

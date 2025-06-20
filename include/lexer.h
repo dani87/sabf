@@ -10,13 +10,15 @@ typedef enum {
     TOK_ASSIGN, TOK_PRINT, TOK_PLUS,
     TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_EQEQ, TOK_NEQ,
     TOK_LT, TOK_GT, TOK_LE, TOK_GE, TOK_PERCENT, TOK_POW, TOK_AMPERSAND, TOK_PIPE, TOK_CARET,
-    TOK_BITNOT, TOK_SHL, TOK_SHR, TOK_IN, TOK_NOTIN
+    TOK_BITNOT, TOK_SHL, TOK_SHR, TOK_IN, TOK_NOTIN, TOK_BYTES
 } TokenType;
 
 typedef struct {
     TokenType type;
     char text[MAX_TOK_LEN];
     int line;
+    unsigned char  bytes[MAX_TOK_LEN];  // raw byte-string payload
+    size_t         byte_len;
 } Token;
 
 Token next_token();

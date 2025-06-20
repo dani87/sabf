@@ -79,6 +79,12 @@ static Value parse_primary() {
         return val;
     }
 
+    if (current_token.type == TOK_BYTES) {
+        Value val = make_bytes(current_token.bytes, current_token.byte_len);
+        advance();
+        return val;
+    }
+
     if (current_token.type == TOK_NUMBER) {
         if (strchr(current_token.text, '.')) {
             float parsed = atof(current_token.text);
