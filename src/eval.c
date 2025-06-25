@@ -29,6 +29,18 @@ static void advance() {
 
 static Value parse_expression();  // Forward declaration
 
+const char* value_type_to_string(ValueType type) {
+    switch (type) {
+        case VAL_INT: return "int";
+        case VAL_FLOAT: return "float";
+        case VAL_BYTES: return "bytes";
+        case VAL_STRING: return "string";
+        case VAL_LIST: return "list";
+        case VAL_NIL: return "nil";
+        default: return "unknown";
+    }
+}
+
 static Value make_checked_int(long long value) {
     if (value > INT_MAX || value < INT_MIN) {
         fprintf(stderr, "Integer overflow on line %d\n", current_token.line);
@@ -67,7 +79,7 @@ static Value parse_primary() {
         advance();
         Value val = parse_expression();
         if (current_token.type != TOK_RPAREN) {
-            fprintf(stderr, "Expected ')'\n");
+            fprintf(stderr, "Expected ')' on line %d\n", current_token.line);
             exit(1);
         }
         advance();
@@ -103,7 +115,7 @@ static Value parse_primary() {
         }
 
         if (current_token.type != TOK_RBRACKET) {
-            fprintf(stderr, "Expected ']'\n");
+            fprintf(stderr, "Expected ']' on line %d\n", current_token.line);
             exit(1);
         }
         advance();  // consume ]
@@ -142,7 +154,7 @@ static Value parse_primary() {
         advance();
         return val;
     } else {
-        fprintf(stderr, "Expected number or variable in expression\n");
+        fprintf(stderr, "Expected number or variable in expression on line %d\n", current_token.line);
         exit(1);
     }
 }
@@ -188,23 +200,23 @@ static Value parse_factor() {
         } else if (op == TOK_SLASH) {
             float divisor = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
             if (divisor == 0.0f) {
-                fprintf(stderr, "Division by zero\n");
+                fprintf(stderr, "Division by zero on line %d\n", current_token.line);
                 exit(1);
             }
             left = make_checked_float((left.type == VAL_FLOAT ? left.as.f : left.as.i) / divisor);
         } else if (op == TOK_PERCENT) {
             if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-                fprintf(stderr, "Modulo not supported on floats\n");
+                fprintf(stderr, "Modulo not supported on floats on line %d\n", current_token.line);
                 exit(1);
             }
             if (right.as.i == 0) {
-                fprintf(stderr, "Modulo by zero\n");
+                fprintf(stderr, "Modulo by zero on line %d\n", current_token.line);
                 exit(1);
             }
             left = make_checked_int(left.as.i % right.as.i);
         } else if (op == TOK_FLOORDIV) {
             if (right.as.i == 0) {
-                fprintf(stderr, "Floor division by zero\n");
+                fprintf(stderr, "Floor division by zero on line %d\n", current_token.line);
                 exit(1);
             }
             if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
@@ -253,6 +265,14 @@ static Value parse_term() {
                 left = v;
                 continue;
             }
+            // --- specifically check mixed-type unsupported cases ---
+            if ((left.type == VAL_STRING || right.type == VAL_STRING) ||
+                (left.type == VAL_BYTES || right.type == VAL_BYTES) ||
+                (left.type == VAL_LIST || right.type == VAL_LIST)) {
+                fprintf(stderr, "Unsupported '+' between types %s and %s on line %d\n",
+                        value_type_to_string(left.type), value_type_to_string(right.type), current_token.line);
+                exit(1);
+            }
             // --- fall back to numeric/fallback cases ---
             if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
                 float l = (left.type==VAL_FLOAT?left.as.f:left.as.i);
@@ -261,8 +281,8 @@ static Value parse_term() {
             } else if (left.type == VAL_INT && right.type == VAL_INT) {
                 left = make_checked_int((long long)left.as.i + right.as.i);
             } else {
-                fprintf(stderr, "Unsupported '+' between types %d and %d\n",
-                        left.type, right.type);
+                fprintf(stderr, "Unsupported '+' between types %s and %s on line %d\n",
+                        value_type_to_string(left.type), value_type_to_string(right.type), current_token.line);
                 exit(1);
             }
         } else {
@@ -286,7 +306,7 @@ static Value parse_shifts() {
         Value right = parse_term();
 
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-            fprintf(stderr, "Bitwise shift not supported on floats\n");
+            fprintf(stderr, "Bitwise shift not supported on floats on line %d\n", current_token.line);
             exit(1);
         }
 
@@ -309,7 +329,7 @@ static Value parse_bitwise() {
         Value right = parse_shifts();
 
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-            fprintf(stderr, "Bitwise operations not supported on floats\n");
+            fprintf(stderr, "Bitwise operations not supported on floats on line %d\n", current_token.line);
             exit(1);
         }
 
@@ -421,7 +441,7 @@ static Value parse_containment() {
                          left.as.b.data,      left.as.b.len
                      ) != NULL;
         } else {
-            fprintf(stderr, "Unsupported containment operation\n");
+            fprintf(stderr, "Unsupported containment operation on line %d\n", current_token.line);
             exit(1);
         }
 
@@ -445,10 +465,10 @@ void interpret(const char *source) {
         }
         if (current_token.type == TOK_PRINT) {
             advance();
-            if (current_token.type != TOK_LPAREN) { fprintf(stderr, "Expected '('\n"); exit(1); }
+            if (current_token.type != TOK_LPAREN) { fprintf(stderr, "Expected '(' on line %d\n", current_token.line); exit(1); }
             advance();
             Value val = parse_expression();
-            if (current_token.type != TOK_RPAREN) { fprintf(stderr, "Expected ')'\n"); exit(1); }
+            if (current_token.type != TOK_RPAREN) { fprintf(stderr, "Expected ')' on line %d\n", current_token.line); exit(1); }
             advance();
             print_value(val);
         } else if (current_token.type == TOK_IDENTIFIER) {
@@ -466,14 +486,14 @@ void interpret(const char *source) {
                 }
                 set_var(var_name, val);
             } else {
-                fprintf(stderr, "Expected '=' after identifier\n");
+                fprintf(stderr, "Expected '=' after identifier on line %d\n", current_token.line);
                 exit(1);
             }
         } else {
             if (strlen(current_token.text) == 0)
-                fprintf(stderr, "Unexpected token of type %d\n", current_token.type);
+                fprintf(stderr, "Unexpected token of type %d on line %d\n", current_token.type, current_token.line);
             else
-                fprintf(stderr, "Unexpected token: %s\n", current_token.text);
+                fprintf(stderr, "Unexpected token: %s on line %d\n", current_token.text, current_token.line);
             exit(1);
         }
     }
