@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,14 +31,14 @@ Value make_nil() {
     Value v; v.type = VAL_NIL; return v;
 }
 
-void print_single_value(Value v);
+void print_single_value(Value v, bool is_nested);
 
 void print_value(Value v) {
-    print_single_value(v);
+    print_single_value(v, false);
     printf("\n");
 }
 
-void print_single_value(Value v) {
+void print_single_value(Value v, bool is_nested) {
     switch (v.type) {
         case VAL_INT:
             printf("%d", v.as.i);
@@ -51,12 +52,17 @@ void print_single_value(Value v) {
             printf("\"");
             break;
         case VAL_STRING:
-            printf("%s", v.as.s);
+            // Print strings with quotes only if they are part of a nested structure
+            if (is_nested) {
+                printf("\"%s\"", v.as.s);
+            } else {
+                printf("%s", v.as.s);
+            }
             break;
         case VAL_LIST:
             printf("[");
             for (int i = 0; i < v.as.list->count; ++i) {
-                print_single_value(v.as.list->items[i]);
+                print_single_value(v.as.list->items[i], true);
                 if (i < v.as.list->count - 1)
                     printf(", ");
             }

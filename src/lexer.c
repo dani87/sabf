@@ -162,6 +162,13 @@ Token next_token() {
         return tok;
     }
 
+    if (strncmp(src, "nil", 3) == 0 && !isalnum(src[3])) {
+        tok.type = TOK_NIL;
+        strcpy(tok.text, "nil");
+        src += 3;
+        return tok;
+    }
+
     if (isalpha(*src)) {
         tok.type = TOK_IDENTIFIER;
         char *start = src;

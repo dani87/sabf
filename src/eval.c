@@ -74,6 +74,12 @@ static Value parse_primary() {
         return val;
     }
 
+    if (current_token.type == TOK_NIL) {
+        // Consume the 'nil' token and return a Value representing nil
+        advance();
+        return make_nil();
+    }
+
     if (current_token.type == TOK_LBRACKET) {
         advance();
         // build a dynamic List
