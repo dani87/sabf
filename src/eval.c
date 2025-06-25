@@ -56,9 +56,11 @@ static Value make_checked_float(float value) {
 static Value parse_primary() {
     if (strcmp(current_token.text, "not") == 0) {
         advance();
-        Value val = parse_primary();
-        if (val.type == VAL_FLOAT) return make_checked_int(!val.as.f);
-        return make_checked_int(!val.as.i);
+        Value val = parse_primary();  // Correctly call parse_primary for the next value
+
+        // Convert to a boolean
+        int boolean = (val.type == VAL_FLOAT) ? (val.as.f != 0.0f) : (val.as.i != 0);
+        return make_bool(!boolean);
     }
 
     if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS || current_token.type == TOK_BITNOT) {
@@ -373,12 +375,12 @@ static Value parse_comparison() {
                 case TOK_GE:   cmp_result = l > r || FLOAT_EQ(l, r); break;
             }
 
-            if (!cmp_result) return make_checked_int(0);
+            if (!cmp_result) return make_bool(0);
 
             left = right;
         }
 
-        return make_checked_int(1);
+        return make_bool(1);
     }
 
     return left;
@@ -394,7 +396,7 @@ static Value parse_logical() {
 
         int lval = (left.type == VAL_FLOAT) ? (left.as.f != 0.0f) : (left.as.i != 0);
         int rval = (right.type == VAL_FLOAT) ? (right.as.f != 0.0f) : (right.as.i != 0);
-        left = make_checked_int(is_and ? (lval && rval) : (lval || rval));
+        left = make_bool(is_and ? (lval && rval) : (lval || rval));
     }
 
     return left;

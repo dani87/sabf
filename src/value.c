@@ -27,6 +27,13 @@ Value make_string(const char *s) {
     Value v; v.type = VAL_STRING; v.as.s = strdup(s); return v;
 }
 
+Value make_bool(int boolean) {
+    Value val;
+    val.type = VAL_BOOL;
+    val.as.i = boolean ? 1 : 0; // Typically, true as 1, false as 0
+    return val;
+}
+
 Value make_nil() {
     Value v; v.type = VAL_NIL; return v;
 }
@@ -67,6 +74,9 @@ void print_single_value(Value v, bool is_nested) {
                     printf(", ");
             }
             printf("]");
+            break;
+        case VAL_BOOL:
+            printf(v.as.i ? "true" : "false");
             break;
         case VAL_NIL:
             printf("nil");

@@ -1,7 +1,7 @@
 #ifndef SABF_LANG_H
 #define SABF_LANG_H
 
-typedef enum { VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_NIL } ValueType;
+typedef enum { VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL } ValueType;
 
 typedef struct Value Value;
 
@@ -31,6 +31,7 @@ Value make_int(int i);
 Value make_float(float f);
 Value make_bytes(const unsigned char *data, size_t len);
 Value make_string(const char *s);
+Value make_bool(int boolean);
 Value make_nil();
 void print_value(Value v);
 
