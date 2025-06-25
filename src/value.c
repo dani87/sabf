@@ -30,33 +30,40 @@ Value make_nil() {
     Value v; v.type = VAL_NIL; return v;
 }
 
+void print_single_value(Value v);
+
 void print_value(Value v) {
+    print_single_value(v);
+    printf("\n");
+}
+
+void print_single_value(Value v) {
     switch (v.type) {
         case VAL_INT:
-            printf("%d\n", v.as.i);
+            printf("%d", v.as.i);
             break;
         case VAL_FLOAT:
-            printf("%g\n", v.as.f);
+            printf("%g", v.as.f);
             break;
         case VAL_BYTES:
             printf("b\"");
             fwrite(v.as.b.data, 1, v.as.b.len, stdout);
-            printf("\"\n");
+            printf("\"");
             break;
         case VAL_STRING:
-            printf("%s\n", v.as.s);
+            printf("%s", v.as.s);
             break;
         case VAL_LIST:
             printf("[");
             for (int i = 0; i < v.as.list->count; ++i) {
-                print_value(v.as.list->items[i]);
+                print_single_value(v.as.list->items[i]);
                 if (i < v.as.list->count - 1)
                     printf(", ");
             }
-            printf("]\n");
+            printf("]");
             break;
         case VAL_NIL:
-            printf("nil\n");
+            printf("nil");
             break;
     }
 }

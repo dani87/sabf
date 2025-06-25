@@ -6,6 +6,7 @@
 #include <math.h>
 #include "lang.h"
 #include "lexer.h"
+#include "utils.h"
 #include "variable_table.h"
 
 #define REL_TOL 1e-6f    // ≈ six significant digits
@@ -71,6 +72,39 @@ static Value parse_primary() {
         }
         advance();
         return val;
+    }
+
+    if (current_token.type == TOK_LBRACKET) {
+        advance();
+        // build a dynamic List
+        List *lst = malloc(sizeof(List));
+        lst->count    = 0;
+        lst->capacity = 4;
+        lst->items    = malloc(sizeof(Value) * lst->capacity);
+
+        // if not empty
+        if (current_token.type != TOK_RBRACKET) {
+            do {
+                Value item = parse_expression();
+                if (lst->count == lst->capacity) {
+                    lst->capacity *= 2;
+                    lst->items = realloc(lst->items, sizeof(Value) * lst->capacity);
+                }
+                lst->items[lst->count++] = item;
+                if (current_token.type == TOK_COMMA) advance();
+                else break;
+            } while (1);
+        }
+
+        if (current_token.type != TOK_RBRACKET) {
+            fprintf(stderr, "Expected ']'\n");
+            exit(1);
+        }
+        advance();  // consume ]
+        Value v;
+        v.type     = VAL_LIST;
+        v.as.list  = lst;
+        return v;
     }
 
     if (current_token.type == TOK_STRING) {
@@ -374,6 +408,12 @@ static Value parse_containment() {
                     }
                 }
             }
+        } else if (container.type == VAL_BYTES && left.type == VAL_BYTES) {
+            // byte‐string containment
+            result = memmem(
+                         container.as.b.data, container.as.b.len,
+                         left.as.b.data,      left.as.b.len
+                     ) != NULL;
         } else {
             fprintf(stderr, "Unsupported containment operation\n");
             exit(1);

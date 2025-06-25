@@ -118,6 +118,26 @@ Token next_token() {
     if (*src == ')') { tok.type = TOK_RPAREN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
     if (*src == ':') { tok.type = TOK_COLON; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
     if (*src == '=') { tok.type = TOK_ASSIGN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
+    if (*src == ',') {
+        tok.type = TOK_COMMA;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == '[') {
+        tok.type = TOK_LBRACKET;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
+    if (*src == ']') {
+        tok.type = TOK_RBRACKET;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
 
     if (*src == '\n') {
         tok.type = TOK_NEWLINE;
