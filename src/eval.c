@@ -457,6 +457,43 @@ static Value parse_expression() {
     return parse_containment();
 }
 
+void handle_append() {
+    // we expect the identifier to be the list variable from context
+    Value list_value = get_var(current_token.text);
+    if (list_value.type != VAL_LIST) {
+        fprintf(stderr, "'append' called on non-list type on line %d\n", current_token.line);
+        exit(1);
+    }
+
+    advance();  // Move past identifier
+
+    if (strcmp(current_token.text, "append") != 0) {
+        fprintf(stderr, "Expected 'append' after list identifier on line %d\n", current_token.line);
+        exit(1);
+    }
+
+    advance();  // Move past 'append'
+
+    if (current_token.type != TOK_LPAREN) {
+        fprintf(stderr, "Expected '(' after 'append' on line %d\n", current_token.line);
+        exit(1);
+    }
+
+    advance();  // Consume '('
+
+    // Evaluate the expression for the item
+    Value item_to_append = parse_expression();
+
+    if (current_token.type != TOK_RPAREN) {
+        fprintf(stderr, "Expected ')' after append argument on line %d\n", current_token.line);
+        exit(1);
+    }
+    advance();  // Consume ')'
+
+    // Call list_append using the list from the variable and the evaluated item
+    list_append(list_value.as.list, item_to_append);
+}
+
 void interpret(const char *source) {
     set_source((char *)source);
     advance();
@@ -474,23 +511,66 @@ void interpret(const char *source) {
             advance();
             print_value(val);
         } else if (current_token.type == TOK_IDENTIFIER) {
+            // capture the variable name
             char var_name[64];
-            strncpy(var_name, current_token.text, sizeof(var_name));
-            advance();
-            if (current_token.type == TOK_ASSIGN) {
-                advance();
-                Value val;
-                if (current_token.type == TOK_STRING) {
-                    val = make_string(current_token.text);
-                    advance();
-                } else {
-                    val = parse_expression();
+            strncpy(var_name, current_token.text, sizeof(var_name)-1);
+            var_name[sizeof(var_name)-1] = '\0';
+            advance();  // consume identifier
+
+            // case: method call on a list:  lst.append(item)
+            if (current_token.type == TOK_DOT) {
+                advance();  // consume '.'
+                if (current_token.type == TOK_IDENTIFIER &&
+                    strcmp(current_token.text, "append") == 0)
+                {
+                    advance();  // consume 'append'
+                    if (current_token.type != TOK_LPAREN) {
+                        fprintf(stderr, "Expected '(' after append on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    advance();  // consume '('
+
+                    // parse the single argument expression
+                    Value item = parse_expression();
+
+                    if (current_token.type != TOK_RPAREN) {
+                        fprintf(stderr, "Expected ')' after append argument on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    advance();  // consume ')'
+
+                    // perform the append
+                    Value list_val = get_var(var_name);
+                    if (list_val.type != VAL_LIST) {
+                        fprintf(stderr, "append called on non-list on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    list_append(list_val.as.list, item);
+
+                    // optionally consume a trailing newline before next statement
+                    if (current_token.type == TOK_NEWLINE) advance();
+                    continue;   // go back to top of interpret loop
                 }
-                set_var(var_name, val);
-            } else {
-                fprintf(stderr, "Expected '=' after identifier on line %d\n", current_token.line);
-                exit(1);
+                else {
+                    fprintf(stderr, "Unexpected method '%s' on line %d\n",
+                            current_token.text, current_token.line);
+                    exit(1);
+                }
             }
+
+            // normal assignment case:  x = expr
+            if (current_token.type == TOK_ASSIGN) {
+                advance();  // consume '='
+                Value val = parse_expression();
+                set_var(var_name, val);
+                // swallow optional newline
+                if (current_token.type == TOK_NEWLINE) advance();
+                continue;
+            }
+
+            fprintf(stderr, "Expected '.' or '=' after identifier on line %d\n",
+                    current_token.line);
+            exit(1);
         } else {
             if (strlen(current_token.text) == 0)
                 fprintf(stderr, "Unexpected token of type %d on line %d\n", current_token.type, current_token.line);

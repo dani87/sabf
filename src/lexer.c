@@ -139,6 +139,13 @@ Token next_token() {
         return tok;
     }
 
+    if (*src == '.') {
+        tok.type = TOK_DOT;
+        tok.text[0] = *src++;
+        tok.text[1] = '\0';
+        return tok;
+    }
+
     if (*src == '\n') {
         tok.type = TOK_NEWLINE;
         tok.text[0] = *src++;
