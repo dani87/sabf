@@ -536,8 +536,35 @@ void interpret(const char *source) {
                     // optionally consume a trailing newline before next statement
                     if (current_token.type == TOK_NEWLINE) advance();
                     continue;   // go back to top of interpret loop
-                }
-                else {
+                } else if (strcmp(current_token.text, "remove") == 0) {
+                    advance();  // consume 'remove'
+                    if (current_token.type != TOK_LPAREN) {
+                        fprintf(stderr, "Expected '(' after remove on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    advance();  // consume '('
+
+                    // parse the argument to remove()
+                    Value item = parse_expression();
+
+                    if (current_token.type != TOK_RPAREN) {
+                        fprintf(stderr, "Expected ')' after remove argument on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    advance();  // consume ')'
+
+                    // lookup & remove
+                    Value list_val = get_var(var_name);
+                    if (list_val.type != VAL_LIST) {
+                        fprintf(stderr, "remove called on non-list on line %d\n", current_token.line);
+                        exit(1);
+                    }
+                    list_remove(list_val.as.list, item);
+
+                    // consume optional newline, then loop
+                    if (current_token.type == TOK_NEWLINE) advance();
+                    continue;
+                } else {
                     fprintf(stderr, "Unexpected method '%s' on line %d\n",
                             current_token.text, current_token.line);
                     exit(1);

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lang.h"
+#include "utils.h"
 
 Value make_int(int i) {
     Value v; v.type = VAL_INT; v.as.i = i; return v;
@@ -51,6 +52,42 @@ void list_append(List *lst, Value item) {
 
     // Add the new item to the list and increase the count
     lst->items[lst->count++] = item;
+}
+
+void list_remove(List *lst, Value item) {
+    for (int i = 0; i < lst->count; ++i) {
+        Value v = lst->items[i];
+        int match = 0;
+        if (v.type == item.type) {
+            switch (v.type) {
+              case VAL_INT:
+                match = (v.as.i == item.as.i);
+                break;
+              case VAL_FLOAT:
+                match = FLOAT_EQ(v.as.f, item.as.f);
+                break;
+              case VAL_STRING:
+                match = (strcmp(v.as.s, item.as.s) == 0);
+                break;
+              case VAL_BYTES:
+                match = (v.as.b.len == item.as.b.len) &&
+                        (memcmp(v.as.b.data, item.as.b.data, v.as.b.len) == 0);
+                break;
+              default:
+                break;
+            }
+        }
+        if (match) {
+            // slide everything down one slot
+            memmove(&lst->items[i],
+                    &lst->items[i+1],
+                    sizeof(Value) * (lst->count - i - 1));
+            lst->count--;
+            return;
+        }
+    }
+    fprintf(stderr, "Value not found in list on line %d\n", /* need line here? */0);
+    exit(1);
 }
 
 void print_single_value(Value v, bool is_nested);

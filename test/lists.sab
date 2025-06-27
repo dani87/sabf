@@ -19,3 +19,5 @@ lst5 = [nil, 1, 2]
 print(lst5)  # Expected: [nil, 1, 2]
 lst5.append("test")
 print(lst5) # Expected: [nil, 1, 2, "test"]
+lst5.remove(2)
+print(lst5) # Expected: [nil, 1, "test"]
