@@ -33,6 +33,7 @@ Value make_bytes(const unsigned char *data, size_t len);
 Value make_string(const char *s);
 Value make_bool(int boolean);
 Value make_nil();
+void list_append(List *lst, Value item);
 void print_value(Value v);
 
 #endif // SABF_LANG_H
