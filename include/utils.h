@@ -1,6 +1,19 @@
 #include <string.h>
+#include <math.h>
 
-void *memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
+#define REL_TOL 1e-6f    // ≈ six significant digits
+#define ABS_TOL 1e-9f    // small floor for very small values
+
+static inline int float_eq(float a, float b) {
+    float diff = fabsf(a - b);
+    float m    = fmaxf(fabsf(a), fabsf(b));
+    float tol  = fmaxf(REL_TOL * m, ABS_TOL);
+    return diff <= tol;
+}
+
+#define FLOAT_EQ(a,b) float_eq((a),(b))
+
+static inline void *memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
     if (!needlelen) return (void*)haystack; // trivially match empty needle
 
     const char *last = (const char *)haystack + haystacklen - needlelen;

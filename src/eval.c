@@ -1,25 +1,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 #include <limits.h>
-#include <math.h>
 #include "lang.h"
 #include "lexer.h"
 #include "utils.h"
 #include "variable_table.h"
-
-#define REL_TOL 1e-6f    // ≈ six significant digits
-#define ABS_TOL 1e-9f    // small floor for very small values
-
-static inline int float_eq(float a, float b) {
-    float diff = fabsf(a - b);
-    float m    = fmaxf(fabsf(a), fabsf(b));
-    float tol  = fmaxf(REL_TOL * m, ABS_TOL);
-    return diff <= tol;
-}
-
-#define FLOAT_EQ(a,b) float_eq((a),(b))
 
 static Token current_token;
 
