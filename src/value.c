@@ -121,6 +121,45 @@ void list_set(List *lst, int index, Value value) {
     lst->items[index] = value;
 }
 
+void list_insert(List *lst, int index, Value item) {
+    // normalize negative index
+    if (index < 0) index = lst->count + index + 1;
+    if (index < 0) index = 0;
+    if (index > lst->count) index = lst->count;
+
+    // grow if needed
+    if (lst->count == lst->capacity) {
+        lst->capacity = lst->capacity ? lst->capacity * 2 : 4;
+        lst->items = realloc(lst->items, sizeof(Value) * lst->capacity);
+        if (!lst->items) { perror("realloc"); exit(1); }
+    }
+
+    // make room
+    memmove(&lst->items[index + 1],
+            &lst->items[index],
+            sizeof(Value) * (lst->count - index));
+    lst->items[index] = item;
+    lst->count++;
+}
+
+void list_pop(List *lst, int index) {
+    if (lst->count == 0) {
+        fprintf(stderr, "pop from empty list\n");
+        exit(1);
+    }
+    // normalize negative index
+    if (index < 0) index = lst->count + index;
+    if (index < 0 || index >= lst->count) {
+        fprintf(stderr, "pop index out of range: %d\n", index);
+        exit(1);
+    }
+    // shift down
+    memmove(&lst->items[index],
+            &lst->items[index + 1],
+            sizeof(Value) * (lst->count - index - 1));
+    lst->count--;
+}
+
 void print_single_value(Value v, bool is_nested);
 
 void print_value(Value v) {

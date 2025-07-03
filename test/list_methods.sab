@@ -1,0 +1,17 @@
+# list insert/pop tests
+lst = [10,20,30]
+lst.insert(0, 5)
+print(lst)           # [5, 10, 20, 30]
+
+lst.insert(2, 15)
+print(lst)           # [5, 10, 15, 20, 30]
+
+lst.pop()
+print(lst)           # [5, 10, 15, 20]
+
+lst.pop(1)
+print(lst)           # [5, 15, 20]
+
+# error cases (uncomment to test)
+# lst.pop(10)
+# lst.insert("a", 1)

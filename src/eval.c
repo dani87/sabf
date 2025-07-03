@@ -653,6 +653,92 @@ void interpret(const char *source) {
               if (current_token.type == TOK_NEWLINE)
                 advance();
               continue;
+            }  else if (strcmp(current_token.text, "insert") == 0) {
+              advance(); // consume 'insert'
+              if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after insert on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume '('
+
+              // parse index
+              Value idx = parse_expression();
+              if (idx.type != VAL_INT) {
+                fprintf(stderr, "insert index must be int on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+
+              if (current_token.type != TOK_COMMA) {
+                fprintf(stderr, "Expected ',' after insert index on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ','
+
+              // parse item
+              Value item = parse_expression();
+
+              if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr, "Expected ')' after insert args on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ')'
+
+              // call insert
+              Value list_val = get_var(var_name);
+              if (list_val.type != VAL_LIST) {
+                fprintf(stderr, "insert called on non-list on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              list_insert(list_val.as.list, idx.as.i, item);
+
+              if (current_token.type == TOK_NEWLINE)
+                advance();
+              continue;
+            } else if (strcmp(current_token.text, "pop") == 0) {
+              advance(); // consume 'pop'
+              if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after pop on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume '('
+
+              int index = -1;
+              // if not immediately ')', parse index
+              if (current_token.type != TOK_RPAREN) {
+                Value idxv = parse_expression();
+                if (idxv.type != VAL_INT) {
+                  fprintf(stderr, "pop index must be int on line %d\n",
+                          current_token.line);
+                  exit(1);
+                }
+                index = idxv.as.i;
+              }
+
+              if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr, "Expected ')' after pop on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ')'
+
+              // call pop
+              Value lv = get_var(var_name);
+              if (lv.type != VAL_LIST) {
+                fprintf(stderr, "pop called on non-list on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              list_pop(lv.as.list, index);
+
+              if (current_token.type == TOK_NEWLINE)
+                advance();
+              continue;
             } else {
               fprintf(stderr, "Unexpected method '%s' on line %d\n",
                       current_token.text, current_token.line);
