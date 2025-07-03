@@ -1,0 +1,22 @@
+# Test list indexing functionality
+
+# Create a list
+lst = [10, 20, 30, 40, 50]
+
+# Access elements by index
+print(lst[0])  # Should print 10
+print(lst[2])  # Should print 30
+print(lst[-1]) # Should print 50 (negative indexing)
+
+# Update elements by index
+lst[1] = 25
+lst[-2] = 45
+
+# Print the modified list
+print(lst)  # Should print [10, 25, 30, 45, 50]
+
+# Test error cases (uncomment to test)
+# print(lst[10])  # Index out of range
+# print(lst["string"])  # Non-integer index
+# list_index = 3
+# print(list_index[0])  # Indexing non-list

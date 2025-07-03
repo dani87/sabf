@@ -35,6 +35,8 @@ Value make_bool(int boolean);
 Value make_nil();
 void list_append(List *lst, Value item);
 void list_remove(List *lst, Value item);
+Value list_get(List *lst, int index);
+void list_set(List *lst, int index, Value value);
 void print_value(Value v);
 
 #endif // SABF_LANG_H

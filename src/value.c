@@ -90,6 +90,37 @@ void list_remove(List *lst, Value item) {
     exit(1);
 }
 
+Value list_get(List *lst, int index) {
+    // Handle negative indices (Python-style: -1 means last element)
+    if (index < 0) {
+        index = lst->count + index;
+    }
+
+    // Check for index out of bounds
+    if (index < 0 || index >= lst->count) {
+        fprintf(stderr, "List index out of range: %d (size: %d)\n", index, lst->count);
+        exit(1);
+    }
+
+    return lst->items[index];
+}
+
+void list_set(List *lst, int index, Value value) {
+    // Handle negative indices (Python-style: -1 means last element)
+    if (index < 0) {
+        index = lst->count + index;
+    }
+
+    // Check for index out of bounds
+    if (index < 0 || index >= lst->count) {
+        fprintf(stderr, "List index out of range: %d (size: %d)\n", index, lst->count);
+        exit(1);
+    }
+
+    // Update the value
+    lst->items[index] = value;
+}
+
 void print_single_value(Value v, bool is_nested);
 
 void print_value(Value v) {

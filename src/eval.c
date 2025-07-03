@@ -140,6 +140,24 @@ static Value parse_primary() {
     } else if (current_token.type == TOK_IDENTIFIER) {
         Value val = get_var(current_token.text);
         advance();
+        if (current_token.type == TOK_LBRACKET) {
+            if (val.type != VAL_LIST) {
+                fprintf(stderr, "Indexing only supported on lists on line %d\n", current_token.line);
+                exit(1);
+            }
+            advance();  // Consume '['
+            Value index_val = parse_expression();
+            if (index_val.type != VAL_INT) {
+                fprintf(stderr, "List index must be an integer on line %d\n", current_token.line);
+                exit(1);
+            }
+            if (current_token.type != TOK_RBRACKET) {
+                fprintf(stderr, "Expected ']' after list index on line %d\n", current_token.line);
+                exit(1);
+            }
+            advance();  // Consume ']'
+            return list_get(val.as.list, index_val.as.i);
+        }
         return val;
     } else {
         fprintf(stderr, "Expected number or variable in expression on line %d\n", current_token.line);
@@ -570,6 +588,35 @@ void interpret(const char *source) {
                             current_token.text, current_token.line);
                     exit(1);
                 }
+            }
+
+            if (current_token.type == TOK_LBRACKET) {
+                Value list_val = get_var(var_name);
+                if (list_val.type != VAL_LIST) {
+                    fprintf(stderr, "Indexing only supported on lists on line %d\n", current_token.line);
+                    exit(1);
+                }
+                advance();  // Consume '['
+                Value index_val = parse_expression();
+                if (index_val.type != VAL_INT) {
+                    fprintf(stderr, "List index must be an integer on line %d\n", current_token.line);
+                    exit(1);
+                }
+                if (current_token.type != TOK_RBRACKET) {
+                    fprintf(stderr, "Expected ']' after list index on line %d\n", current_token.line);
+                    exit(1);
+                }
+                advance();  // Consume ']'
+
+                if (current_token.type != TOK_ASSIGN) {
+                    fprintf(stderr, "Expected '=' after list indexing on line %d\n", current_token.line);
+                    exit(1);
+                }
+                advance();  // Consume '='
+
+                Value new_val = parse_expression();
+                list_set(list_val.as.list, index_val.as.i, new_val);
+                continue;
             }
 
             // normal assignment case:  x = expr
