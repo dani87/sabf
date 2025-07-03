@@ -433,7 +433,8 @@ static Value parse_containment() {
             exit(1);
         }
 
-        left = make_checked_int(is_not ? !result : result);
+        // Change from make_checked_int to make_bool
+        left = make_bool(is_not ? !result : result);
     }
 
     return left;

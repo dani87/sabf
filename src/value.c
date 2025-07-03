@@ -118,6 +118,10 @@ void print_single_value(Value v, bool is_nested) {
                 printf("%s", v.as.s);
             }
             break;
+        case VAL_BOOL:
+            // Print "true" or "false" for boolean values
+            printf("%s", v.as.i ? "true" : "false");
+            break;
         case VAL_LIST:
             printf("[");
             for (int i = 0; i < v.as.list->count; ++i) {
@@ -126,9 +130,6 @@ void print_single_value(Value v, bool is_nested) {
                     printf(", ");
             }
             printf("]");
-            break;
-        case VAL_BOOL:
-            printf(v.as.i ? "true" : "false");
             break;
         case VAL_NIL:
             printf("nil");
