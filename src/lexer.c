@@ -29,6 +29,13 @@ Token next_token() {
         tok.type = TOK_PRINT; strcpy(tok.text, "print"); src += 5; return tok;
     }
 
+    if (strncmp(src, "len", 3) == 0 && !isalnum(src[3])) {
+        tok.type = TOK_LEN;
+        strcpy(tok.text, "len");
+        src += 3;
+        return tok;
+    }
+
     if (*src == 'b' && *(src + 1) == '"') {
         tok.type    = TOK_BYTES;
         tok.byte_len = 0;

@@ -40,6 +40,34 @@ static Value make_checked_float(float value) {
 }
 
 static Value parse_primary() {
+    // --- support len(...) as a first-class expression ---
+    if (current_token.type == TOK_LEN) {
+        advance();  // consume 'len'
+        if (current_token.type != TOK_LPAREN) {
+            fprintf(stderr, "Expected '(' after len on line %d\n", current_token.line);
+            exit(1);
+        }
+        advance();  // consume '('
+
+        Value arg = parse_expression();
+
+        if (current_token.type != TOK_RPAREN) {
+            fprintf(stderr, "Expected ')' after len(...) on line %d\n", current_token.line);
+            exit(1);
+        }
+        advance();  // consume ')'
+
+        if (arg.type == VAL_STRING) {
+            return make_int((int)strlen(arg.as.s));
+        }
+        if (arg.type == VAL_LIST) {
+            return make_int(arg.as.list->count);
+        }
+        fprintf(stderr, "len() only supports strings and lists on line %d\n", current_token.line);
+        exit(1);
+    }
+
+    // ... rest of your existing parse_primary() code ...
     if (strcmp(current_token.text, "not") == 0) {
         advance();
         Value val = parse_primary();  // Correctly call parse_primary for the next value
@@ -508,136 +536,185 @@ void interpret(const char *source) {
             continue;
         }
         if (current_token.type == TOK_PRINT) {
-            advance();
-            if (current_token.type != TOK_LPAREN) { fprintf(stderr, "Expected '(' on line %d\n", current_token.line); exit(1); }
-            advance();
-            Value val = parse_expression();
-            if (current_token.type != TOK_RPAREN) { fprintf(stderr, "Expected ')' on line %d\n", current_token.line); exit(1); }
-            advance();
-            print_value(val);
-        } else if (current_token.type == TOK_IDENTIFIER) {
-            // capture the variable name
-            char var_name[64];
-            strncpy(var_name, current_token.text, sizeof(var_name)-1);
-            var_name[sizeof(var_name)-1] = '\0';
-            advance();  // consume identifier
-
-            // case: method call on a list:  lst.append(item)
-            if (current_token.type == TOK_DOT) {
-                advance();  // consume '.'
-                if (current_token.type == TOK_IDENTIFIER &&
-                    strcmp(current_token.text, "append") == 0)
-                {
-                    advance();  // consume 'append'
-                    if (current_token.type != TOK_LPAREN) {
-                        fprintf(stderr, "Expected '(' after append on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    advance();  // consume '('
-
-                    // parse the single argument expression
-                    Value item = parse_expression();
-
-                    if (current_token.type != TOK_RPAREN) {
-                        fprintf(stderr, "Expected ')' after append argument on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    advance();  // consume ')'
-
-                    // perform the append
-                    Value list_val = get_var(var_name);
-                    if (list_val.type != VAL_LIST) {
-                        fprintf(stderr, "append called on non-list on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    list_append(list_val.as.list, item);
-
-                    // optionally consume a trailing newline before next statement
-                    if (current_token.type == TOK_NEWLINE) advance();
-                    continue;   // go back to top of interpret loop
-                } else if (strcmp(current_token.text, "remove") == 0) {
-                    advance();  // consume 'remove'
-                    if (current_token.type != TOK_LPAREN) {
-                        fprintf(stderr, "Expected '(' after remove on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    advance();  // consume '('
-
-                    // parse the argument to remove()
-                    Value item = parse_expression();
-
-                    if (current_token.type != TOK_RPAREN) {
-                        fprintf(stderr, "Expected ')' after remove argument on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    advance();  // consume ')'
-
-                    // lookup & remove
-                    Value list_val = get_var(var_name);
-                    if (list_val.type != VAL_LIST) {
-                        fprintf(stderr, "remove called on non-list on line %d\n", current_token.line);
-                        exit(1);
-                    }
-                    list_remove(list_val.as.list, item);
-
-                    // consume optional newline, then loop
-                    if (current_token.type == TOK_NEWLINE) advance();
-                    continue;
-                } else {
-                    fprintf(stderr, "Unexpected method '%s' on line %d\n",
-                            current_token.text, current_token.line);
-                    exit(1);
-                }
-            }
-
-            if (current_token.type == TOK_LBRACKET) {
-                Value list_val = get_var(var_name);
-                if (list_val.type != VAL_LIST) {
-                    fprintf(stderr, "Indexing only supported on lists on line %d\n", current_token.line);
-                    exit(1);
-                }
-                advance();  // Consume '['
-                Value index_val = parse_expression();
-                if (index_val.type != VAL_INT) {
-                    fprintf(stderr, "List index must be an integer on line %d\n", current_token.line);
-                    exit(1);
-                }
-                if (current_token.type != TOK_RBRACKET) {
-                    fprintf(stderr, "Expected ']' after list index on line %d\n", current_token.line);
-                    exit(1);
-                }
-                advance();  // Consume ']'
-
-                if (current_token.type != TOK_ASSIGN) {
-                    fprintf(stderr, "Expected '=' after list indexing on line %d\n", current_token.line);
-                    exit(1);
-                }
-                advance();  // Consume '='
-
-                Value new_val = parse_expression();
-                list_set(list_val.as.list, index_val.as.i, new_val);
-                continue;
-            }
-
-            // normal assignment case:  x = expr
-            if (current_token.type == TOK_ASSIGN) {
-                advance();  // consume '='
-                Value val = parse_expression();
-                set_var(var_name, val);
-                // swallow optional newline
-                if (current_token.type == TOK_NEWLINE) advance();
-                continue;
-            }
-
-            fprintf(stderr, "Expected '.' or '=' after identifier on line %d\n",
+          advance();
+          if (current_token.type != TOK_LPAREN) {
+            fprintf(stderr, "Expected '(' on line %d\n", current_token.line);
+            exit(1);
+          }
+          advance();
+          Value val = parse_expression();
+          if (current_token.type != TOK_RPAREN) {
+            fprintf(stderr, "Expected ')' on line %d\n", current_token.line);
+            exit(1);
+          }
+          advance();
+          print_value(val);
+        } else if (current_token.type == TOK_LEN) {
+          advance();
+          if (current_token.type != TOK_LPAREN) {
+            fprintf(stderr, "Expected '(' after len on line %d\n",
                     current_token.line);
             exit(1);
-        } else {
-            if (strlen(current_token.text) == 0)
-                fprintf(stderr, "Unexpected token of type %d on line %d\n", current_token.type, current_token.line);
-            else
-                fprintf(stderr, "Unexpected token: %s on line %d\n", current_token.text, current_token.line);
+          }
+          advance();
+          Value val = parse_expression();
+          if (current_token.type != TOK_RPAREN) {
+            fprintf(stderr, "Expected ')' after len argument on line %d\n",
+                    current_token.line);
             exit(1);
+          }
+          advance();
+
+          // Return length based on type
+          if (val.type == VAL_STRING) {
+            print_value(make_int(strlen(val.as.s)));
+          } else if (val.type == VAL_LIST) {
+            print_value(make_int(val.as.list->count));
+          } else {
+            fprintf(stderr,
+                    "len() only supports strings and lists on line %d\n",
+                    current_token.line);
+            exit(1);
+          }
+        } else if (current_token.type == TOK_IDENTIFIER) {
+          // capture the variable name
+          char var_name[64];
+          strncpy(var_name, current_token.text, sizeof(var_name) - 1);
+          var_name[sizeof(var_name) - 1] = '\0';
+          advance(); // consume identifier
+
+          // case: method call on a list:  lst.append(item)
+          if (current_token.type == TOK_DOT) {
+            advance(); // consume '.'
+            if (current_token.type == TOK_IDENTIFIER &&
+                strcmp(current_token.text, "append") == 0) {
+              advance(); // consume 'append'
+              if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after append on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume '('
+
+              // parse the single argument expression
+              Value item = parse_expression();
+
+              if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr,
+                        "Expected ')' after append argument on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ')'
+
+              // perform the append
+              Value list_val = get_var(var_name);
+              if (list_val.type != VAL_LIST) {
+                fprintf(stderr, "append called on non-list on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              list_append(list_val.as.list, item);
+
+              // optionally consume a trailing newline before next statement
+              if (current_token.type == TOK_NEWLINE)
+                advance();
+              continue; // go back to top of interpret loop
+            } else if (strcmp(current_token.text, "remove") == 0) {
+              advance(); // consume 'remove'
+              if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after remove on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume '('
+
+              // parse the argument to remove()
+              Value item = parse_expression();
+
+              if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr,
+                        "Expected ')' after remove argument on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ')'
+
+              // lookup & remove
+              Value list_val = get_var(var_name);
+              if (list_val.type != VAL_LIST) {
+                fprintf(stderr, "remove called on non-list on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              list_remove(list_val.as.list, item);
+
+              // consume optional newline, then loop
+              if (current_token.type == TOK_NEWLINE)
+                advance();
+              continue;
+            } else {
+              fprintf(stderr, "Unexpected method '%s' on line %d\n",
+                      current_token.text, current_token.line);
+              exit(1);
+            }
+          }
+
+          if (current_token.type == TOK_LBRACKET) {
+            Value list_val = get_var(var_name);
+            if (list_val.type != VAL_LIST) {
+              fprintf(stderr, "Indexing only supported on lists on line %d\n",
+                      current_token.line);
+              exit(1);
+            }
+            advance(); // Consume '['
+            Value index_val = parse_expression();
+            if (index_val.type != VAL_INT) {
+              fprintf(stderr, "List index must be an integer on line %d\n",
+                      current_token.line);
+              exit(1);
+            }
+            if (current_token.type != TOK_RBRACKET) {
+              fprintf(stderr, "Expected ']' after list index on line %d\n",
+                      current_token.line);
+              exit(1);
+            }
+            advance(); // Consume ']'
+
+            if (current_token.type != TOK_ASSIGN) {
+              fprintf(stderr, "Expected '=' after list indexing on line %d\n",
+                      current_token.line);
+              exit(1);
+            }
+            advance(); // Consume '='
+
+            Value new_val = parse_expression();
+            list_set(list_val.as.list, index_val.as.i, new_val);
+            continue;
+          }
+
+          // normal assignment case:  x = expr
+          if (current_token.type == TOK_ASSIGN) {
+            advance(); // consume '='
+            Value val = parse_expression();
+            set_var(var_name, val);
+            // swallow optional newline
+            if (current_token.type == TOK_NEWLINE)
+              advance();
+            continue;
+          }
+
+          fprintf(stderr, "Expected '.' or '=' after identifier on line %d\n",
+                  current_token.line);
+          exit(1);
+        } else {
+          if (strlen(current_token.text) == 0)
+            fprintf(stderr, "Unexpected token of type %d on line %d\n",
+                    current_token.type, current_token.line);
+          else
+            fprintf(stderr, "Unexpected token: %s on line %d\n",
+                    current_token.text, current_token.line);
+          exit(1);
         }
     }
 }
