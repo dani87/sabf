@@ -160,6 +160,32 @@ void list_pop(List *lst, int index) {
     lst->count--;
 }
 
+Value list_slice(List *lst, int start, int end) {
+    int n = lst->count;
+    if (start < 0) start += n;
+    if (end   < 0) end   += n;
+    if (start < 0) start = 0;
+    if (end   > n) end   = n;
+    if (start > end) start = end;
+
+    int m = end - start;
+    List *new = malloc(sizeof(List));
+    new->count    = m;
+    new->capacity = m;
+    new->items    = malloc(sizeof(Value) * m);
+    for (int i = 0; i < m; i++)
+        new->items[i] = lst->items[start + i];
+
+    Value v;
+    v.type     = VAL_LIST;
+    v.as.list  = new;
+    return v;
+}
+
+void list_clear(List *lst) {
+    lst->count = 0;
+}
+
 void print_single_value(Value v, bool is_nested);
 
 void print_value(Value v) {

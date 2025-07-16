@@ -12,6 +12,13 @@ print(lst)           # [5, 10, 15, 20]
 lst.pop(1)
 print(lst)           # [5, 15, 20]
 
+lst = [0,1,2,3,4]
+print(lst[2])        # 2
+print(lst[-1])       # 4
+print(lst[1:4])      # [1, 2, 3]
+lst.clear()
+print(lst)           # []
+
 # error cases (uncomment to test)
 # lst.pop(10)
 # lst.insert("a", 1)

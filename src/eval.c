@@ -14,6 +14,7 @@ static void advance() {
 }
 
 static Value parse_expression();  // Forward declaration
+static Value parse_postfix(Value left);
 
 const char* value_type_to_string(ValueType type) {
     switch (type) {
@@ -166,27 +167,9 @@ static Value parse_primary() {
             return val;
         }
     } else if (current_token.type == TOK_IDENTIFIER) {
-        Value val = get_var(current_token.text);
-        advance();
-        if (current_token.type == TOK_LBRACKET) {
-            if (val.type != VAL_LIST) {
-                fprintf(stderr, "Indexing only supported on lists on line %d\n", current_token.line);
-                exit(1);
-            }
-            advance();  // Consume '['
-            Value index_val = parse_expression();
-            if (index_val.type != VAL_INT) {
-                fprintf(stderr, "List index must be an integer on line %d\n", current_token.line);
-                exit(1);
-            }
-            if (current_token.type != TOK_RBRACKET) {
-                fprintf(stderr, "Expected ']' after list index on line %d\n", current_token.line);
-                exit(1);
-            }
-            advance();  // Consume ']'
-            return list_get(val.as.list, index_val.as.i);
-        }
-        return val;
+      Value val = get_var(current_token.text);
+      advance();
+      return parse_postfix(val);
     } else {
         fprintf(stderr, "Expected number or variable in expression on line %d\n", current_token.line);
         exit(1);
@@ -325,6 +308,54 @@ static Value parse_term() {
                                           (right.type == VAL_FLOAT ? right.as.f : right.as.i));
             else
                 left = make_checked_int((long long)left.as.i - right.as.i);
+        }
+    }
+
+    return left;
+}
+
+static Value parse_postfix(Value left) {
+    // handles repeated indexing/slicing: left = left[...][...]
+    while (current_token.type == TOK_LBRACKET) {
+        // 1) ensure we’re indexing/slicing a list
+        if (left.type != VAL_LIST) {
+            fprintf(stderr, "Indexing only supported on lists on line %d\n",
+                    current_token.line);
+            exit(1);
+        }
+
+        advance();  // consume '['
+        Value first = parse_expression();
+
+        if (current_token.type == TOK_COLON) {
+            // slice: [start:end]
+            advance();  // consume ':'
+            Value second = parse_expression();
+
+            if (current_token.type != TOK_RBRACKET) {
+                fprintf(stderr, "Expected ']' after slice on line %d\n",
+                        current_token.line);
+                exit(1);
+            }
+            advance();  // consume ']'
+
+            left = list_slice(left.as.list, first.as.i, second.as.i);
+
+        } else {
+            // simple index: [i]
+            if (first.type != VAL_INT) {
+                fprintf(stderr, "List index must be an integer on line %d\n",
+                        current_token.line);
+                exit(1);
+            }
+            if (current_token.type != TOK_RBRACKET) {
+                fprintf(stderr, "Expected ']' after list index on line %d\n",
+                        current_token.line);
+                exit(1);
+            }
+            advance();  // consume ']'
+
+            left = list_get(left.as.list, first.as.i);
         }
     }
 
@@ -736,6 +767,37 @@ void interpret(const char *source) {
               }
               list_pop(lv.as.list, index);
 
+              if (current_token.type == TOK_NEWLINE)
+                advance();
+              continue;
+            } else if (strcmp(current_token.text, "clear") == 0) {
+              advance(); // consume 'clear'
+
+              if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after clear on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume '('
+
+              if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr, "Expected ')' after clear on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+              advance(); // consume ')'
+
+              // lookup the list variable
+              Value lv = get_var(var_name);
+              if (lv.type != VAL_LIST) {
+                fprintf(stderr, "clear called on non-list on line %d\n",
+                        current_token.line);
+                exit(1);
+              }
+
+              list_clear(lv.as.list);
+
+              // consume optional newline and loop
               if (current_token.type == TOK_NEWLINE)
                 advance();
               continue;

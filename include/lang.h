@@ -39,6 +39,8 @@ void list_insert(List *lst, int index, Value item);
 void list_pop(List *lst, int index);
 Value list_get(List *lst, int index);
 void list_set(List *lst, int index, Value value);
+Value list_slice(List *lst, int start, int end);
+void list_clear(List *lst);
 void print_value(Value v);
 
 #endif // SABF_LANG_H
