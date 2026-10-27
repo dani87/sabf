@@ -1,0 +1,7 @@
+print(2 ** 10)       # 1024
+print(2 ** 0)        # 1
+print(2 ** -1)       # 0.5
+print((-2) ** 31)    # -2147483648
+print(1 ** 2000000000)  # 1 (fast, exponentiation by squaring)
+print(1 << 30)       # 1073741824
+print(2 ** 31)       # Integer overflow

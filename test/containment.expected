@@ -1,0 +1,15 @@
+string containment - in
+true
+true
+false
+true
+string containment - not in
+false
+true
+false
+true
+false
+variable containment
+true
+multi-use in expression
+true

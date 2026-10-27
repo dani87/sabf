@@ -19,6 +19,36 @@ print(lst[1:4])      # [1, 2, 3]
 lst.clear()
 print(lst)           # []
 
+lst = [3,1,2]
+lst.sort()
+print(lst)       # [1, 2, 3]
+
+copy = lst.copy()
+copy.append(4)
+print(lst)       # [1, 2, 3]
+print(copy)      # [1, 2, 3, 4]
+
+# pop returns the removed item
+x = lst.pop()
+print(x)         # 3
+print(lst.pop(0))  # 1
+
+# open-ended slices
+lst = [0,1,2,3,4]
+print(lst[2:])   # [2, 3, 4]
+print(lst[:2])   # [0, 1]
+print(lst[:])    # [0, 1, 2, 3, 4]
+print(lst[-2:])  # [3, 4]
+
+# methods inside expressions
+print(len(lst.copy()))  # 5
+
+# bytes elements
+blst = [b"a", b"b"]
+blst.remove(b"a")
+print(blst)        # [b"b"]
+print(b"b" in blst)  # true
+
 # error cases (uncomment to test)
 # lst.pop(10)
 # lst.insert("a", 1)

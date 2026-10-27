@@ -23,6 +23,7 @@ const char* value_type_to_string(ValueType type) {
         case VAL_BYTES: return "bytes";
         case VAL_STRING: return "string";
         case VAL_LIST: return "list";
+        case VAL_BOOL: return "bool";
         case VAL_NIL: return "nil";
         default: return "unknown";
     }
@@ -64,18 +65,18 @@ static Value parse_primary() {
         if (arg.type == VAL_LIST) {
             return make_int(arg.as.list->count);
         }
-        fprintf(stderr, "len() only supports strings and lists on line %d\n", current_token.line);
+        if (arg.type == VAL_BYTES) {
+            return make_int((int)arg.as.b.len);
+        }
+        fprintf(stderr, "len() only supports strings, bytes and lists on line %d\n", current_token.line);
         exit(1);
     }
 
     // ... rest of your existing parse_primary() code ...
     if (strcmp(current_token.text, "not") == 0) {
         advance();
-        Value val = parse_primary();  // Correctly call parse_primary for the next value
-
-        // Convert to a boolean
-        int boolean = (val.type == VAL_FLOAT) ? (val.as.f != 0.0f) : (val.as.i != 0);
-        return make_bool(!boolean);
+        Value val = parse_primary();
+        return make_bool(!is_truthy(val));
     }
 
     if (current_token.type == TOK_PLUS || current_token.type == TOK_MINUS || current_token.type == TOK_BITNOT) {
@@ -84,7 +85,7 @@ static Value parse_primary() {
         Value val = parse_primary();
         if (unary_op == TOK_MINUS) {
             if (val.type == VAL_FLOAT) return make_checked_float(-val.as.f);
-            return make_checked_int(-val.as.i);
+            return make_checked_int(-(long long)val.as.i);
         } else if (unary_op == TOK_BITNOT) {
             return make_checked_int(~val.as.i);
         } else {
@@ -143,13 +144,13 @@ static Value parse_primary() {
     }
 
     if (current_token.type == TOK_STRING) {
-        Value val = make_string(current_token.text);
+        Value val = make_string(current_token.str);
         advance();
         return val;
     }
 
     if (current_token.type == TOK_BYTES) {
-        Value val = make_bytes(current_token.bytes, current_token.byte_len);
+        Value val = make_bytes((unsigned char *)current_token.str, current_token.str_len);
         advance();
         return val;
     }
@@ -187,12 +188,22 @@ static Value parse_power() {
             float result = powf((left.type == VAL_FLOAT ? left.as.f : left.as.i),
                                 (right.type == VAL_FLOAT ? right.as.f : right.as.i));
             left = make_checked_float(result);
-        } else {
-            long long result = 1;
-            for (int i = 0; i < right.as.i; ++i) {
-                result *= left.as.i;
+        } else if (right.as.i < 0) {
+            if (left.as.i == 0) {
+                fprintf(stderr, "Zero cannot be raised to a negative power on line %d\n", current_token.line);
+                exit(1);
             }
-            left = make_checked_int(result);
+            left = make_checked_float(powf((float)left.as.i, (float)right.as.i));
+        } else {
+            // exponentiation by squaring, checking overflow at every step
+            long long result = 1, base = left.as.i;
+            int exp = right.as.i;
+            while (exp > 0) {
+                if (exp & 1) result = make_checked_int(result * base).as.i;
+                exp >>= 1;
+                if (exp > 0) base = make_checked_int(base * base).as.i;
+            }
+            left = make_int((int)result);
         }
     }
 
@@ -314,10 +325,106 @@ static Value parse_term() {
     return left;
 }
 
+static void expect_argc(const char *method, int argc, int min, int max, int line) {
+    if (argc < min || argc > max) {
+        if (min == max)
+            fprintf(stderr, "%s() takes %d argument(s), got %d on line %d\n", method, min, argc, line);
+        else
+            fprintf(stderr, "%s() takes %d to %d arguments, got %d on line %d\n", method, min, max, argc, line);
+        exit(1);
+    }
+}
+
+static int expect_int_arg(const char *method, Value v, int line) {
+    if (v.type != VAL_INT) {
+        fprintf(stderr, "%s() index must be int on line %d\n", method, line);
+        exit(1);
+    }
+    return v.as.i;
+}
+
+static Value call_method(Value target, const char *name, Value *args, int argc, int line) {
+    if (target.type != VAL_LIST) {
+        fprintf(stderr, "Unknown method '%s' for type %s on line %d\n",
+                name, value_type_to_string(target.type), line);
+        exit(1);
+    }
+    List *lst = target.as.list;
+
+    if (strcmp(name, "append") == 0) {
+        expect_argc(name, argc, 1, 1, line);
+        list_append(lst, args[0]);
+    } else if (strcmp(name, "remove") == 0) {
+        expect_argc(name, argc, 1, 1, line);
+        list_remove(lst, args[0]);
+    } else if (strcmp(name, "insert") == 0) {
+        expect_argc(name, argc, 2, 2, line);
+        list_insert(lst, expect_int_arg(name, args[0], line), args[1]);
+    } else if (strcmp(name, "pop") == 0) {
+        expect_argc(name, argc, 0, 1, line);
+        return list_pop(lst, argc ? expect_int_arg(name, args[0], line) : -1);
+    } else if (strcmp(name, "clear") == 0) {
+        expect_argc(name, argc, 0, 0, line);
+        list_clear(lst);
+    } else if (strcmp(name, "sort") == 0) {
+        expect_argc(name, argc, 0, 0, line);
+        list_sort(lst);
+    } else if (strcmp(name, "copy") == 0) {
+        expect_argc(name, argc, 0, 0, line);
+        return list_copy(lst);
+    } else {
+        fprintf(stderr, "Unknown list method '%s' on line %d\n", name, line);
+        exit(1);
+    }
+    return make_nil();
+}
+
+#define MAX_ARGS 8
+
 static Value parse_postfix(Value left) {
-    // handles repeated indexing/slicing: left = left[...][...]
-    while (current_token.type == TOK_LBRACKET) {
-        // 1) ensure we’re indexing/slicing a list
+    // handles chained indexing, slicing and method calls: left[...][a:b].method(...)
+    while (current_token.type == TOK_LBRACKET || current_token.type == TOK_DOT) {
+        if (current_token.type == TOK_DOT) {
+            advance();  // consume '.'
+            if (current_token.type != TOK_IDENTIFIER) {
+                fprintf(stderr, "Expected method name after '.' on line %d\n", current_token.line);
+                exit(1);
+            }
+            char name[MAX_TOK_LEN];
+            strcpy(name, current_token.text);
+            int line = current_token.line;
+            advance();  // consume method name
+
+            if (current_token.type != TOK_LPAREN) {
+                fprintf(stderr, "Expected '(' after %s on line %d\n", name, line);
+                exit(1);
+            }
+            advance();  // consume '('
+
+            Value args[MAX_ARGS];
+            int argc = 0;
+            if (current_token.type != TOK_RPAREN) {
+                do {
+                    if (argc == MAX_ARGS) {
+                        fprintf(stderr, "Too many arguments to %s() on line %d\n", name, line);
+                        exit(1);
+                    }
+                    args[argc++] = parse_expression();
+                    if (current_token.type != TOK_COMMA) break;
+                    advance();  // consume ','
+                } while (1);
+            }
+            if (current_token.type != TOK_RPAREN) {
+                fprintf(stderr, "Expected ')' after %s arguments on line %d\n", name, line);
+                exit(1);
+            }
+            advance();  // consume ')'
+
+            left = call_method(left, name, args, argc, line);
+            continue;
+        }
+
+        // 1) ensure we're indexing/slicing a list
         if (left.type != VAL_LIST) {
             fprintf(stderr, "Indexing only supported on lists on line %d\n",
                     current_token.line);
@@ -325,13 +432,22 @@ static Value parse_postfix(Value left) {
         }
 
         advance();  // consume '['
-        Value first = parse_expression();
+        // slice bounds default to the whole list: [:b], [a:], [:]
+        Value first = make_int(0);
+        int is_slice = 0;
+        if (current_token.type != TOK_COLON) first = parse_expression();
 
         if (current_token.type == TOK_COLON) {
-            // slice: [start:end]
+            is_slice = 1;
             advance();  // consume ':'
-            Value second = parse_expression();
+            Value second = make_int(left.as.list->count);
+            if (current_token.type != TOK_RBRACKET) second = parse_expression();
 
+            if (first.type != VAL_INT || second.type != VAL_INT) {
+                fprintf(stderr, "Slice bounds must be integers on line %d\n",
+                        current_token.line);
+                exit(1);
+            }
             if (current_token.type != TOK_RBRACKET) {
                 fprintf(stderr, "Expected ']' after slice on line %d\n",
                         current_token.line);
@@ -340,8 +456,9 @@ static Value parse_postfix(Value left) {
             advance();  // consume ']'
 
             left = list_slice(left.as.list, first.as.i, second.as.i);
+        }
 
-        } else {
+        if (!is_slice) {
             // simple index: [i]
             if (first.type != VAL_INT) {
                 fprintf(stderr, "List index must be an integer on line %d\n",
@@ -372,6 +489,10 @@ static Value parse_shifts() {
 
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
             fprintf(stderr, "Bitwise shift not supported on floats on line %d\n", current_token.line);
+            exit(1);
+        }
+        if (right.as.i < 0 || right.as.i > 31) {
+            fprintf(stderr, "Shift count must be between 0 and 31 on line %d\n", current_token.line);
             exit(1);
         }
 
@@ -410,6 +531,43 @@ static Value parse_bitwise() {
     return left;
 }
 
+// Evaluates `left op right` for == != < > <= >=.
+static int compare_values(int op, Value left, Value right) {
+    if (op == TOK_EQEQ) return values_equal(left, right);
+    if (op == TOK_NEQ)  return !values_equal(left, right);
+
+    int c;
+    if (is_number(left) && is_number(right)) {
+        if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+            float l = as_float(left), r = as_float(right);
+            switch (op) {
+                case TOK_LT: return l < r;
+                case TOK_GT: return l > r;
+                case TOK_LE: return l < r || FLOAT_EQ(l, r);
+                default:     return l > r || FLOAT_EQ(l, r);  // TOK_GE
+            }
+        }
+        c = (left.as.i > right.as.i) - (left.as.i < right.as.i);
+    } else if (left.type == VAL_STRING && right.type == VAL_STRING) {
+        c = strcmp(left.as.s, right.as.s);
+    } else if (left.type == VAL_BYTES && right.type == VAL_BYTES) {
+        size_t n = left.as.b.len < right.as.b.len ? left.as.b.len : right.as.b.len;
+        c = memcmp(left.as.b.data, right.as.b.data, n);
+        if (c == 0) c = (left.as.b.len > right.as.b.len) - (left.as.b.len < right.as.b.len);
+    } else {
+        fprintf(stderr, "Cannot order %s and %s on line %d\n",
+                value_type_to_string(left.type), value_type_to_string(right.type), current_token.line);
+        exit(1);
+    }
+
+    switch (op) {
+        case TOK_LT: return c < 0;
+        case TOK_GT: return c > 0;
+        case TOK_LE: return c <= 0;
+        default:     return c >= 0;  // TOK_GE
+    }
+}
+
 static Value parse_comparison() {
     Value left = parse_bitwise();
 
@@ -425,20 +583,7 @@ static Value parse_comparison() {
             advance();
             Value right = parse_bitwise();
 
-            int cmp_result = 0;
-            float l = (left.type == VAL_FLOAT ? left.as.f : left.as.i);
-            float r = (right.type == VAL_FLOAT ? right.as.f : right.as.i);
-
-            switch (op) {
-                case TOK_EQEQ: cmp_result = FLOAT_EQ(l, r); break;
-                case TOK_NEQ:  cmp_result = !FLOAT_EQ(l, r); break;
-                case TOK_LT:   cmp_result = l <  r; break;
-                case TOK_GT:   cmp_result = l >  r; break;
-                case TOK_LE:   cmp_result = l < r || FLOAT_EQ(l, r); break;
-                case TOK_GE:   cmp_result = l > r || FLOAT_EQ(l, r); break;
-            }
-
-            if (!cmp_result) return make_bool(0);
+            if (!compare_values(op, left, right)) return make_bool(0);
 
             left = right;
         }
@@ -457,8 +602,8 @@ static Value parse_logical() {
         advance();
         Value right = parse_comparison();
 
-        int lval = (left.type == VAL_FLOAT) ? (left.as.f != 0.0f) : (left.as.i != 0);
-        int rval = (right.type == VAL_FLOAT) ? (right.as.f != 0.0f) : (right.as.i != 0);
+        int lval = is_truthy(left);
+        int rval = is_truthy(right);
         left = make_bool(is_and ? (lval && rval) : (lval || rval));
     }
 
@@ -480,23 +625,9 @@ static Value parse_containment() {
             result = strstr(container.as.s, left.as.s) != NULL;
         } else if (container.type == VAL_LIST) {
             for (int i = 0; i < container.as.list->count; ++i) {
-                if (container.as.list->items[i].type == left.type) {
-                    if (left.type == VAL_FLOAT) {
-                        if (FLOAT_EQ(left.as.f, container.as.list->items[i].as.f)) {
-                            result = 1;
-                            break;
-                        }
-                    } else if (left.type == VAL_INT) {
-                        if (left.as.i == container.as.list->items[i].as.i) {
-                            result = 1;
-                            break;
-                        }
-                    } else if (left.type == VAL_STRING) {
-                        if (strcmp(left.as.s, container.as.list->items[i].as.s) == 0) {
-                            result = 1;
-                            break;
-                        }
-                    }
+                if (values_equal(left, container.as.list->items[i])) {
+                    result = 1;
+                    break;
                 }
             }
         } else if (container.type == VAL_BYTES && left.type == VAL_BYTES) {
@@ -519,43 +650,6 @@ static Value parse_containment() {
 
 static Value parse_expression() {
     return parse_containment();
-}
-
-void handle_append() {
-    // we expect the identifier to be the list variable from context
-    Value list_value = get_var(current_token.text);
-    if (list_value.type != VAL_LIST) {
-        fprintf(stderr, "'append' called on non-list type on line %d\n", current_token.line);
-        exit(1);
-    }
-
-    advance();  // Move past identifier
-
-    if (strcmp(current_token.text, "append") != 0) {
-        fprintf(stderr, "Expected 'append' after list identifier on line %d\n", current_token.line);
-        exit(1);
-    }
-
-    advance();  // Move past 'append'
-
-    if (current_token.type != TOK_LPAREN) {
-        fprintf(stderr, "Expected '(' after 'append' on line %d\n", current_token.line);
-        exit(1);
-    }
-
-    advance();  // Consume '('
-
-    // Evaluate the expression for the item
-    Value item_to_append = parse_expression();
-
-    if (current_token.type != TOK_RPAREN) {
-        fprintf(stderr, "Expected ')' after append argument on line %d\n", current_token.line);
-        exit(1);
-    }
-    advance();  // Consume ')'
-
-    // Call list_append using the list from the variable and the evaluated item
-    list_append(list_value.as.list, item_to_append);
 }
 
 void interpret(const char *source) {
@@ -601,9 +695,11 @@ void interpret(const char *source) {
             print_value(make_int(strlen(val.as.s)));
           } else if (val.type == VAL_LIST) {
             print_value(make_int(val.as.list->count));
+          } else if (val.type == VAL_BYTES) {
+            print_value(make_int((int)val.as.b.len));
           } else {
             fprintf(stderr,
-                    "len() only supports strings and lists on line %d\n",
+                    "len() only supports strings, bytes and lists on line %d\n",
                     current_token.line);
             exit(1);
           }
@@ -614,198 +710,12 @@ void interpret(const char *source) {
           var_name[sizeof(var_name) - 1] = '\0';
           advance(); // consume identifier
 
-          // case: method call on a list:  lst.append(item)
+          // case: method call as a statement:  lst.append(item)
           if (current_token.type == TOK_DOT) {
-            advance(); // consume '.'
-            if (current_token.type == TOK_IDENTIFIER &&
-                strcmp(current_token.text, "append") == 0) {
-              advance(); // consume 'append'
-              if (current_token.type != TOK_LPAREN) {
-                fprintf(stderr, "Expected '(' after append on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume '('
-
-              // parse the single argument expression
-              Value item = parse_expression();
-
-              if (current_token.type != TOK_RPAREN) {
-                fprintf(stderr,
-                        "Expected ')' after append argument on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ')'
-
-              // perform the append
-              Value list_val = get_var(var_name);
-              if (list_val.type != VAL_LIST) {
-                fprintf(stderr, "append called on non-list on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              list_append(list_val.as.list, item);
-
-              // optionally consume a trailing newline before next statement
-              if (current_token.type == TOK_NEWLINE)
-                advance();
-              continue; // go back to top of interpret loop
-            } else if (strcmp(current_token.text, "remove") == 0) {
-              advance(); // consume 'remove'
-              if (current_token.type != TOK_LPAREN) {
-                fprintf(stderr, "Expected '(' after remove on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume '('
-
-              // parse the argument to remove()
-              Value item = parse_expression();
-
-              if (current_token.type != TOK_RPAREN) {
-                fprintf(stderr,
-                        "Expected ')' after remove argument on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ')'
-
-              // lookup & remove
-              Value list_val = get_var(var_name);
-              if (list_val.type != VAL_LIST) {
-                fprintf(stderr, "remove called on non-list on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              list_remove(list_val.as.list, item);
-
-              // consume optional newline, then loop
-              if (current_token.type == TOK_NEWLINE)
-                advance();
-              continue;
-            }  else if (strcmp(current_token.text, "insert") == 0) {
-              advance(); // consume 'insert'
-              if (current_token.type != TOK_LPAREN) {
-                fprintf(stderr, "Expected '(' after insert on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume '('
-
-              // parse index
-              Value idx = parse_expression();
-              if (idx.type != VAL_INT) {
-                fprintf(stderr, "insert index must be int on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-
-              if (current_token.type != TOK_COMMA) {
-                fprintf(stderr, "Expected ',' after insert index on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ','
-
-              // parse item
-              Value item = parse_expression();
-
-              if (current_token.type != TOK_RPAREN) {
-                fprintf(stderr, "Expected ')' after insert args on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ')'
-
-              // call insert
-              Value list_val = get_var(var_name);
-              if (list_val.type != VAL_LIST) {
-                fprintf(stderr, "insert called on non-list on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              list_insert(list_val.as.list, idx.as.i, item);
-
-              if (current_token.type == TOK_NEWLINE)
-                advance();
-              continue;
-            } else if (strcmp(current_token.text, "pop") == 0) {
-              advance(); // consume 'pop'
-              if (current_token.type != TOK_LPAREN) {
-                fprintf(stderr, "Expected '(' after pop on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume '('
-
-              int index = -1;
-              // if not immediately ')', parse index
-              if (current_token.type != TOK_RPAREN) {
-                Value idxv = parse_expression();
-                if (idxv.type != VAL_INT) {
-                  fprintf(stderr, "pop index must be int on line %d\n",
-                          current_token.line);
-                  exit(1);
-                }
-                index = idxv.as.i;
-              }
-
-              if (current_token.type != TOK_RPAREN) {
-                fprintf(stderr, "Expected ')' after pop on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ')'
-
-              // call pop
-              Value lv = get_var(var_name);
-              if (lv.type != VAL_LIST) {
-                fprintf(stderr, "pop called on non-list on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              list_pop(lv.as.list, index);
-
-              if (current_token.type == TOK_NEWLINE)
-                advance();
-              continue;
-            } else if (strcmp(current_token.text, "clear") == 0) {
-              advance(); // consume 'clear'
-
-              if (current_token.type != TOK_LPAREN) {
-                fprintf(stderr, "Expected '(' after clear on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume '('
-
-              if (current_token.type != TOK_RPAREN) {
-                fprintf(stderr, "Expected ')' after clear on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-              advance(); // consume ')'
-
-              // lookup the list variable
-              Value lv = get_var(var_name);
-              if (lv.type != VAL_LIST) {
-                fprintf(stderr, "clear called on non-list on line %d\n",
-                        current_token.line);
-                exit(1);
-              }
-
-              list_clear(lv.as.list);
-
-              // consume optional newline and loop
-              if (current_token.type == TOK_NEWLINE)
-                advance();
-              continue;
-            } else {
-              fprintf(stderr, "Unexpected method '%s' on line %d\n",
-                      current_token.text, current_token.line);
-              exit(1);
-            }
+            parse_postfix(get_var(var_name));
+            if (current_token.type == TOK_NEWLINE)
+              advance();
+            continue;
           }
 
           if (current_token.type == TOK_LBRACKET) {

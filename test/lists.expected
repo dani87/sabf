@@ -1,0 +1,12 @@
+Testing list creation and printing
+[b"a", b"b", b"c"]
+Testing list with mixed types
+[1, 2.5, b"bytes", "string", [b"a", b"b", b"c"]]
+Testing nested lists
+[[b"a", b"b", b"c"], [1, 2.5, b"bytes", "string", [b"a", b"b", b"c"]], [[b"a", b"b", b"c"], [[1, 2.5, b"bytes", "string", [b"a", b"b", b"c"]]]]]
+Testing empty list
+[]
+Testing list with nil value
+[nil, 1, 2]
+[nil, 1, 2, "test"]
+[nil, 1, "test"]

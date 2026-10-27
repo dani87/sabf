@@ -1,0 +1,9 @@
+1024
+1
+0.5
+-2147483648
+1
+1073741824
+[stderr]
+Integer overflow on line 7
+[exit 1]
