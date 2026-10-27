@@ -16,7 +16,7 @@ typedef struct {
     int    capacity;
 } List;
 
-typedef struct Value {
+struct Value {
     ValueType type;
     union {
         int    i;
@@ -25,7 +25,7 @@ typedef struct Value {
         Bytes  b;      // for byte strings
         List  *list;
     } as;
-} Value;
+};
 
 Value make_int(int i);
 Value make_float(float f);

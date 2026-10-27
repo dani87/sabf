@@ -1,12 +1,14 @@
 CC = gcc
-CFLAGS = -Wall -std=c99 -Iinclude
+CFLAGS = -Wall -std=c99
+CPPFLAGS = -Iinclude
+LDFLAGS =
+LDLIBS = -lm
 
 SRC = src/main.c src/value.c src/lexer.c src/eval.c src/variable_table.c
 HDR = $(wildcard include/*.h)
-OBJ = $(SRC:.c=.o)
 
 sabf: $(SRC) $(HDR)
-	$(CC) $(CFLAGS) -o sabf $(SRC) -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o sabf $(SRC) $(LDFLAGS) $(LDLIBS)
 
 test: sabf
 	./run_tests.sh

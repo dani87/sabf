@@ -58,7 +58,7 @@ Token next_token() {
         return next_token(); // Resume after comment
     }
 
-    Token tok = { TOK_EOF, "", line };
+    Token tok = { .type = TOK_EOF, .line = line };
     if (*src == '\0') return tok;
 
     if (strncmp(src, "def", 3) == 0 && !is_ident_char(src[3])) {

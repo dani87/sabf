@@ -632,7 +632,7 @@ static Value parse_containment() {
             }
         } else if (container.type == VAL_BYTES && left.type == VAL_BYTES) {
             // byte‐string containment
-            result = memmem(
+            result = sabf_memmem(
                          container.as.b.data, container.as.b.len,
                          left.as.b.data,      left.as.b.len
                      ) != NULL;

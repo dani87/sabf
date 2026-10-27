@@ -18,7 +18,10 @@ char *read_file(const char *filename) {
 
     char *buffer = malloc(size + 1);
     if (!buffer) { perror("malloc"); exit(1); }
-    fread(buffer, 1, size, f);
+    if (size < 0 || fread(buffer, 1, size, f) != (size_t)size) {
+        fprintf(stderr, "Failed to read %s\n", filename);
+        exit(1);
+    }
     buffer[size] = '\0';
     fclose(f);
     return buffer;
