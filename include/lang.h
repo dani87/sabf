@@ -16,7 +16,7 @@ typedef struct {
     int    capacity;
 } List;
 
-typedef struct Value {
+struct Value {
     ValueType type;
     union {
         int    i;
@@ -25,7 +25,7 @@ typedef struct Value {
         Bytes  b;      // for byte strings
         List  *list;
     } as;
-} Value;
+};
 
 Value make_int(int i);
 Value make_float(float f);
@@ -33,14 +33,20 @@ Value make_bytes(const unsigned char *data, size_t len);
 Value make_string(const char *s);
 Value make_bool(int boolean);
 Value make_nil();
+int is_number(Value v);
+float as_float(Value v);
+int is_truthy(Value v);
+int values_equal(Value a, Value b);
 void list_append(List *lst, Value item);
 void list_remove(List *lst, Value item);
 void list_insert(List *lst, int index, Value item);
-void list_pop(List *lst, int index);
+Value list_pop(List *lst, int index);
 Value list_get(List *lst, int index);
 void list_set(List *lst, int index, Value value);
 Value list_slice(List *lst, int start, int end);
 void list_clear(List *lst);
+void list_sort(List *lst);
+Value list_copy(List *lst);
 void print_value(Value v);
 
 #endif // SABF_LANG_H

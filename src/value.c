@@ -39,6 +39,52 @@ Value make_nil() {
     Value v; v.type = VAL_NIL; return v;
 }
 
+int is_number(Value v) {
+    return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL;
+}
+
+float as_float(Value v) {
+    return v.type == VAL_FLOAT ? v.as.f : (float)v.as.i;
+}
+
+int is_truthy(Value v) {
+    switch (v.type) {
+        case VAL_INT:
+        case VAL_BOOL:   return v.as.i != 0;
+        case VAL_FLOAT:  return v.as.f != 0.0f;
+        case VAL_STRING: return v.as.s[0] != '\0';
+        case VAL_BYTES:  return v.as.b.len > 0;
+        case VAL_LIST:   return v.as.list->count > 0;
+        case VAL_NIL:    return 0;
+    }
+    return 0;
+}
+
+int values_equal(Value a, Value b) {
+    if (is_number(a) && is_number(b)) {
+        if (a.type == VAL_FLOAT || b.type == VAL_FLOAT)
+            return FLOAT_EQ(as_float(a), as_float(b));
+        return a.as.i == b.as.i;
+    }
+    if (a.type != b.type) return 0;
+    switch (a.type) {
+        case VAL_STRING:
+            return strcmp(a.as.s, b.as.s) == 0;
+        case VAL_BYTES:
+            return a.as.b.len == b.as.b.len &&
+                   memcmp(a.as.b.data, b.as.b.data, a.as.b.len) == 0;
+        case VAL_LIST:
+            if (a.as.list->count != b.as.list->count) return 0;
+            for (int i = 0; i < a.as.list->count; ++i)
+                if (!values_equal(a.as.list->items[i], b.as.list->items[i])) return 0;
+            return 1;
+        case VAL_NIL:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 void list_append(List *lst, Value item) {
     // Check if the current list is full and needs resizing
     if (lst->count == lst->capacity) {
@@ -56,28 +102,7 @@ void list_append(List *lst, Value item) {
 
 void list_remove(List *lst, Value item) {
     for (int i = 0; i < lst->count; ++i) {
-        Value v = lst->items[i];
-        int match = 0;
-        if (v.type == item.type) {
-            switch (v.type) {
-              case VAL_INT:
-                match = (v.as.i == item.as.i);
-                break;
-              case VAL_FLOAT:
-                match = FLOAT_EQ(v.as.f, item.as.f);
-                break;
-              case VAL_STRING:
-                match = (strcmp(v.as.s, item.as.s) == 0);
-                break;
-              case VAL_BYTES:
-                match = (v.as.b.len == item.as.b.len) &&
-                        (memcmp(v.as.b.data, item.as.b.data, v.as.b.len) == 0);
-                break;
-              default:
-                break;
-            }
-        }
-        if (match) {
+        if (values_equal(lst->items[i], item)) {
             // slide everything down one slot
             memmove(&lst->items[i],
                     &lst->items[i+1],
@@ -86,7 +111,7 @@ void list_remove(List *lst, Value item) {
             return;
         }
     }
-    fprintf(stderr, "Value not found in list on line %d\n", /* need line here? */0);
+    fprintf(stderr, "list.remove(x): x not in list\n");
     exit(1);
 }
 
@@ -142,7 +167,7 @@ void list_insert(List *lst, int index, Value item) {
     lst->count++;
 }
 
-void list_pop(List *lst, int index) {
+Value list_pop(List *lst, int index) {
     if (lst->count == 0) {
         fprintf(stderr, "pop from empty list\n");
         exit(1);
@@ -153,11 +178,13 @@ void list_pop(List *lst, int index) {
         fprintf(stderr, "pop index out of range: %d\n", index);
         exit(1);
     }
+    Value popped = lst->items[index];
     // shift down
     memmove(&lst->items[index],
             &lst->items[index + 1],
             sizeof(Value) * (lst->count - index - 1));
     lst->count--;
+    return popped;
 }
 
 Value list_slice(List *lst, int start, int end) {
@@ -184,6 +211,42 @@ Value list_slice(List *lst, int start, int end) {
 
 void list_clear(List *lst) {
     lst->count = 0;
+}
+
+static int cmp_val(const void *ap, const void *bp) {
+    const Value *a = ap, *b = bp;
+    if (a->type != b->type) {
+        fprintf(stderr, "Cannot sort mixed types\n");
+        exit(1);
+    }
+    switch (a->type) {
+      case VAL_INT:
+        return (a->as.i < b->as.i ? -1 : a->as.i > b->as.i ? 1 : 0);
+      case VAL_FLOAT:
+        return (FLOAT_EQ(a->as.f, b->as.f) ? 0 : a->as.f < b->as.f ? -1 : 1);
+      case VAL_STRING:
+        return strcmp(a->as.s, b->as.s);
+      default:
+        fprintf(stderr, "sort() only supports int, float, string\n");
+        exit(1);
+    }
+}
+
+void list_sort(List *lst) {
+    qsort(lst->items, lst->count, sizeof(Value), cmp_val);
+}
+
+Value list_copy(List *lst) {
+    List *n = malloc(sizeof(List));
+    n->count    = lst->count;
+    n->capacity = lst->capacity;
+    n->items    = malloc(sizeof(Value) * n->capacity);
+    memcpy(n->items, lst->items, sizeof(Value) * lst->count);
+
+    Value v;
+    v.type    = VAL_LIST;
+    v.as.list = n;
+    return v;
 }
 
 void print_single_value(Value v, bool is_nested);

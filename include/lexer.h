@@ -18,8 +18,8 @@ typedef struct {
     TokenType type;
     char text[MAX_TOK_LEN];
     int line;
-    unsigned char  bytes[MAX_TOK_LEN];  // raw byte-string payload
-    size_t         byte_len;
+    char   *str;      // heap payload for TOK_STRING (NUL-terminated) and TOK_BYTES
+    size_t  str_len;
 } Token;
 
 Token next_token();

@@ -1,0 +1,16 @@
+# Empty containers, zero and nil are false
+print(not 0)        # true
+print(not 0.0)      # true
+print(not "")       # true
+print(not b"")      # true
+print(not [])       # true
+print(not nil)      # true
+
+# Everything else is true
+print(not 5)        # false
+print(not "a")      # false
+print(not b"a")     # false
+print(not [0])      # false
+
+print("a" and [1])  # true
+print("" or [])     # false

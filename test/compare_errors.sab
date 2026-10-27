@@ -1,0 +1,1 @@
+print(1 < "a")      # Cannot order int and string

@@ -13,3 +13,5 @@ print(len(empty_list))  # Should print 0
 
 nested = [1, [2, 3], "four"]
 print(len(nested))   # Should print 3
+
+print(len(b"bytes"))  # Should print 5

@@ -7,6 +7,48 @@
 char *src;
 static int line = 1;  // Global line counter
 
+static int is_ident_char(char c) {
+    return isalnum((unsigned char)c) || c == '_';
+}
+
+// Lex a "..." literal starting at the opening quote into a heap buffer (tok->str / tok->str_len).
+static void lex_quoted(Token *tok) {
+    src++;  // skip opening "
+    size_t cap = 0;
+    while (src[cap] && src[cap] != '"') {
+        if (src[cap] == '\\' && src[cap + 1]) cap++;
+        cap++;
+    }
+    if (src[cap] != '"') {
+        fprintf(stderr, "Unterminated string literal on line %d\n", line);
+        exit(1);
+    }
+
+    char *buf = malloc(cap + 1);  // escapes only shrink the literal
+    size_t len = 0;
+    while (*src != '"') {
+        if (*src == '\\') {
+            src++;
+            switch (*src) {
+              case 'n':  buf[len++] = '\n'; break;
+              case 't':  buf[len++] = '\t'; break;
+              case '"':  buf[len++] = '"';  break;
+              case '\\': buf[len++] = '\\'; break;
+              default:   buf[len++] = *src; break;
+            }
+            src++;
+        } else {
+            if (*src == '\n') line++;
+            buf[len++] = *src++;
+        }
+    }
+    src++;  // skip closing "
+    buf[len] = '\0';
+    tok->str = buf;
+    tok->str_len = len;
+    tok->line = line;
+}
+
 Token next_token() {
     while (*src == ' ' || *src == '\t') src++;
 
@@ -16,20 +58,20 @@ Token next_token() {
         return next_token(); // Resume after comment
     }
 
-    Token tok = { TOK_EOF, "", line };
+    Token tok = { .type = TOK_EOF, .line = line };
     if (*src == '\0') return tok;
 
-    if (strncmp(src, "def", 3) == 0 && !isalnum(src[3])) {
+    if (strncmp(src, "def", 3) == 0 && !is_ident_char(src[3])) {
         tok.type = TOK_DEF; strcpy(tok.text, "def"); src += 3; return tok;
     }
-    if (strncmp(src, "if", 2) == 0 && !isalnum(src[2])) {
+    if (strncmp(src, "if", 2) == 0 && !is_ident_char(src[2])) {
         tok.type = TOK_IF; strcpy(tok.text, "if"); src += 2; return tok;
     }
-    if (strncmp(src, "print", 5) == 0 && !isalnum(src[5])) {
+    if (strncmp(src, "print", 5) == 0 && !is_ident_char(src[5])) {
         tok.type = TOK_PRINT; strcpy(tok.text, "print"); src += 5; return tok;
     }
 
-    if (strncmp(src, "len", 3) == 0 && !isalnum(src[3])) {
+    if (strncmp(src, "len", 3) == 0 && !is_ident_char(src[3])) {
         tok.type = TOK_LEN;
         strcpy(tok.text, "len");
         src += 3;
@@ -37,53 +79,15 @@ Token next_token() {
     }
 
     if (*src == 'b' && *(src + 1) == '"') {
-        tok.type    = TOK_BYTES;
-        tok.byte_len = 0;
-        src += 2;  // skip b"
-
-        while (*src && *src != '"') {
-            if (*src == '\\') {
-                src++;
-                unsigned char c;
-                switch (*src) {
-                  case 'n':  c = '\n'; break;
-                  case 't':  c = '\t'; break;
-                  case '"':  c = '"';  break;
-                  case '\\': c = '\\'; break;
-                  default:   c = (unsigned char)*src; break;
-                }
-                tok.bytes[tok.byte_len++] = c;
-                src++;
-            } else {
-                tok.bytes[tok.byte_len++] = (unsigned char)*src++;
-            }
-            // optional: if (tok.byte_len >= MAX_TOK_LEN) error out
-        }
-        if (*src == '"') src++;  // skip closing "
-        tok.line = line;
+        tok.type = TOK_BYTES;
+        src++;  // skip b
+        lex_quoted(&tok);
         return tok;
     }
 
     if (*src == '"') {
         tok.type = TOK_STRING;
-        src++;
-        char *dst = tok.text;
-        while (*src && *src != '"') {
-            if (*src == '\\') {
-                src++;
-                if (*src == 'n') *dst++ = '\n';
-                else if (*src == 't') *dst++ = '\t';
-                else if (*src == '"') *dst++ = '"';
-                else if (*src == '\\') *dst++ = '\\';
-                else *dst++ = *src;
-                src++;
-            } else {
-                *dst++ = *src++;
-            }
-        }
-        if (*src == '"') src++;
-        *dst = '\0';
-        tok.line = line;
+        lex_quoted(&tok);
         return tok;
     }
 
@@ -96,7 +100,10 @@ Token next_token() {
             while (isdigit(*src)) src++;
         }
         int len = src - start;
-        if (len >= sizeof(tok.text)) len = sizeof(tok.text) - 1;
+        if (len >= MAX_TOK_LEN) {
+            fprintf(stderr, "Number literal too long on line %d\n", line);
+            exit(1);
+        }
         strncpy(tok.text, start, len);
         tok.text[len] = '\0';
         return tok;
@@ -162,31 +169,35 @@ Token next_token() {
         return tok;
     }
 
-    if (strncmp(src, "not in", 6) == 0 && !isalnum(src[6])) {
+    if (strncmp(src, "not in", 6) == 0 && !is_ident_char(src[6])) {
         tok.type = TOK_NOTIN;
         strcpy(tok.text, "not in");
         src += 6;
         return tok;
     }
 
-    if (strncmp(src, "in", 2) == 0 && !isalnum(src[2])) {
+    if (strncmp(src, "in", 2) == 0 && !is_ident_char(src[2])) {
         tok.type = TOK_IN;
         strcpy(tok.text, "in");
         src += 2;
         return tok;
     }
 
-    if (strncmp(src, "nil", 3) == 0 && !isalnum(src[3])) {
+    if (strncmp(src, "nil", 3) == 0 && !is_ident_char(src[3])) {
         tok.type = TOK_NIL;
         strcpy(tok.text, "nil");
         src += 3;
         return tok;
     }
 
-    if (isalpha(*src)) {
+    if (isalpha(*src) || *src == '_') {
         tok.type = TOK_IDENTIFIER;
         char *start = src;
-        while (isalnum(*src) || *src == '_') src++;
+        while (is_ident_char(*src)) src++;
+        if (src - start >= MAX_TOK_LEN) {
+            fprintf(stderr, "Identifier too long on line %d\n", line);
+            exit(1);
+        }
         strncpy(tok.text, start, src - start);
         tok.text[src - start] = '\0';
         tok.line = line;

@@ -1,3 +1,6 @@
+#ifndef SABF_UTILS_H
+#define SABF_UTILS_H
+
 #include <string.h>
 #include <math.h>
 
@@ -13,7 +16,8 @@ static inline int float_eq(float a, float b) {
 
 #define FLOAT_EQ(a,b) float_eq((a),(b))
 
-static inline void *memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
+// Portable memmem (glibc only declares it with _GNU_SOURCE, musl does by default).
+static inline void *sabf_memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
     if (!needlelen) return (void*)haystack; // trivially match empty needle
 
     const char *last = (const char *)haystack + haystacklen - needlelen;
@@ -23,3 +27,5 @@ static inline void *memmem(const void *haystack, size_t haystacklen, const void 
     }
     return NULL;
 }
+
+#endif // SABF_UTILS_H

@@ -1,0 +1,10 @@
+b"test"
+b""
+b"\"
+b"""
+b"foo\tbar\nbaz"
+b"hello"
+b"ab"
+[b"a", b"b", b"c"]
+true
+true

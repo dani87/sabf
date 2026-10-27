@@ -1,0 +1,16 @@
+# Underscores and keyword prefixes in names
+_private = 1
+in_list = 2
+print_count = 3
+define = 4
+nil_value = 5
+print(_private + in_list + print_count + define + nil_value)  # 15
+
+# Keywords inside strings stay strings
+print("and")        # and
+print("in")         # in
+
+# Literals longer than 64 characters
+long = "this string literal is deliberately longer than sixty-four characters"
+print(long)
+print(len(long))    # 69
