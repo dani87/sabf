@@ -4,52 +4,147 @@
 #ifndef SABF_LANG_H
 #define SABF_LANG_H
 
-typedef enum { VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL } ValueType;
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "sabf.h"
 
-typedef struct Value Value;
+#if defined(__GNUC__)
+#define SABF_NORETURN __attribute__((noreturn))
+#define SABF_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
+#else
+#define SABF_NORETURN
+#define SABF_PRINTF(fmt, args)
+#endif
+
+// VAL_UNDEF only marks global slots that were never assigned; scripts can't see it.
+typedef enum {
+    VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL, VAL_NATIVE, VAL_UNDEF
+} ValueType;
+
+// Every heap value starts with this header. `next` links all objects for the sweep phase.
+typedef struct Obj {
+    ValueType   type;
+    bool        marked;
+    struct Obj *next;
+} Obj;
+
+typedef struct Value {
+    ValueType type;
+    union {
+        int    i;      // VAL_INT, VAL_BOOL
+        float  f;      // VAL_FLOAT
+        Obj   *obj;    // VAL_STRING, VAL_BYTES, VAL_LIST, VAL_NATIVE
+    } as;
+} Value;
+
+// Strings and bytes share one layout. chars is always NUL-terminated; len excludes the NUL.
+typedef struct {
+    Obj    obj;
+    size_t len;
+    char   chars[];
+} ObjString;
 
 typedef struct {
-    unsigned char *data;
-    size_t        len;
-} Bytes;
-
-typedef struct {
+    Obj    obj;
     Value *items;
     int    count;
     int    capacity;
-} List;
+} ObjList;
 
-struct Value {
-    ValueType type;
-    union {
-        int    i;
-        float  f;
-        char  *s;      // for UTF-8 strings
-        Bytes  b;      // for byte strings
-        List  *list;
-    } as;
+typedef Value (*NativeFn)(SabfState *S, int argc, Value *args, int line);
+
+typedef struct {
+    Obj         obj;
+    const char *name;
+    NativeFn    fn;
+} ObjNative;
+
+#define IS_OBJ(v)    ((v).type == VAL_STRING || (v).type == VAL_BYTES || \
+                      (v).type == VAL_LIST || (v).type == VAL_NATIVE)
+#define AS_STRING(v) ((ObjString *)(v).as.obj)
+#define AS_LIST(v)   ((ObjList *)(v).as.obj)
+#define AS_NATIVE(v) ((ObjNative *)(v).as.obj)
+
+#define STACK_MAX  1024   // temporaries alive during evaluation
+#define DEPTH_MAX  200    // nesting limit for parsing and evaluation (protects the C stack)
+#define ERROR_MAX  256
+
+typedef struct ArenaBlock ArenaBlock;
+
+struct SabfState {
+    // Garbage-collected heap
+    Obj    *objects;
+    size_t  bytes_allocated;
+    size_t  next_gc;
+    size_t  memory_limit;     // 0 = unlimited
+    Obj   **gray;             // mark worklist (plain malloc, not counted)
+    int     gray_count;
+    int     gray_capacity;
+
+    // Temporaries the evaluator is holding; the GC treats them as roots
+    Value   stack[STACK_MAX];
+    int     sp;
+    int     depth;
+
+    // Globals: names are resolved to slots at parse time
+    char  **global_names;
+    Value  *globals;
+    int     global_count;
+    int     global_capacity;
+
+    // AST memory for the current sabf_run()
+    ArenaBlock *arena;
+
+    // Error handling: sabf_raise() longjmps to the innermost sabf_run()
+    int      line;            // line of the statement being executed, for errors without one
+    jmp_buf *error_jmp;
+    char     error[ERROR_MAX];
 };
 
+// errors (api.c)
+void sabf_raise(SabfState *S, int line, const char *fmt, ...) SABF_NORETURN SABF_PRINTF(3, 4);
+
+// memory.c
+void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size);
+Obj  *alloc_obj(SabfState *S, size_t size, ValueType type);
+void  sabf_collect(SabfState *S);
+void  free_objects(SabfState *S);
+void *arena_alloc(SabfState *S, size_t size);
+void  arena_free(SabfState *S);
+void  push(SabfState *S, Value v);
+void  pop(SabfState *S, int n);
+
+// globals (api.c), built-in functions (interp.c)
+int  global_slot(SabfState *S, const char *name, size_t len);
+void define_builtins(SabfState *S);
+
+// value.c
 Value make_int(int i);
 Value make_float(float f);
-Value make_bytes(const unsigned char *data, size_t len);
-Value make_string(const char *s);
 Value make_bool(int boolean);
-Value make_nil();
-int is_number(Value v);
+Value make_nil(void);
+Value make_string(SabfState *S, const char *s, size_t len);
+Value make_bytes(SabfState *S, const unsigned char *data, size_t len);
+Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b);
+Value new_list(SabfState *S, int capacity);
+const char *value_type_to_string(ValueType type);
+int   is_number(Value v);
 float as_float(Value v);
-int is_truthy(Value v);
-int values_equal(Value a, Value b);
-void list_append(List *lst, Value item);
-void list_remove(List *lst, Value item);
-void list_insert(List *lst, int index, Value item);
-Value list_pop(List *lst, int index);
-Value list_get(List *lst, int index);
-void list_set(List *lst, int index, Value value);
-Value list_slice(List *lst, int start, int end);
-void list_clear(List *lst);
-void list_sort(List *lst);
-Value list_copy(List *lst);
-void print_value(Value v);
+int   is_truthy(Value v);
+int   values_equal(Value a, Value b);
+void  print_value(Value v);
+void  print_values(int argc, Value *args);
+
+void  list_append(SabfState *S, ObjList *lst, Value item);
+void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
+void  list_insert(SabfState *S, ObjList *lst, int index, Value item);
+Value list_pop(SabfState *S, ObjList *lst, int index, int line);
+Value list_get(SabfState *S, ObjList *lst, int index, int line);
+void  list_set(SabfState *S, ObjList *lst, int index, Value value, int line);
+Value list_slice(SabfState *S, ObjList *lst, int start, int end);
+void  list_clear(ObjList *lst);
+void  list_sort(SabfState *S, ObjList *lst, int line);
+Value list_copy(SabfState *S, ObjList *lst);
 
 #endif // SABF_LANG_H

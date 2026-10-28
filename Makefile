@@ -4,16 +4,21 @@ CPPFLAGS = -Iinclude
 LDFLAGS =
 LDLIBS = -lm
 
-SRC = src/main.c src/value.c src/lexer.c src/eval.c src/variable_table.c
+LIB_SRC = src/api.c src/lexer.c src/parser.c src/interp.c src/value.c src/memory.c
+SRC = src/main.c $(LIB_SRC)
 HDR = $(wildcard include/*.h)
 
 sabf: $(SRC) $(HDR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o sabf $(SRC) $(LDFLAGS) $(LDLIBS)
 
-test: sabf
+api_test: test/api_test.c $(LIB_SRC) $(HDR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o api_test test/api_test.c $(LIB_SRC) $(LDFLAGS) $(LDLIBS)
+
+test: sabf api_test
 	./run_tests.sh
+	./api_test
 
 clean:
-	rm -f sabf
+	rm -f sabf api_test
 
 .PHONY: test clean

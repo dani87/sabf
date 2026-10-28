@@ -1,0 +1,32 @@
+# Newlines inside brackets and parentheses don't end the statement
+servers = [
+    "web1",
+    "web2",   # trailing comma allowed
+]
+print(servers)          # ["web1", "web2"]
+total = (1 +
+         2)
+print(total)            # 3
+
+# true / false literals
+print(true)             # true
+print(not false)        # true
+print(true == (1 < 2))  # true
+
+# Postfix on any expression, and nested assignment targets
+print([10, 20, 30][1])  # 20
+grid = [[1, 2], [3, 4]]
+grid[1][0] = 9
+print(grid)             # [[1, 2], [9, 4]]
+
+# print takes several arguments; len() as a statement prints nothing
+print("a", 1, [2])      # a 1 [2]
+len(servers)
+
+# Short-circuit: the right side isn't evaluated when the left decides
+items = [1, 2, 3]
+false and items.pop()
+print(items)            # [1, 2, 3]
+
+# Comparison chains stop at the first false
+print(1 > 2 < 3)        # false

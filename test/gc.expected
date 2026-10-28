@@ -1,0 +1,12 @@
+xyzwv
+b"abcdefgh"
+["ab", ["cd", "ef"], b"gh"]
+["kl", "ab", ["cd", "ef"], b"gh", "ij"]
+["ab", ["cd", "ef"]]
+ij!
+true
+true
+6
+[]
+[1, [...]]
+done

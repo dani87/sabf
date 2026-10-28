@@ -1,217 +1,252 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+// Hand-written lexer. Emits Python-style NEWLINE / INDENT / DEDENT tokens: blank and
+// comment-only lines are skipped, and newlines inside () or [] don't end a statement.
+
 #include <ctype.h>
+#include <string.h>
 #include "lexer.h"
 
-char *src;
-static int line = 1;  // Global line counter
+static const struct {
+    const char *word;
+    TokenType   type;
+} keywords[] = {
+    {"and", TOK_AND}, {"or", TOK_OR}, {"not", TOK_NOT}, {"in", TOK_IN},
+    {"nil", TOK_NIL}, {"true", TOK_TRUE}, {"false", TOK_FALSE},
+    {"def", TOK_RESERVED}, {"return", TOK_RESERVED}, {"if", TOK_RESERVED},
+    {"elif", TOK_RESERVED}, {"else", TOK_RESERVED}, {"while", TOK_RESERVED},
+    {"for", TOK_RESERVED}, {"break", TOK_RESERVED}, {"continue", TOK_RESERVED},
+    {"pass", TOK_RESERVED}, {"try", TOK_RESERVED}, {"except", TOK_RESERVED},
+    {"finally", TOK_RESERVED}, {"raise", TOK_RESERVED},
+};
 
 static int is_ident_char(char c) {
     return isalnum((unsigned char)c) || c == '_';
 }
 
-// Lex a "..." literal starting at the opening quote into a heap buffer (tok->str / tok->str_len).
-static void lex_quoted(Token *tok) {
-    src++;  // skip opening "
-    size_t cap = 0;
-    while (src[cap] && src[cap] != '"') {
-        if (src[cap] == '\\' && src[cap + 1]) cap++;
-        cap++;
-    }
-    if (src[cap] != '"') {
-        fprintf(stderr, "Unterminated string literal on line %d\n", line);
-        exit(1);
-    }
+void lexer_init(Lexer *L, SabfState *S, const char *source) {
+    memset(L, 0, sizeof(*L));
+    L->S = S;
+    L->p = source;
+    L->line = 1;
+    L->at_line_start = true;
+}
 
-    char *buf = malloc(cap + 1);  // escapes only shrink the literal
-    size_t len = 0;
-    while (*src != '"') {
-        if (*src == '\\') {
-            src++;
-            switch (*src) {
-              case 'n':  buf[len++] = '\n'; break;
-              case 't':  buf[len++] = '\t'; break;
-              case '"':  buf[len++] = '"';  break;
-              case '\\': buf[len++] = '\\'; break;
-              default:   buf[len++] = *src; break;
+static Token make_token(Lexer *L, TokenType type, const char *start, int length) {
+    Token tok;
+    tok.type   = type;
+    tok.start  = start;
+    tok.length = length;
+    tok.line   = L->line;
+    L->line_has_tokens = true;
+    return tok;
+}
+
+static TokenType identifier_type(const char *start, int length) {
+    for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); ++i) {
+        if ((int)strlen(keywords[i].word) == length &&
+            strncmp(start, keywords[i].word, length) == 0)
+            return keywords[i].type;
+    }
+    return TOK_IDENTIFIER;
+}
+
+// L->p is on the opening quote. The token covers the raw contents; the parser decodes escapes.
+static Token lex_quoted(Lexer *L, TokenType type) {
+    int line = L->line;
+    const char *start = ++L->p;
+    while (*L->p && *L->p != '"') {
+        if (*L->p == '\\' && L->p[1]) L->p++;
+        if (*L->p == '\n') L->line++;
+        L->p++;
+    }
+    if (*L->p != '"') sabf_raise(L->S, line, "Unterminated string literal");
+
+    Token tok = make_token(L, type, start, (int)(L->p - start));
+    tok.line = line;
+    L->p++;  // skip closing "
+    return tok;
+}
+
+// Handles indentation at the start of a logical line. Returns true and sets *tok if it
+// produced an INDENT or DEDENT.
+static bool lex_indentation(Lexer *L, Token *tok) {
+    for (;;) {
+        int width = 0;
+        const char *q = L->p;
+        for (;; q++) {
+            if (*q == ' ') width++;
+            else if (*q == '\t') width = (width / 8 + 1) * 8;
+            else if (*q != '\r') break;
+        }
+        if (*q == '#') {
+            while (*q && *q != '\n') q++;
+        }
+        if (*q == '\n') {  // blank or comment-only line: indentation doesn't count
+            L->p = q + 1;
+            L->line++;
+            continue;
+        }
+
+        L->p = q;
+        L->at_line_start = false;
+        if (*q == '\0') return false;  // EOF closes blocks in lexer_next
+
+        int current = L->indents[L->indent_top];
+        if (width > current) {
+            if (L->indent_top + 1 == INDENT_MAX)
+                sabf_raise(L->S, L->line, "Too many indentation levels");
+            L->indents[++L->indent_top] = width;
+            *tok = make_token(L, TOK_INDENT, q, 0);
+            L->line_has_tokens = false;
+            return true;
+        }
+        if (width < current) {
+            int dedents = 0;
+            while (L->indent_top > 0 && L->indents[L->indent_top] > width) {
+                L->indent_top--;
+                dedents++;
             }
-            src++;
-        } else {
-            if (*src == '\n') line++;
-            buf[len++] = *src++;
+            if (L->indents[L->indent_top] != width)
+                sabf_raise(L->S, L->line, "Unindent does not match any outer indentation level");
+            L->pending_dedents = dedents - 1;
+            *tok = make_token(L, TOK_DEDENT, q, 0);
+            L->line_has_tokens = false;
+            return true;
         }
+        return false;
     }
-    src++;  // skip closing "
-    buf[len] = '\0';
-    tok->str = buf;
-    tok->str_len = len;
-    tok->line = line;
 }
 
-Token next_token() {
-    while (*src == ' ' || *src == '\t') src++;
-
-    // Skip comments
-    if (*src == '#') {
-        while (*src && *src != '\n') src++;
-        return next_token(); // Resume after comment
-    }
-
-    Token tok = { .type = TOK_EOF, .line = line };
-    if (*src == '\0') return tok;
-
-    if (strncmp(src, "def", 3) == 0 && !is_ident_char(src[3])) {
-        tok.type = TOK_DEF; strcpy(tok.text, "def"); src += 3; return tok;
-    }
-    if (strncmp(src, "if", 2) == 0 && !is_ident_char(src[2])) {
-        tok.type = TOK_IF; strcpy(tok.text, "if"); src += 2; return tok;
-    }
-    if (strncmp(src, "print", 5) == 0 && !is_ident_char(src[5])) {
-        tok.type = TOK_PRINT; strcpy(tok.text, "print"); src += 5; return tok;
-    }
-
-    if (strncmp(src, "len", 3) == 0 && !is_ident_char(src[3])) {
-        tok.type = TOK_LEN;
-        strcpy(tok.text, "len");
-        src += 3;
-        return tok;
-    }
-
-    if (*src == 'b' && *(src + 1) == '"') {
-        tok.type = TOK_BYTES;
-        src++;  // skip b
-        lex_quoted(&tok);
-        return tok;
-    }
-
-    if (*src == '"') {
-        tok.type = TOK_STRING;
-        lex_quoted(&tok);
-        return tok;
-    }
-
-    if (isdigit(*src)) {
-        tok.type = TOK_NUMBER;
-        char *start = src;
-        while (isdigit(*src)) src++;
-        if (*src == '.') {
-            src++; // consume dot
-            while (isdigit(*src)) src++;
-        }
-        int len = src - start;
-        if (len >= MAX_TOK_LEN) {
-            fprintf(stderr, "Number literal too long on line %d\n", line);
-            exit(1);
-        }
-        strncpy(tok.text, start, len);
-        tok.text[len] = '\0';
-        return tok;
-    }
-
-    if (*src == '+') { tok.type = TOK_PLUS; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '-') { tok.type = TOK_MINUS; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '*' && *(src + 1) == '*') { tok.type = TOK_POW; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '*') { tok.type = TOK_STAR; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '/' && *(src + 1) == '/') { tok.type = TOK_FLOORDIV; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '/') { tok.type = TOK_SLASH; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '%') { tok.type = TOK_PERCENT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '&') { tok.type = TOK_AMPERSAND; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '|') { tok.type = TOK_PIPE; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '^') { tok.type = TOK_CARET; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '~') { tok.type = TOK_BITNOT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '<' && *(src + 1) == '<') { tok.type = TOK_SHL; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '>' && *(src + 1) == '>') { tok.type = TOK_SHR; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '=' && *(src + 1) == '=') { tok.type = TOK_EQEQ; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '<' && *(src + 1) == '=') { tok.type = TOK_LE; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '>' && *(src + 1) == '=') { tok.type = TOK_GE; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '<') { tok.type = TOK_LT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '>') { tok.type = TOK_GT; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '!' && *(src + 1) == '=') { tok.type = TOK_NEQ; tok.text[0] = *src++; tok.text[1] = *src++; tok.text[2] = '\0'; return tok; }
-    if (*src == '(') { tok.type = TOK_LPAREN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == ')') { tok.type = TOK_RPAREN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == ':') { tok.type = TOK_COLON; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == '=') { tok.type = TOK_ASSIGN; tok.text[0] = *src++; tok.text[1] = '\0'; return tok; }
-    if (*src == ',') {
-        tok.type = TOK_COMMA;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '[') {
-        tok.type = TOK_LBRACKET;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == ']') {
-        tok.type = TOK_RBRACKET;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '.') {
-        tok.type = TOK_DOT;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        return tok;
-    }
-
-    if (*src == '\n') {
-        tok.type = TOK_NEWLINE;
-        tok.text[0] = *src++;
-        tok.text[1] = '\0';
-        line++;  // Increment line counter
-        tok.line = line;
-        return tok;
-    }
-
-    if (strncmp(src, "not in", 6) == 0 && !is_ident_char(src[6])) {
-        tok.type = TOK_NOTIN;
-        strcpy(tok.text, "not in");
-        src += 6;
-        return tok;
-    }
-
-    if (strncmp(src, "in", 2) == 0 && !is_ident_char(src[2])) {
-        tok.type = TOK_IN;
-        strcpy(tok.text, "in");
-        src += 2;
-        return tok;
-    }
-
-    if (strncmp(src, "nil", 3) == 0 && !is_ident_char(src[3])) {
-        tok.type = TOK_NIL;
-        strcpy(tok.text, "nil");
-        src += 3;
-        return tok;
-    }
-
-    if (isalpha(*src) || *src == '_') {
-        tok.type = TOK_IDENTIFIER;
-        char *start = src;
-        while (is_ident_char(*src)) src++;
-        if (src - start >= MAX_TOK_LEN) {
-            fprintf(stderr, "Identifier too long on line %d\n", line);
-            exit(1);
-        }
-        strncpy(tok.text, start, src - start);
-        tok.text[src - start] = '\0';
-        tok.line = line;
-        return tok;
-    }
-
-    fprintf(stderr, "Unexpected character: %c\n", *src);
-    exit(1);
+static void open_bracket(Lexer *L, char c) {
+    if (L->paren_depth == DEPTH_MAX) sabf_raise(L->S, L->line, "Too many nested brackets");
+    L->paren_chars[L->paren_depth] = c;
+    L->paren_lines[L->paren_depth] = L->line;
+    L->paren_depth++;
 }
 
-void set_source(char *input) {
-    src = input;
-    line = 1;
+Token lexer_next(Lexer *L) {
+    Token tok;
+    for (;;) {
+        if (L->pending_dedents > 0) {
+            L->pending_dedents--;
+            tok = make_token(L, TOK_DEDENT, L->p, 0);
+            L->line_has_tokens = false;
+            return tok;
+        }
+
+        if (L->at_line_start && L->paren_depth == 0 && lex_indentation(L, &tok))
+            return tok;
+
+        while (*L->p == ' ' || *L->p == '\t' || *L->p == '\r') L->p++;
+
+        // Skip comments
+        if (*L->p == '#') {
+            while (*L->p && *L->p != '\n') L->p++;
+        }
+
+        if (*L->p == '\n') {
+            if (L->paren_depth > 0) {  // implicit line joining inside brackets
+                L->p++;
+                L->line++;
+                continue;
+            }
+            tok = make_token(L, TOK_NEWLINE, L->p, 1);
+            L->p++;
+            L->line++;
+            L->at_line_start = true;
+            L->line_has_tokens = false;
+            return tok;
+        }
+
+        if (*L->p == '\0') {
+            if (L->paren_depth > 0) {
+                int i = L->paren_depth - 1;
+                sabf_raise(L->S, L->paren_lines[i], "'%c' was never closed", L->paren_chars[i]);
+            }
+            if (L->line_has_tokens) {  // last line had no trailing newline
+                tok = make_token(L, TOK_NEWLINE, L->p, 0);
+                L->line_has_tokens = false;
+                return tok;
+            }
+            if (L->indent_top > 0) {
+                L->indent_top--;
+                tok = make_token(L, TOK_DEDENT, L->p, 0);
+                L->line_has_tokens = false;
+                return tok;
+            }
+            tok = make_token(L, TOK_EOF, L->p, 0);
+            L->line_has_tokens = false;
+            return tok;
+        }
+        break;
+    }
+
+    const char *start = L->p;
+    char c = *L->p;
+
+    if (c == 'b' && L->p[1] == '"') {
+        L->p++;  // skip b
+        return lex_quoted(L, TOK_BYTES);
+    }
+    if (c == '"') return lex_quoted(L, TOK_STRING);
+
+    if (isdigit((unsigned char)c)) {
+        TokenType type = TOK_INT;
+        while (isdigit((unsigned char)*L->p)) L->p++;
+        if (*L->p == '.') {
+            type = TOK_FLOAT;
+            L->p++;  // consume dot
+            while (isdigit((unsigned char)*L->p)) L->p++;
+        }
+        return make_token(L, type, start, (int)(L->p - start));
+    }
+
+    if (isalpha((unsigned char)c) || c == '_') {
+        while (is_ident_char(*L->p)) L->p++;
+        int length = (int)(L->p - start);
+        return make_token(L, identifier_type(start, length), start, length);
+    }
+
+    // two-character operators
+    static const struct { char a, b; TokenType type; } pairs[] = {
+        {'*', '*', TOK_POW}, {'/', '/', TOK_FLOORDIV}, {'<', '<', TOK_SHL}, {'>', '>', TOK_SHR},
+        {'=', '=', TOK_EQEQ}, {'!', '=', TOK_NEQ}, {'<', '=', TOK_LE}, {'>', '=', TOK_GE},
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        if (c == pairs[i].a && L->p[1] == pairs[i].b) {
+            L->p += 2;
+            return make_token(L, pairs[i].type, start, 2);
+        }
+    }
+
+    TokenType type;
+    switch (c) {
+        case '+': type = TOK_PLUS; break;
+        case '-': type = TOK_MINUS; break;
+        case '*': type = TOK_STAR; break;
+        case '/': type = TOK_SLASH; break;
+        case '%': type = TOK_PERCENT; break;
+        case '&': type = TOK_AMPERSAND; break;
+        case '|': type = TOK_PIPE; break;
+        case '^': type = TOK_CARET; break;
+        case '~': type = TOK_BITNOT; break;
+        case '<': type = TOK_LT; break;
+        case '>': type = TOK_GT; break;
+        case '=': type = TOK_ASSIGN; break;
+        case ',': type = TOK_COMMA; break;
+        case '.': type = TOK_DOT; break;
+        case ':': type = TOK_COLON; break;
+        case '(': type = TOK_LPAREN;   open_bracket(L, c); break;
+        case '[': type = TOK_LBRACKET; open_bracket(L, c); break;
+        case ')': type = TOK_RPAREN;   if (L->paren_depth > 0) L->paren_depth--; break;
+        case ']': type = TOK_RBRACKET; if (L->paren_depth > 0) L->paren_depth--; break;
+        default:
+            if (isprint((unsigned char)c))
+                sabf_raise(L->S, L->line, "Unexpected character '%c'", c);
+            sabf_raise(L->S, L->line, "Unexpected byte 0x%02x", (unsigned char)c);
+    }
+    L->p++;
+    return make_token(L, type, start, 1);
 }

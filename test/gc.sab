@@ -1,0 +1,32 @@
+# Allocation-heavy expressions: every intermediate value must survive collection.
+# CI also runs this with SABF_GC_STRESS, which collects on every allocation.
+a = "x" + "y" + ("z" + "w") + "v"
+print(a)                                   # xyzwv
+print(b"ab" + b"cd" + (b"ef" + b"gh"))     # b"abcdefgh"
+
+lst = ["a" + "b", ["c" + "d", "e" + "f"], b"g" + b"h"]
+print(lst)                                 # ["ab", ["cd", "ef"], b"gh"]
+lst.append("i" + "j")
+lst.insert(0, "k" + "l")
+print(lst)                                 # ["kl", "ab", ["cd", "ef"], b"gh", "ij"]
+print(lst[1:3])                            # ["ab", ["cd", "ef"]]
+print(lst.copy()[-1] + "!")                # ij!
+print(("a" + "b") in ["x" + "y", "a" + "b"])  # true
+print("q" + "r" < "q" + "s" < "q" + "t")   # true
+print(len("abc" + "def"))                 # 6
+
+# Values that become garbage
+s = "temp" + "orary"
+s = nil
+big = []
+big.append("one" + "1")
+big.append("two" + "2")
+big.clear()
+print(big)                                 # []
+
+# A list that contains itself is freed and printed safely
+loop = [1]
+loop.append(loop)
+print(loop)                                # [1, [...]]
+loop = nil
+print("done")                              # done
