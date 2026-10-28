@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
 /*
  * SABF Language - Minimal Python-like Language (Prototype)
  * Entry point for interpreting .sab files

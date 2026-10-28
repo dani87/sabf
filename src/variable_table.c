@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
 #define _POSIX_C_SOURCE 200809L
 
 #include <string.h>

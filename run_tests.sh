@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
 # Runs every test/*.sab and compares its output with test/<name>.expected.
 # The expected output is stdout, then "[stderr]" + stderr if any, then "[exit N]" if non-zero.
 #
