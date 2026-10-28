@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
-// Syntax tree produced by parser.c and executed by interp.c. All nodes live in the
-// per-run arena (arena_alloc) and are freed together when sabf_run() returns.
+// Syntax tree produced by parser.c, resolved by resolve.c and executed by interp.c. All nodes
+// live in the state's arena (arena_alloc) and stay allocated until sabf_free(), because a function
+// defined by one sabf_run() can still be called by a later one.
 
 #ifndef SABF_AST_H
 #define SABF_AST_H
@@ -12,11 +13,13 @@
 typedef enum {
     EXPR_INT, EXPR_FLOAT, EXPR_STRING, EXPR_BYTES, EXPR_BOOL, EXPR_NIL,
     EXPR_LIST,      // [a, b, ...]
-    EXPR_VAR,       // global variable, resolved to a slot
+    EXPR_VAR,       // a name, before resolve.c turns it into EXPR_GLOBAL or EXPR_LOCAL
+    EXPR_GLOBAL,    // global variable, by slot
+    EXPR_LOCAL,     // function variable: `depth` environments up, at `index`
     EXPR_UNARY,     // - + ~ not
     EXPR_BINARY,    // arithmetic, bitwise and shift operators
     EXPR_COMPARE,   // a < b <= c ..., including in / not in (chained, as in Python)
-    EXPR_LOGICAL,   // and / or (short-circuit)
+    EXPR_LOGICAL,   // and / or (short-circuit, result is one of the operands)
     EXPR_INDEX,     // x[i]
     EXPR_SLICE,     // x[a:b], either bound optional
     EXPR_CALL,      // f(args)
@@ -24,6 +27,7 @@ typedef enum {
 } ExprKind;
 
 typedef struct Expr Expr;
+typedef struct Stmt Stmt;
 
 struct Expr {
     ExprKind kind;
@@ -33,7 +37,7 @@ struct Expr {
         double  f;
         struct { const char *chars; size_t len; } str;                   // STRING, BYTES (decoded)
         struct { Expr **items; int count; } list;
-        struct { int slot; const char *name; } var;
+        struct { const char *name; int slot; int depth; int index; } var; // VAR, GLOBAL, LOCAL
         struct { int op; Expr *operand; } unary;                         // op is a TokenType
         struct { int op; Expr *left, *right; } binary;                   // BINARY, LOGICAL
         struct { int count; int *ops; Expr **operands; } compare;        // count operands, count-1 ops;
@@ -45,21 +49,48 @@ struct Expr {
     } as;
 };
 
-typedef enum { STMT_EXPR, STMT_ASSIGN } StmtKind;
-
-typedef struct {
-    StmtKind kind;
-    int      line;
-    Expr    *target;  // STMT_ASSIGN: EXPR_VAR or EXPR_INDEX
-    Expr    *value;
-} Stmt;
-
 typedef struct {
     Stmt **stmts;
     int    count;
+} Block;
+
+typedef struct FuncDecl {
+    const char  *name;
+    int          line;
+    const char **params;
+    int          param_count;
+    int          required;     // parameters without a default
+    Expr       **defaults;     // param_count - required of them, evaluated when `def` runs
+    Block        body;
+    const char **local_names;  // filled by resolve.c: parameters first, then other locals
+    int          local_count;
+} FuncDecl;
+
+typedef enum {
+    STMT_EXPR, STMT_ASSIGN, STMT_AUGASSIGN, STMT_IF, STMT_WHILE, STMT_FOR,
+    STMT_BREAK, STMT_CONTINUE, STMT_PASS, STMT_RETURN, STMT_DEF, STMT_GLOBAL, STMT_NONLOCAL
+} StmtKind;
+
+struct Stmt {
+    StmtKind kind;
+    int      line;
+    union {
+        Expr *expr;                                                       // EXPR, RETURN (NULL: bare)
+        struct { Expr *target; Expr *value; int op; } assign;              // ASSIGN, AUGASSIGN (op)
+        struct { int count; Expr **conds; Block *blocks; Block *else_block; } if_;  // if/elif chain
+        struct { Expr *cond; Block body; } while_;
+        struct { Expr *target; Expr *iterable; Block body; } for_;
+        struct { Expr *target; FuncDecl *decl; } def;
+        struct { const char **names; int count; } names;                  // GLOBAL, NONLOCAL
+    } as;
+};
+
+typedef struct {
+    Block body;
 } Program;
 
 Program *parse_program(SabfState *S, const char *source);
+void     resolve_program(SabfState *S, Program *program);
 void     exec_program(SabfState *S, Program *program);
 
 #endif // SABF_AST_H

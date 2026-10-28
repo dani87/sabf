@@ -1,10 +1,10 @@
 CC = gcc
-CFLAGS = -Wall -std=c99
+CFLAGS = -Wall -std=c99 -O2
 CPPFLAGS = -Iinclude
 LDFLAGS =
 LDLIBS = -lm
 
-LIB_SRC = src/api.c src/lexer.c src/parser.c src/interp.c src/value.c src/memory.c
+LIB_SRC = src/api.c src/lexer.c src/parser.c src/resolve.c src/interp.c src/value.c src/memory.c
 SRC = src/main.c $(LIB_SRC)
 HDR = $(wildcard include/*.h)
 

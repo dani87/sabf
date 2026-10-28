@@ -30,3 +30,14 @@ loop.append(loop)
 print(loop)                                # [1, [...]]
 loop = nil
 print("done")                              # done
+
+# Closures and call environments are collected too
+def make_tag(prefix):
+    def tag(name):
+        return prefix + ":" + name
+    return tag
+tags = []
+for i in range(50):
+    t = make_tag("host" + "-")
+    tags.append(t("web" + "1"))
+print(len(tags), tags[49])                 # 50 host-:web1

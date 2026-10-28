@@ -15,7 +15,7 @@ print(2 ** -1)              # 0.5
 print(not 1 == 2)           # true
 print(1 | 2 ^ 3 & 4)        # 3
 print(1 + 2 << 1)           # 6
-print(1 in [1, 2] and 0)    # false
+print(1 in [1, 2] and 0)    # 0
 print(not 3 in [1, 2])      # true
 print(1 < 2 in [2, 3])      # true (chained: 1 < 2 and 2 in [2, 3])
 

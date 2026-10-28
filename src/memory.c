@@ -69,9 +69,10 @@ void pop(SabfState *S, int n) {
 }
 
 static void mark_obj(SabfState *S, Obj *obj) {
-    if (obj->marked) return;
+    if (!obj || obj->marked) return;
     obj->marked = true;
-    if (obj->type != VAL_LIST) return;  // only lists reference other objects
+    // only these reference other objects
+    if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -104,6 +105,16 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_NATIVE:
             sabf_realloc(S, obj, sizeof(ObjNative), 0);
             break;
+        case VAL_ENV:
+            sabf_realloc(S, obj, sizeof(ObjEnv) + sizeof(Value) * ((ObjEnv *)obj)->count, 0);
+            break;
+        case VAL_FUNCTION:
+            sabf_realloc(S, obj, sizeof(ObjFunction) +
+                         sizeof(Value) * ((ObjFunction *)obj)->default_count, 0);
+            break;
+        case VAL_RANGE:
+            sabf_realloc(S, obj, sizeof(ObjRange), 0);
+            break;
         default:
             break;
     }
@@ -113,9 +124,23 @@ void sabf_collect(SabfState *S) {
     for (int i = 0; i < S->sp; ++i) mark_value(S, S->stack[i]);
     for (int i = 0; i < S->global_count; ++i) mark_value(S, S->globals[i]);
 
+    for (int i = 0; i < S->frame_count; ++i) mark_obj(S, &S->frames[i]->obj);
+    mark_value(S, S->return_value);
+
     while (S->gray_count > 0) {
-        ObjList *lst = (ObjList *)S->gray[--S->gray_count];
-        for (int i = 0; i < lst->count; ++i) mark_value(S, lst->items[i]);
+        Obj *obj = S->gray[--S->gray_count];
+        if (obj->type == VAL_LIST) {
+            ObjList *lst = (ObjList *)obj;
+            for (int i = 0; i < lst->count; ++i) mark_value(S, lst->items[i]);
+        } else if (obj->type == VAL_ENV) {
+            ObjEnv *env = (ObjEnv *)obj;
+            for (int i = 0; i < env->count; ++i) mark_value(S, env->slots[i]);
+            if (env->parent) mark_obj(S, &env->parent->obj);
+        } else {
+            ObjFunction *fn = (ObjFunction *)obj;
+            for (int i = 0; i < fn->default_count; ++i) mark_value(S, fn->defaults[i]);
+            if (fn->closure) mark_obj(S, &fn->closure->obj);
+        }
     }
 
     Obj **link = &S->objects;

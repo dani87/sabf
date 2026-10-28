@@ -55,6 +55,7 @@ SabfState *sabf_new(void) {
     SabfState *volatile S = calloc(1, sizeof(SabfState));  // volatile: read after longjmp
     if (!S) return NULL;
     S->next_gc = 1024 * 1024;
+    S->return_value.type = VAL_NIL;
 
     jmp_buf on_error;
     S->error_jmp = &on_error;
@@ -91,6 +92,7 @@ int sabf_run(SabfState *S, const char *source) {
     if (setjmp(on_error) == 0) {
         S->error[0] = '\0';
         Program *program = parse_program(S, source);
+        resolve_program(S, program);
         exec_program(S, program);
     } else {
         status = SABF_ERROR;
@@ -100,7 +102,8 @@ int sabf_run(SabfState *S, const char *source) {
     S->sp = 0;
     S->depth = 0;
     S->line = 0;
-    arena_free(S);
+    S->frame_count = 0;
+    S->return_value = make_nil();
     return status;
 }
 
