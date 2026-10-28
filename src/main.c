@@ -8,11 +8,10 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include "lang.h"
-#include "eval.h"
+#include "sabf.h"
 
 // -------- Main File Loader --------
-char *read_file(const char *filename) {
+static char *read_file(const char *filename) {
     FILE *f = fopen(filename, "rb");
     if (!f) { perror("fopen"); exit(1); }
     fseek(f, 0, SEEK_END);
@@ -36,7 +35,16 @@ int main(int argc, char **argv) {
         return 1;
     }
     char *code = read_file(argv[1]);
-    interpret(code);
+
+    SabfState *S = sabf_new();
+    if (!S) {
+        fprintf(stderr, "Out of memory\n");
+        return 1;
+    }
+    int status = sabf_run(S, code);
+    if (status != SABF_OK) fprintf(stderr, "%s\n", sabf_error(S));
+
+    sabf_free(S);
     free(code);
-    return 0;
+    return status == SABF_OK ? 0 : 1;
 }

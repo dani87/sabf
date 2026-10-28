@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
+// Tests for the embedding API in include/sabf.h. Built and run by `make test`.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "sabf.h"
+
+static int failures = 0;
+
+#define CHECK(cond) do { \
+        if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } \
+    } while (0)
+
+static void test_separate_states(void) {
+    SabfState *a = sabf_new(), *b = sabf_new();
+    CHECK(sabf_run(a, "x = 1") == SABF_OK);
+    CHECK(sabf_run(b, "y = x") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(b), "Undefined variable: x on line 1") == 0);
+    sabf_free(a);
+    sabf_free(b);
+}
+
+static void test_globals_persist_and_errors_recover(void) {
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "x = [1, 2]") == SABF_OK);
+    CHECK(sabf_run(S, "x.append(1 // 0)") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "Floor division by zero on line 1") == 0);
+    CHECK(sabf_run(S, "x.append(3)\ny = len(x) == 3\nz = y and x[2] == 3") == SABF_OK);
+    CHECK(sabf_run(S, "w = z + 0") == SABF_OK);  // bools are numbers
+    sabf_free(S);
+}
+
+static void test_syntax_error_runs_nothing(void) {
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "a = 1\nb = (2 +") == SABF_ERROR);
+    CHECK(sabf_run(S, "c = a") == SABF_ERROR);  // line 1 of the failed script never ran
+    sabf_free(S);
+}
+
+static void test_memory_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 64 * 1024);
+
+    // Each line doubles s: 64 bytes * 2^12 = 256 KB, well over the limit.
+    char source[1024] = "s = \"0123456789012345678901234567890123456789012345678901234567890123\"\n";
+    for (int i = 0; i < 12; ++i) strcat(source, "s = s + s\n");
+    CHECK(sabf_run(S, source) == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "Out of memory: script exceeded the 65536 byte limit") != NULL);
+
+    // The state stays usable, and dropping the big string makes room again.
+    CHECK(sabf_run(S, "s = nil\nt = \"small\" + \"string\"") == SABF_OK);
+    sabf_free(S);
+}
+
+int main(void) {
+    test_separate_states();
+    test_globals_persist_and_errors_recover();
+    test_syntax_error_runs_nothing();
+    test_memory_limit();
+    if (failures) {
+        fprintf(stderr, "api_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("api_test: all checks passed\n");
+    return 0;
+}

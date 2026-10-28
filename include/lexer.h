@@ -4,28 +4,45 @@
 #ifndef LEXER_H
 #define LEXER_H
 
-#define MAX_TOK_LEN 64
+#include "lang.h"
+
+#define INDENT_MAX 100
 
 typedef enum {
-    TOK_EOF, TOK_DEF, TOK_IF, TOK_ELSE, TOK_RETURN,
-    TOK_IDENTIFIER, TOK_NUMBER, TOK_STRING,
-    TOK_LPAREN, TOK_RPAREN, TOK_COLON, TOK_NEWLINE, TOK_INDENT, TOK_DEDENT,
-    TOK_ASSIGN, TOK_PRINT, TOK_PLUS,
-    TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_EQEQ, TOK_NEQ,
-    TOK_LT, TOK_GT, TOK_LE, TOK_GE, TOK_PERCENT, TOK_POW, TOK_AMPERSAND, TOK_PIPE, TOK_CARET,
-    TOK_BITNOT, TOK_SHL, TOK_SHR, TOK_IN, TOK_NOTIN, TOK_BYTES, TOK_LBRACKET, TOK_RBRACKET,
-    TOK_COMMA, TOK_NIL, TOK_DOT, TOK_LEN
+    TOK_EOF, TOK_NEWLINE, TOK_INDENT, TOK_DEDENT,
+    TOK_IDENTIFIER, TOK_INT, TOK_FLOAT, TOK_STRING, TOK_BYTES,
+    TOK_LPAREN, TOK_RPAREN, TOK_LBRACKET, TOK_RBRACKET, TOK_COMMA, TOK_DOT, TOK_COLON, TOK_ASSIGN,
+    TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_PERCENT, TOK_POW,
+    TOK_AMPERSAND, TOK_PIPE, TOK_CARET, TOK_BITNOT, TOK_SHL, TOK_SHR,
+    TOK_EQEQ, TOK_NEQ, TOK_LT, TOK_GT, TOK_LE, TOK_GE,
+    TOK_AND, TOK_OR, TOK_NOT, TOK_IN, TOK_NIL, TOK_TRUE, TOK_FALSE,
+    TOK_RESERVED   // keyword set aside for a later phase (def, if, while, ...)
 } TokenType;
 
+// start/length point into the source. For TOK_STRING and TOK_BYTES they cover the
+// contents between the quotes, escapes still encoded.
 typedef struct {
-    TokenType type;
-    char text[MAX_TOK_LEN];
-    int line;
-    char   *str;      // heap payload for TOK_STRING (NUL-terminated) and TOK_BYTES
-    size_t  str_len;
+    TokenType   type;
+    const char *start;
+    int         length;
+    int         line;
 } Token;
 
-Token next_token();
-void set_source(char *input);
+typedef struct {
+    SabfState  *S;
+    const char *p;
+    int         line;
+    int         indents[INDENT_MAX];  // indentation widths of the open blocks; [0] is 0
+    int         indent_top;
+    int         pending_dedents;
+    int         paren_depth;          // newlines inside (), [] don't end a statement
+    char        paren_chars[DEPTH_MAX];  // open brackets and their lines, for "never closed" errors
+    int         paren_lines[DEPTH_MAX];
+    bool        at_line_start;
+    bool        line_has_tokens;      // emit NEWLINE at EOF if the last line didn't end with one
+} Lexer;
+
+void  lexer_init(Lexer *L, SabfState *S, const char *source);
+Token lexer_next(Lexer *L);
 
 #endif // LEXER_H

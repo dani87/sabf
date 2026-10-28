@@ -19,24 +19,28 @@ jobs:
         cc: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        run: make CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
-      - name: Test
-        run: ./run_tests.sh
+      - name: Build & test
+        run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
 
   sanitizers:
-    name: Address & UB sanitizers
+    name: Sanitizers (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan
+            extra: ""
+          # Collects garbage on every allocation, so a value the GC can't see is freed immediately
+          - name: ASan + UBSan, GC stress
+            extra: "-DSABF_GC_STRESS"
     env:
-      # The interpreter never frees memory yet, so leak reports are expected noise.
-      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+      ASAN_OPTIONS: abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        run: make CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
-      - name: Test
-        run: ./run_tests.sh
+      - name: Build & test
+        run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
   static-musl:
     name: Static binary (Alpine/musl)
@@ -46,10 +50,8 @@ jobs:
       - name: Install toolchain
         run: apk add --no-cache build-base bash file
       - uses: actions/checkout@v4
-      - name: Build
-        run: make CFLAGS="-Wall -Werror -std=c99 -Os" LDFLAGS="-static -s"
-      - name: Test
-        run: ./run_tests.sh
+      - name: Build & test
+        run: make test CFLAGS="-Wall -Werror -std=c99 -Os" LDFLAGS="-static -s"
       - name: Report binary
         run: |
           file sabf
