@@ -1,11 +1,10 @@
 float_general
 5.5
 3.5
-4
-10
-1.41421
+4.0
+10.0
+1.4142135623730951
 float_fuzzy_equal
-true
 true
 false
 true
@@ -13,6 +12,7 @@ true
 true
 true
 true
+false
 float_not_compare
 true
 false
@@ -25,9 +25,9 @@ true
 float_precision_compare
 true
 false
-true
+false
 true
 true
 false
-true
+false
 true

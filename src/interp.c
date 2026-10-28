@@ -15,9 +15,66 @@
 
 static Value eval(SabfState *S, Expr *e);
 
-static Value make_checked_int(SabfState *S, long long value, int line) {
-    if (value > INT_MAX || value < INT_MIN) sabf_raise(S, line, "Integer overflow");
-    return make_int((int)value);
+static Value int_result(SabfState *S, bool overflow, int64_t value, int line) {
+    if (overflow) sabf_raise(S, line, "Integer overflow");
+    return make_int(value);
+}
+
+static Value int_add(SabfState *S, int64_t a, int64_t b, int line) {
+    int64_t r;
+    bool overflow = __builtin_add_overflow(a, b, &r);
+    return int_result(S, overflow, r, line);
+}
+
+static Value int_sub(SabfState *S, int64_t a, int64_t b, int line) {
+    int64_t r;
+    bool overflow = __builtin_sub_overflow(a, b, &r);
+    return int_result(S, overflow, r, line);
+}
+
+static Value int_mul(SabfState *S, int64_t a, int64_t b, int line) {
+    int64_t r;
+    bool overflow = __builtin_mul_overflow(a, b, &r);
+    return int_result(S, overflow, r, line);
+}
+
+// Floor division and modulo, as in Python: the quotient rounds down and the remainder takes the
+// divisor's sign, so -7 // 2 == -4 and -1 % 24 == 23. b must not be 0.
+static Value int_floordiv(SabfState *S, int64_t a, int64_t b, int line) {
+    if (a == INT64_MIN && b == -1) sabf_raise(S, line, "Integer overflow");
+    int64_t q = a / b;
+    if (a % b != 0 && ((a < 0) != (b < 0))) q--;
+    return make_int(q);
+}
+
+static int64_t int_mod(int64_t a, int64_t b) {
+    if (b == -1) return 0;  // INT64_MIN % -1 is undefined in C
+    int64_t r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) r += b;
+    return r;
+}
+
+// Python's float divmod: accurate floor quotient and a remainder with the divisor's sign.
+static void float_divmod(double a, double b, double *floordiv, double *mod) {
+    double m = fmod(a, b);
+    double div = (a - m) / b;
+    if (m != 0.0) {
+        if ((b < 0) != (m < 0)) {
+            m += b;
+            div -= 1.0;
+        }
+    } else {
+        m = copysign(0.0, b);
+    }
+    double fd;
+    if (div != 0.0) {
+        fd = floor(div);
+        if (div - fd > 0.5) fd += 1.0;
+    } else {
+        fd = copysign(0.0, a / b);
+    }
+    *floordiv = fd;
+    *mod = m;
 }
 
 static const char *op_name(int op) {
@@ -45,23 +102,38 @@ static void SABF_NORETURN unsupported(SabfState *S, int op, Value l, Value r, in
 }
 
 static Value eval_power(SabfState *S, Value left, Value right, int line) {
-    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT)
-        return make_float(powf(as_float(left), as_float(right)));
+    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
+        if (as_float(left) == 0.0 && as_float(right) < 0)
+            sabf_raise(S, line, "Zero cannot be raised to a negative power");
+        return make_float(pow(as_float(left), as_float(right)));
+    }
 
     if (right.as.i < 0) {
         if (left.as.i == 0) sabf_raise(S, line, "Zero cannot be raised to a negative power");
-        return make_float(powf((float)left.as.i, (float)right.as.i));
+        return make_float(pow((double)left.as.i, (double)right.as.i));
     }
 
     // exponentiation by squaring, checking overflow at every step
-    long long result = 1, base = left.as.i;
-    int exp = right.as.i;
+    int64_t result = 1, base = left.as.i, exp = right.as.i;
     while (exp > 0) {
-        if (exp & 1) result = make_checked_int(S, result * base, line).as.i;
+        if (exp & 1) result = int_mul(S, result, base, line).as.i;
         exp >>= 1;
-        if (exp > 0) base = make_checked_int(S, base * base, line).as.i;
+        if (exp > 0) base = int_mul(S, base, base, line).as.i;
     }
-    return make_int((int)result);
+    return make_int(result);
+}
+
+static Value eval_shift(SabfState *S, int op, int64_t a, int64_t count, int line) {
+    if (count < 0) sabf_raise(S, line, "Negative shift count");
+    if (op == TOK_SHR) return make_int(a >> (count > 63 ? 63 : count));  // rounds down, like Python
+    if (a == 0) return make_int(0);
+    if (count > 63) sabf_raise(S, line, "Integer overflow");
+    if (count == 63) {
+        if (a == -1) return make_int(INT64_MIN);
+        sabf_raise(S, line, "Integer overflow");
+    }
+    // multiply rather than shift: left-shifting a negative number is undefined in C
+    return int_mul(S, a, (int64_t)1 << count, line);
 }
 
 // Both operands are rooted by the caller.
@@ -75,41 +147,41 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
     if (!is_number(left) || !is_number(right)) unsupported(S, op, left, right, line);
 
     bool is_float = left.type == VAL_FLOAT || right.type == VAL_FLOAT;
-    float lf = as_float(left), rf = as_float(right);
-    long long li = left.as.i, ri = right.as.i;
+    double lf = as_float(left), rf = as_float(right);
+    int64_t li = left.as.i, ri = right.as.i;
+    double fd, fm;
 
     switch (op) {
         case TOK_PLUS:
-            return is_float ? make_float(lf + rf) : make_checked_int(S, li + ri, line);
+            return is_float ? make_float(lf + rf) : int_add(S, li, ri, line);
         case TOK_MINUS:
-            return is_float ? make_float(lf - rf) : make_checked_int(S, li - ri, line);
+            return is_float ? make_float(lf - rf) : int_sub(S, li, ri, line);
         case TOK_STAR:
-            return is_float ? make_float(lf * rf) : make_checked_int(S, li * ri, line);
+            return is_float ? make_float(lf * rf) : int_mul(S, li, ri, line);
         case TOK_SLASH:
-            if (rf == 0.0f) sabf_raise(S, line, "Division by zero");
+            if (rf == 0.0) sabf_raise(S, line, "Division by zero");
             return make_float(lf / rf);
         case TOK_PERCENT:
-            if (is_float) sabf_raise(S, line, "Modulo not supported on floats");
-            if (ri == 0) sabf_raise(S, line, "Modulo by zero");
-            return make_checked_int(S, li % ri, line);
+            if (rf == 0.0) sabf_raise(S, line, "Modulo by zero");
+            if (!is_float) return make_int(int_mod(li, ri));
+            float_divmod(lf, rf, &fd, &fm);
+            return make_float(fm);
         case TOK_FLOORDIV:
-            if (rf == 0.0f) sabf_raise(S, line, "Floor division by zero");
-            if (is_float) return make_float(floorf(lf / rf));
-            return make_checked_int(S, li / ri, line);  // truncates toward zero (see CLAUDE.md)
+            if (rf == 0.0) sabf_raise(S, line, "Floor division by zero");
+            if (!is_float) return int_floordiv(S, li, ri, line);
+            float_divmod(lf, rf, &fd, &fm);
+            return make_float(fd);
         case TOK_POW:
             return eval_power(S, left, right, line);
         case TOK_SHL:
         case TOK_SHR:
             if (is_float) sabf_raise(S, line, "Bitwise shift not supported on floats");
-            if (ri < 0 || ri > 31) sabf_raise(S, line, "Shift count must be between 0 and 31");
-            // multiply rather than shift: left-shifting a negative number is undefined in C
-            if (op == TOK_SHL) return make_checked_int(S, li * (1LL << ri), line);
-            return make_checked_int(S, li >> ri, line);
+            return eval_shift(S, op, li, ri, line);
         default:  // & | ^
             if (is_float) sabf_raise(S, line, "Bitwise operations not supported on floats");
-            if (op == TOK_AMPERSAND) return make_checked_int(S, li & ri, line);
-            if (op == TOK_PIPE)      return make_checked_int(S, li | ri, line);
-            return make_checked_int(S, li ^ ri, line);
+            if (op == TOK_AMPERSAND) return make_int(li & ri);
+            if (op == TOK_PIPE)      return make_int(li | ri);
+            return make_int(li ^ ri);
     }
 }
 
@@ -121,21 +193,38 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
     if (op == TOK_PLUS) return v;
     if (op == TOK_MINUS) {
         if (v.type == VAL_FLOAT) return make_float(-v.as.f);
-        return make_checked_int(S, -(long long)v.as.i, line);
+        return int_sub(S, 0, v.as.i, line);
     }
     if (v.type == VAL_FLOAT) sabf_raise(S, line, "Bitwise operations not supported on floats");
     return make_int(~v.as.i);
 }
 
-// Evaluates `left op right` for == != < > <= >=.
+static int contains(SabfState *S, Value item, Value container, int line) {
+    if (container.type == VAL_LIST) {
+        ObjList *lst = AS_LIST(container);
+        for (int i = 0; i < lst->count; ++i)
+            if (values_equal(item, lst->items[i])) return 1;
+        return 0;
+    }
+    if ((container.type == VAL_STRING && item.type == VAL_STRING) ||
+        (container.type == VAL_BYTES && item.type == VAL_BYTES)) {
+        ObjString *hay = AS_STRING(container), *needle = AS_STRING(item);
+        return sabf_memmem(hay->chars, hay->len, needle->chars, needle->len) != NULL;
+    }
+    sabf_raise(S, line, "Unsupported containment operation");
+}
+
+// Evaluates `left op right` for == != < > <= >= in, and "not in" (TOK_NOT).
 static int compare_values(SabfState *S, int op, Value left, Value right, int line) {
+    if (op == TOK_IN)   return contains(S, left, right, line);
+    if (op == TOK_NOT)  return !contains(S, left, right, line);
     if (op == TOK_EQEQ) return values_equal(left, right);
     if (op == TOK_NEQ)  return !values_equal(left, right);
 
     int c;
     if (is_number(left) && is_number(right)) {
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-            float l = as_float(left), r = as_float(right);
+            double l = as_float(left), r = as_float(right);
             switch (op) {
                 case TOK_LT: return l < r;
                 case TOK_GT: return l > r;
@@ -163,21 +252,6 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
     }
 }
 
-static int contains(SabfState *S, Value item, Value container, int line) {
-    if (container.type == VAL_LIST) {
-        ObjList *lst = AS_LIST(container);
-        for (int i = 0; i < lst->count; ++i)
-            if (values_equal(item, lst->items[i])) return 1;
-        return 0;
-    }
-    if ((container.type == VAL_STRING && item.type == VAL_STRING) ||
-        (container.type == VAL_BYTES && item.type == VAL_BYTES)) {
-        ObjString *hay = AS_STRING(container), *needle = AS_STRING(item);
-        return sabf_memmem(hay->chars, hay->len, needle->chars, needle->len) != NULL;
-    }
-    sabf_raise(S, line, "Unsupported containment operation");
-}
-
 static void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line) {
     if (argc < min || argc > max) {
         if (min == max)
@@ -186,7 +260,7 @@ static void expect_argc(SabfState *S, const char *name, int argc, int min, int m
     }
 }
 
-static int expect_int_arg(SabfState *S, const char *name, Value v, int line) {
+static int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
     if (v.type != VAL_INT) sabf_raise(S, line, "%s() index must be int", name);
     return v.as.i;
 }
@@ -305,14 +379,6 @@ static Value eval_inner(SabfState *S, Expr *e) {
             return make_bool(is_truthy(eval(S, e->as.binary.right)));
         }
 
-        case EXPR_CONTAINS: {
-            push(S, eval(S, e->as.binary.left));
-            push(S, eval(S, e->as.binary.right));
-            int found = contains(S, S->stack[S->sp - 2], S->stack[S->sp - 1], e->line);
-            pop(S, 2);
-            return make_bool(e->as.binary.op == TOK_NOT ? !found : found);
-        }
-
         case EXPR_INDEX: {
             push(S, eval(S, e->as.index.object));
             Value index = eval(S, e->as.index.index);
@@ -406,7 +472,7 @@ static Value native_print(SabfState *S, int argc, Value *args, int line) {
 static Value native_len(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "len", argc, 1, 1, line);
     Value arg = args[0];
-    if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int)AS_STRING(arg)->len);
+    if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->len);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
     sabf_raise(S, line, "len() only supports strings, bytes and lists");
 }

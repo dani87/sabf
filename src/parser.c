@@ -4,17 +4,20 @@
 // Recursive-descent parser: source -> Program (ast.h). It only builds the tree; nothing is
 // evaluated here, so a script with a syntax error doesn't run at all.
 //
-// Precedence, lowest to highest (one function each):
-//   containment (in, not in)
-//     logical (and, or: same level, left-assoc)
-//       comparison (== != < > <= >=, chained)
-//         bitwise (& | ^, same level)
-//           shifts (<< >>)
-//             term (+ -)
-//               factor (* / % //)
-//                 power (**, left-assoc)
-//                   unary (- + ~ not)
-//                     postfix (x[i], x[a:b], x.m(...), f(...)) on an atom
+// Precedence matches Python, lowest to highest (one function each):
+//   or
+//     and
+//       not
+//         comparison (== != < > <= >= in, not in; chained: a < b in c)
+//           |
+//             ^
+//               &
+//                 shifts (<< >>)
+//                   term (+ -)
+//                     factor (* / // %)
+//                       unary (- + ~)
+//                         power (**, right-assoc; -2 ** 2 is -(2 ** 2))
+//                           postfix (x[i], x[a:b], x.m(...), f(...)) on an atom
 
 #include <limits.h>
 #include <stdio.h>
@@ -141,21 +144,54 @@ static Expr *parse_quoted(Parser *P, ExprKind kind) {
     return e;
 }
 
-static Expr *parse_number(Parser *P) {
+static int digit_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+// Parses the current number token. `negative` is set when a unary minus was folded into the
+// literal, which is what lets -9223372036854775808 (the smallest int) be written at all.
+static Expr *parse_number(Parser *P, bool negative) {
     Token tok = P->current;
     Expr *e;
     if (tok.type == TOK_FLOAT) {
         e = new_expr(P, EXPR_FLOAT, tok.line);
-        e->as.f = (float)strtod(copy_text(P, tok.start, tok.length), NULL);
-    } else {
-        long long value = 0;
-        for (int i = 0; i < tok.length; ++i) {
-            value = value * 10 + (tok.start[i] - '0');
-            if (value > INT_MAX) sabf_raise(P->S, tok.line, "Integer overflow");
-        }
-        e = new_expr(P, EXPR_INT, tok.line);
-        e->as.i = (int)value;
+        e->as.f = strtod(copy_text(P, tok.start, tok.length), NULL);
+        if (negative) e->as.f = -e->as.f;
+        advance(P);
+        return e;
     }
+
+    int base = 10, i = 0;
+    if (tok.length > 1 && tok.start[0] == '0') {
+        switch (tok.start[1]) {
+            case 'x': case 'X': base = 16; i = 2; break;
+            case 'o': case 'O': base = 8;  i = 2; break;
+            case 'b': case 'B': base = 2;  i = 2; break;
+            default:
+                sabf_raise(P->S, tok.line,
+                           "Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
+        }
+        if (i == tok.length) sabf_raise(P->S, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
+    }
+
+    // Accumulate the magnitude; it may reach 2^63 only when negated.
+    uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    uint64_t value = 0;
+    for (; i < tok.length; ++i) {
+        int d = digit_value(tok.start[i]);
+        if (d >= base) sabf_raise(P->S, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
+        if (value > (limit - d) / base) sabf_raise(P->S, tok.line, "Integer overflow");
+        value = value * base + d;
+    }
+
+    e = new_expr(P, EXPR_INT, tok.line);
+    if (negative)
+        e->as.i = value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value;
+    else
+        e->as.i = (int64_t)value;
     advance(P);
     return e;
 }
@@ -181,7 +217,7 @@ static Expr *parse_atom(Parser *P) {
     switch (tok.type) {
         case TOK_INT:
         case TOK_FLOAT:
-            return parse_number(P);
+            return parse_number(P, false);
         case TOK_STRING:
             return parse_quoted(P, EXPR_STRING);
         case TOK_BYTES:
@@ -265,21 +301,6 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
     }
 }
 
-static Expr *parse_unary(Parser *P) {
-    TokenType op = P->current.type;
-    if (op == TOK_NOT || op == TOK_PLUS || op == TOK_MINUS || op == TOK_BITNOT) {
-        int line = P->current.line;
-        enter(P);
-        advance(P);
-        Expr *e = new_expr(P, EXPR_UNARY, line);
-        e->as.unary.op = op;
-        e->as.unary.operand = parse_unary(P);
-        P->depth--;
-        return e;
-    }
-    return parse_postfix(P, parse_atom(P));
-}
-
 static Expr *binary(Parser *P, ExprKind kind, int op, int line, Expr *left, Expr *right) {
     Expr *e = new_expr(P, kind, line);
     e->as.binary.op = op;
@@ -288,75 +309,108 @@ static Expr *binary(Parser *P, ExprKind kind, int op, int line, Expr *left, Expr
     return e;
 }
 
+static Expr *unary(Parser *P, int op, int line, Expr *operand) {
+    Expr *e = new_expr(P, EXPR_UNARY, line);
+    e->as.unary.op = op;
+    e->as.unary.operand = operand;
+    return e;
+}
+
 static Expr *parse_power(Parser *P) {
-    Expr *left = parse_unary(P);
-    while (check(P, TOK_POW)) {
-        int line = P->current.line;
+    Expr *base = parse_postfix(P, parse_atom(P));
+    if (!check(P, TOK_POW)) return base;
+    int line = P->current.line;
+    advance(P);
+    return binary(P, EXPR_BINARY, TOK_POW, line, base, parse_unary(P));  // right-assoc: 2**3**2 = 2**9
+}
+
+static Expr *parse_unary(Parser *P) {
+    TokenType op = P->current.type;
+    if (op != TOK_MINUS && op != TOK_PLUS && op != TOK_BITNOT) return parse_power(P);
+
+    int line = P->current.line;
+    enter(P);
+    advance(P);
+    Expr *e;
+    // Fold "-<number>" into a negative literal, unless ** follows (-2 ** 2 is -(2 ** 2)).
+    if (op == TOK_MINUS && (check(P, TOK_INT) || check(P, TOK_FLOAT)) && P->next.type != TOK_POW)
+        e = parse_postfix(P, parse_number(P, true));
+    else
+        e = unary(P, op, line, parse_unary(P));
+    P->depth--;
+    return e;
+}
+
+// Parses a left-associative chain of binary operators from `ops` (TOK_EOF-terminated).
+static Expr *parse_binary_level(Parser *P, const TokenType *ops, Expr *(*operand)(Parser *)) {
+    Expr *left = operand(P);
+    for (;;) {
+        int op = P->current.type, line = P->current.line;
+        const TokenType *t = ops;
+        while (*t != TOK_EOF && *t != (TokenType)op) t++;
+        if (*t == TOK_EOF) return left;
         advance(P);
-        left = binary(P, EXPR_BINARY, TOK_POW, line, left, parse_unary(P));
+        left = binary(P, EXPR_BINARY, op, line, left, operand(P));
     }
-    return left;
 }
 
 static Expr *parse_factor(Parser *P) {
-    Expr *left = parse_power(P);
-    while (check(P, TOK_STAR) || check(P, TOK_SLASH) ||
-           check(P, TOK_PERCENT) || check(P, TOK_FLOORDIV)) {
-        int op = P->current.type, line = P->current.line;
-        advance(P);
-        left = binary(P, EXPR_BINARY, op, line, left, parse_power(P));
-    }
-    return left;
+    static const TokenType ops[] = {TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_PERCENT, TOK_EOF};
+    return parse_binary_level(P, ops, parse_unary);
 }
 
 static Expr *parse_term(Parser *P) {
-    Expr *left = parse_factor(P);
-    while (check(P, TOK_PLUS) || check(P, TOK_MINUS)) {
-        int op = P->current.type, line = P->current.line;
-        advance(P);
-        left = binary(P, EXPR_BINARY, op, line, left, parse_factor(P));
-    }
-    return left;
+    static const TokenType ops[] = {TOK_PLUS, TOK_MINUS, TOK_EOF};
+    return parse_binary_level(P, ops, parse_factor);
 }
 
 static Expr *parse_shifts(Parser *P) {
-    Expr *left = parse_term(P);
-    while (check(P, TOK_SHL) || check(P, TOK_SHR)) {
-        int op = P->current.type, line = P->current.line;
-        advance(P);
-        left = binary(P, EXPR_BINARY, op, line, left, parse_term(P));
-    }
-    return left;
+    static const TokenType ops[] = {TOK_SHL, TOK_SHR, TOK_EOF};
+    return parse_binary_level(P, ops, parse_term);
 }
 
-static Expr *parse_bitwise(Parser *P) {
-    Expr *left = parse_shifts(P);
-    while (check(P, TOK_AMPERSAND) || check(P, TOK_PIPE) || check(P, TOK_CARET)) {
-        int op = P->current.type, line = P->current.line;
-        advance(P);
-        left = binary(P, EXPR_BINARY, op, line, left, parse_shifts(P));
-    }
-    return left;
+static Expr *parse_bitand(Parser *P) {
+    static const TokenType ops[] = {TOK_AMPERSAND, TOK_EOF};
+    return parse_binary_level(P, ops, parse_shifts);
 }
 
-static bool is_comparison(TokenType type) {
-    return type == TOK_EQEQ || type == TOK_NEQ || type == TOK_LT ||
-           type == TOK_GT || type == TOK_LE || type == TOK_GE;
+static Expr *parse_bitxor(Parser *P) {
+    static const TokenType ops[] = {TOK_CARET, TOK_EOF};
+    return parse_binary_level(P, ops, parse_bitand);
+}
+
+static Expr *parse_bitor(Parser *P) {
+    static const TokenType ops[] = {TOK_PIPE, TOK_EOF};
+    return parse_binary_level(P, ops, parse_bitxor);
+}
+
+// Returns the comparison operator at the current position (TOK_NOT for "not in"), or TOK_EOF.
+static TokenType comparison_op(Parser *P) {
+    switch (P->current.type) {
+        case TOK_EQEQ: case TOK_NEQ: case TOK_LT: case TOK_GT: case TOK_LE: case TOK_GE: case TOK_IN:
+            return P->current.type;
+        case TOK_NOT:
+            return P->next.type == TOK_IN ? TOK_NOT : TOK_EOF;
+        default:
+            return TOK_EOF;
+    }
 }
 
 static Expr *parse_comparison(Parser *P) {
-    Expr *first = parse_bitwise(P);
-    if (!is_comparison(P->current.type)) return first;
+    Expr *first = parse_bitor(P);
+    if (comparison_op(P) == TOK_EOF) return first;
 
     Expr *e = new_expr(P, EXPR_COMPARE, P->current.line);
     Vec operands = {0}, ops = {0};
     vec_push(P, &operands, first);
-    while (is_comparison(P->current.type)) {
-        int *op = arena_alloc(P->S, sizeof(int));
-        *op = P->current.type;
-        vec_push(P, &ops, op);
+    TokenType op;
+    while ((op = comparison_op(P)) != TOK_EOF) {
+        int *slot = arena_alloc(P->S, sizeof(int));
+        *slot = op;
+        vec_push(P, &ops, slot);
         advance(P);
-        vec_push(P, &operands, parse_bitwise(P));
+        if (op == TOK_NOT) advance(P);  // "not in" is two tokens
+        vec_push(P, &operands, parse_bitor(P));
     }
 
     e->as.compare.count = operands.count;
@@ -366,38 +420,39 @@ static Expr *parse_comparison(Parser *P) {
     return e;
 }
 
-static Expr *parse_logical(Parser *P) {
-    Expr *left = parse_comparison(P);
-    while (check(P, TOK_AND) || check(P, TOK_OR)) {
-        int op = P->current.type, line = P->current.line;
+static Expr *parse_not(Parser *P) {
+    if (!check(P, TOK_NOT)) return parse_comparison(P);
+    int line = P->current.line;
+    enter(P);
+    advance(P);
+    Expr *e = unary(P, TOK_NOT, line, parse_not(P));
+    P->depth--;
+    return e;
+}
+
+static Expr *parse_and(Parser *P) {
+    Expr *left = parse_not(P);
+    while (check(P, TOK_AND)) {
+        int line = P->current.line;
         advance(P);
-        left = binary(P, EXPR_LOGICAL, op, line, left, parse_comparison(P));
+        left = binary(P, EXPR_LOGICAL, TOK_AND, line, left, parse_not(P));
     }
     return left;
 }
 
-static Expr *parse_containment(Parser *P) {
-    Expr *left = parse_logical(P);
-    for (;;) {
+static Expr *parse_or(Parser *P) {
+    Expr *left = parse_and(P);
+    while (check(P, TOK_OR)) {
         int line = P->current.line;
-        int op;
-        if (check(P, TOK_IN)) {
-            op = TOK_IN;
-            advance(P);
-        } else if (check(P, TOK_NOT) && P->next.type == TOK_IN) {
-            op = TOK_NOT;  // "not in"
-            advance(P);
-            advance(P);
-        } else {
-            return left;
-        }
-        left = binary(P, EXPR_CONTAINS, op, line, left, parse_logical(P));
+        advance(P);
+        left = binary(P, EXPR_LOGICAL, TOK_OR, line, left, parse_and(P));
     }
+    return left;
 }
 
 static Expr *parse_expression(Parser *P) {
     enter(P);
-    Expr *e = parse_containment(P);
+    Expr *e = parse_or(P);
     P->depth--;
     return e;
 }
