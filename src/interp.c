@@ -13,7 +13,10 @@
 #include "lexer.h"
 #include "utils.h"
 
+typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
+
 static Value eval(SabfState *S, Expr *e);
+static ExecStatus exec_block(SabfState *S, Block *block);
 
 static Value int_result(SabfState *S, bool overflow, int64_t value, int line) {
     if (overflow) sabf_raise(S, line, "Integer overflow");
@@ -143,6 +146,8 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return concat_strings(S, VAL_BYTES, AS_STRING(left), AS_STRING(right));
         if (left.type == VAL_STRING && right.type == VAL_STRING)
             return concat_strings(S, VAL_STRING, AS_STRING(left), AS_STRING(right));
+        if (left.type == VAL_LIST && right.type == VAL_LIST)
+            return list_concat(S, AS_LIST(left), AS_LIST(right));
     }
     if (!is_number(left) || !is_number(right)) unsupported(S, op, left, right, line);
 
@@ -200,6 +205,15 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
 }
 
 static int contains(SabfState *S, Value item, Value container, int line) {
+    if (container.type == VAL_RANGE) {
+        ObjRange *r = AS_RANGE(container);
+        if (item.type != VAL_INT) return 0;
+        int64_t x = item.as.i;
+        if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) return 0;
+        uint64_t distance = r->step > 0 ? (uint64_t)x - (uint64_t)r->start : (uint64_t)r->start - (uint64_t)x;
+        uint64_t step = r->step > 0 ? (uint64_t)r->step : 0 - (uint64_t)r->step;
+        return distance % step == 0;
+    }
     if (container.type == VAL_LIST) {
         ObjList *lst = AS_LIST(container);
         for (int i = 0; i < lst->count; ++i)
@@ -313,6 +327,39 @@ static Value eval_list_index(SabfState *S, Value object, Value index, int line) 
     return list_get(S, AS_LIST(object), index.as.i, line);
 }
 
+// The environment that holds an EXPR_LOCAL variable: the current call's, or an enclosing one's.
+static ObjEnv *local_env(SabfState *S, Expr *e) {
+    ObjEnv *env = S->frames[S->frame_count - 1];
+    for (int i = 0; i < e->as.var.depth; ++i) env = env->parent;
+    return env;
+}
+
+// fn and args are rooted by the caller.
+static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc, int line) {
+    FuncDecl *decl = fn->decl;
+    if (argc < decl->required || argc > decl->param_count) {
+        if (decl->required == decl->param_count)
+            sabf_raise(S, line, "%s() takes %d argument(s), got %d", decl->name, decl->param_count, argc);
+        sabf_raise(S, line, "%s() takes %d to %d arguments, got %d", decl->name, decl->required,
+                   decl->param_count, argc);
+    }
+    if (S->frame_count == FRAMES_MAX) sabf_raise(S, line, "Maximum recursion depth exceeded");
+
+    ObjEnv *env = new_env(S, decl->local_count, fn->closure);
+    for (int i = 0; i < decl->param_count; ++i)
+        env->slots[i] = i < argc ? args[i] : fn->defaults[i - decl->required];
+
+    int saved_line = S->line;
+    S->frames[S->frame_count++] = env;
+    ExecStatus status = exec_block(S, &decl->body);
+    S->frame_count--;
+    S->line = saved_line;
+
+    Value result = status == EXEC_RETURN ? S->return_value : make_nil();
+    S->return_value = make_nil();
+    return result;
+}
+
 static Value eval_inner(SabfState *S, Expr *e) {
     switch (e->kind) {
         case EXPR_INT:   return make_int(e->as.i);
@@ -336,11 +383,21 @@ static Value eval_inner(SabfState *S, Expr *e) {
             return v;
         }
 
-        case EXPR_VAR: {
+        case EXPR_GLOBAL: {
             Value v = S->globals[e->as.var.slot];
             if (v.type == VAL_UNDEF) sabf_raise(S, e->line, "Undefined variable: %s", e->as.var.name);
             return v;
         }
+
+        case EXPR_LOCAL: {
+            Value v = local_env(S, e)->slots[e->as.var.index];
+            if (v.type == VAL_UNDEF)
+                sabf_raise(S, e->line, "Local variable '%s' used before it was assigned", e->as.var.name);
+            return v;
+        }
+
+        case EXPR_VAR:
+            sabf_raise(S, e->line, "Internal error: unresolved name '%s'", e->as.var.name);
 
         case EXPR_UNARY:
             return eval_unary(S, e->as.unary.op, eval(S, e->as.unary.operand), e->line);
@@ -373,10 +430,11 @@ static Value eval_inner(SabfState *S, Expr *e) {
         }
 
         case EXPR_LOGICAL: {
-            int left = is_truthy(eval(S, e->as.binary.left));
-            if (e->as.binary.op == TOK_AND && !left) return make_bool(0);
-            if (e->as.binary.op == TOK_OR && left)   return make_bool(1);
-            return make_bool(is_truthy(eval(S, e->as.binary.right)));
+            // As in Python, the result is the operand that decided it: "" or "default" is "default"
+            Value left = eval(S, e->as.binary.left);
+            bool truthy = is_truthy(left);
+            if (e->as.binary.op == TOK_AND ? !truthy : truthy) return left;
+            return eval(S, e->as.binary.right);
         }
 
         case EXPR_INDEX: {
@@ -414,10 +472,12 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_CALL: {
             Value callee = eval(S, e->as.call.callee);
             push(S, callee);
-            if (callee.type != VAL_NATIVE)
+            if (callee.type != VAL_NATIVE && callee.type != VAL_FUNCTION)
                 sabf_raise(S, e->line, "'%s' is not callable", value_type_to_string(callee.type));
             Value *args = eval_args(S, e->as.call.args, e->as.call.argc);
-            Value result = AS_NATIVE(callee)->fn(S, e->as.call.argc, args, e->line);
+            Value result = callee.type == VAL_NATIVE
+                ? AS_NATIVE(callee)->fn(S, e->as.call.argc, args, e->line)
+                : call_function(S, AS_FUNCTION(callee), args, e->as.call.argc, e->line);
             pop(S, e->as.call.argc + 1);
             return result;
         }
@@ -426,38 +486,169 @@ static Value eval_inner(SabfState *S, Expr *e) {
 }
 
 static Value eval(SabfState *S, Expr *e) {
-    if (++S->depth > DEPTH_MAX) sabf_raise(S, e->line, "Expression nested too deeply");
+    if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, e->line, "Maximum recursion depth exceeded");
     Value v = eval_inner(S, e);
     S->depth--;
     return v;
 }
 
-static void exec_stmt(SabfState *S, Stmt *s) {
-    S->line = s->line;
-    if (s->kind == STMT_EXPR) {
-        eval(S, s->value);
+// Stores into a name or x[i] target. The value must be rooted if the target needs evaluating.
+static void assign(SabfState *S, Expr *target, Value value, int line) {
+    switch (target->kind) {
+        case EXPR_GLOBAL:
+            S->globals[target->as.var.slot] = value;
+            return;
+        case EXPR_LOCAL:
+            local_env(S, target)->slots[target->as.var.index] = value;
+            return;
+        default: {  // EXPR_INDEX
+            push(S, eval(S, target->as.index.object));
+            Value index = eval(S, target->as.index.index);
+            Value object = S->stack[S->sp - 1];
+            if (object.type != VAL_LIST) sabf_raise(S, line, "Indexing only supported on lists");
+            if (index.type != VAL_INT) sabf_raise(S, line, "List index must be an integer");
+            list_set(S, AS_LIST(object), index.as.i, value, line);
+            pop(S, 1);
+        }
+    }
+}
+
+// x op= value: the target (and for x[i], its list and index) is evaluated once.
+static void exec_augassign(SabfState *S, Stmt *st) {
+    Expr *target = st->as.assign.target;
+    int line = st->line;
+    if (target->kind != EXPR_INDEX) {
+        push(S, eval(S, target));
+        push(S, eval(S, st->as.assign.value));
+        Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+        assign(S, target, result, line);
+        pop(S, 2);
         return;
     }
 
-    // Assignment: evaluate the value first, then the target, as Python does.
-    Value value = eval(S, s->value);
-    if (s->target->kind == EXPR_VAR) {
-        S->globals[s->target->as.var.slot] = value;
-        return;
+    push(S, eval(S, target->as.index.object));
+    Value index = eval(S, target->as.index.index);
+    Value current = eval_list_index(S, S->stack[S->sp - 1], index, line);
+    push(S, current);
+    push(S, eval(S, st->as.assign.value));
+    Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+    list_set(S, AS_LIST(S->stack[S->sp - 3]), index.as.i, result, line);
+    pop(S, 3);
+}
+
+static ExecStatus exec_for(SabfState *S, Stmt *st) {
+    Value iterable = eval(S, st->as.for_.iterable);
+    push(S, iterable);
+    ExecStatus result = EXEC_NORMAL;
+
+    if (iterable.type == VAL_LIST) {
+        // Index-based, like Python: items appended during the loop are visited too
+        for (int i = 0; i < AS_LIST(iterable)->count; ++i) {
+            assign(S, st->as.for_.target, AS_LIST(iterable)->items[i], st->line);
+            ExecStatus status = exec_block(S, &st->as.for_.body);
+            if (status == EXEC_BREAK) break;
+            if (status == EXEC_RETURN) { result = status; break; }
+        }
+    } else if (iterable.type == VAL_RANGE) {
+        ObjRange *r = AS_RANGE(iterable);
+        int64_t n = range_length(r);
+        for (int64_t i = 0; i < n; ++i) {
+            assign(S, st->as.for_.target, make_int(r->start + i * r->step), st->line);
+            ExecStatus status = exec_block(S, &st->as.for_.body);
+            if (status == EXEC_BREAK) break;
+            if (status == EXEC_RETURN) { result = status; break; }
+        }
+    } else {
+        sabf_raise(S, st->line, "'%s' is not iterable", value_type_to_string(iterable.type));
     }
 
-    push(S, value);
-    push(S, eval(S, s->target->as.index.object));
-    Value index = eval(S, s->target->as.index.index);
-    Value object = S->stack[S->sp - 1];
-    if (object.type != VAL_LIST) sabf_raise(S, s->line, "Indexing only supported on lists");
-    if (index.type != VAL_INT) sabf_raise(S, s->line, "List index must be an integer");
-    list_set(S, AS_LIST(object), index.as.i, value, s->line);
-    pop(S, 2);
+    pop(S, 1);
+    return result;
+}
+
+static void exec_def(SabfState *S, Stmt *st) {
+    FuncDecl *decl = st->as.def.decl;
+    int count = decl->param_count - decl->required;
+    int base = S->sp;
+    for (int i = 0; i < count; ++i) push(S, eval(S, decl->defaults[i]));
+
+    ObjFunction *fn = (ObjFunction *)alloc_obj(S, sizeof(ObjFunction) + sizeof(Value) * count,
+                                               VAL_FUNCTION);
+    fn->decl = decl;
+    fn->closure = S->frame_count ? S->frames[S->frame_count - 1] : NULL;
+    fn->default_count = count;
+    for (int i = 0; i < count; ++i) fn->defaults[i] = S->stack[base + i];
+
+    Value v;
+    v.type = VAL_FUNCTION;
+    v.as.obj = &fn->obj;
+    assign(S, st->as.def.target, v, st->line);
+    pop(S, count);
+}
+
+static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
+    S->line = st->line;
+    switch (st->kind) {
+        case STMT_EXPR:
+            eval(S, st->as.expr);
+            return EXEC_NORMAL;
+
+        case STMT_ASSIGN: {
+            // Evaluate the value first, then the target, as Python does.
+            push(S, eval(S, st->as.assign.value));
+            assign(S, st->as.assign.target, S->stack[S->sp - 1], st->line);
+            pop(S, 1);
+            return EXEC_NORMAL;
+        }
+
+        case STMT_AUGASSIGN:
+            exec_augassign(S, st);
+            return EXEC_NORMAL;
+
+        case STMT_IF:
+            for (int i = 0; i < st->as.if_.count; ++i) {
+                if (is_truthy(eval(S, st->as.if_.conds[i])))
+                    return exec_block(S, &st->as.if_.blocks[i]);
+            }
+            if (st->as.if_.else_block) return exec_block(S, st->as.if_.else_block);
+            return EXEC_NORMAL;
+
+        case STMT_WHILE:
+            while (is_truthy(eval(S, st->as.while_.cond))) {
+                ExecStatus status = exec_block(S, &st->as.while_.body);
+                if (status == EXEC_BREAK) break;
+                if (status == EXEC_RETURN) return status;
+                S->line = st->line;
+            }
+            return EXEC_NORMAL;
+
+        case STMT_FOR:
+            return exec_for(S, st);
+
+        case STMT_DEF:
+            exec_def(S, st);
+            return EXEC_NORMAL;
+
+        case STMT_RETURN:
+            S->return_value = st->as.expr ? eval(S, st->as.expr) : make_nil();
+            return EXEC_RETURN;
+
+        case STMT_BREAK:    return EXEC_BREAK;
+        case STMT_CONTINUE: return EXEC_CONTINUE;
+        default:            return EXEC_NORMAL;  // pass, global, nonlocal
+    }
+}
+
+static ExecStatus exec_block(SabfState *S, Block *block) {
+    for (int i = 0; i < block->count; ++i) {
+        ExecStatus status = exec_stmt(S, block->stmts[i]);
+        if (status != EXEC_NORMAL) return status;
+    }
+    return EXEC_NORMAL;
 }
 
 void exec_program(SabfState *S, Program *program) {
-    for (int i = 0; i < program->count; ++i) exec_stmt(S, program->stmts[i]);
+    exec_block(S, &program->body);
 }
 
 // ---- built-in functions ----
@@ -474,7 +665,28 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     Value arg = args[0];
     if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->len);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
-    sabf_raise(S, line, "len() only supports strings, bytes and lists");
+    if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
+    sabf_raise(S, line, "len() only supports strings, bytes, lists and ranges");
+}
+
+// range(stop), range(start, stop) or range(start, stop, step), computed lazily
+static Value native_range(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "range", argc, 1, 3, line);
+    for (int i = 0; i < argc; ++i)
+        if (args[i].type != VAL_INT) sabf_raise(S, line, "range() arguments must be integers");
+    ObjRange *r = (ObjRange *)alloc_obj(S, sizeof(ObjRange), VAL_RANGE);
+    r->start = argc == 1 ? 0 : args[0].as.i;
+    r->stop = argc == 1 ? args[0].as.i : args[1].as.i;
+    r->step = argc == 3 ? args[2].as.i : 1;
+    if (r->step == 0) sabf_raise(S, line, "range() step must not be zero");
+    // keep every length and element offset within int64
+    uint64_t span = r->start < r->stop ? (uint64_t)r->stop - (uint64_t)r->start
+                                       : (uint64_t)r->start - (uint64_t)r->stop;
+    if (span > INT64_MAX) sabf_raise(S, line, "range() is too large");
+    Value v;
+    v.type = VAL_RANGE;
+    v.as.obj = &r->obj;
+    return v;
 }
 
 static void define_native(SabfState *S, const char *name, NativeFn fn) {
@@ -491,4 +703,5 @@ static void define_native(SabfState *S, const char *name, NativeFn fn) {
 void define_builtins(SabfState *S) {
     define_native(S, "print", native_print);
     define_native(S, "len", native_len);
+    define_native(S, "range", native_range);
 }

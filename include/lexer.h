@@ -15,8 +15,11 @@ typedef enum {
     TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_PERCENT, TOK_POW,
     TOK_AMPERSAND, TOK_PIPE, TOK_CARET, TOK_BITNOT, TOK_SHL, TOK_SHR,
     TOK_EQEQ, TOK_NEQ, TOK_LT, TOK_GT, TOK_LE, TOK_GE,
+    TOK_AUGASSIGN,  // += -= *= /= //= %= **= &= |= ^= <<= >>= (the text says which)
     TOK_AND, TOK_OR, TOK_NOT, TOK_IN, TOK_NIL, TOK_TRUE, TOK_FALSE,
-    TOK_RESERVED   // keyword set aside for a later phase (def, if, while, ...)
+    TOK_DEF, TOK_RETURN, TOK_IF, TOK_ELIF, TOK_ELSE, TOK_WHILE, TOK_FOR,
+    TOK_BREAK, TOK_CONTINUE, TOK_PASS, TOK_GLOBAL, TOK_NONLOCAL,
+    TOK_RESERVED    // keyword set aside for a later phase (try, except, ...)
 } TokenType;
 
 // start/length point into the source. For TOK_STRING and TOK_BYTES they cover the

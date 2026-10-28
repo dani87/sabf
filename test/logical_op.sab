@@ -1,4 +1,4 @@
-# Logical operator tests
+# Logical operator tests: like Python, and/or return the operand that decided the result
 print(1 and 1)      # 1
 print(1 and 0)      # 0
 print(0 and 1)      # 0
@@ -8,12 +8,12 @@ print(1 or 0)       # 1
 
 x = 3
 y = 4
-print(x < 5 and y > 2)      # 1
-print(x < 2 and y > 2)      # 0
-print(x < 5 or y < 2)       # 1
-print(x > 5 or y < 2)       # 0
+print(x < 5 and y > 2)      # true
+print(x < 2 and y > 2)      # false
+print(x < 5 or y < 2)       # true
+print(x > 5 or y < 2)       # false
 print(not 1)                # 0
 print(not 0)                # 1
 print(not x > 2)            # 0
 print(not (x > 2))          # 0
-print(not (x < 2 or y < 2)) # 1
+print(not (x < 2 or y < 2)) # true

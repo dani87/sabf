@@ -32,6 +32,8 @@ typedef struct {
     Token      current;
     Token      next;   // one token of lookahead, for "not in"
     int        depth;
+    int        loop_depth;      // for "'break' outside loop"
+    int        function_depth;  // for "'return' outside function"
 } Parser;
 
 static Expr *parse_expression(Parser *P);
@@ -232,9 +234,8 @@ static Expr *parse_atom(Parser *P) {
             advance(P);
             return new_expr(P, EXPR_NIL, tok.line);
         case TOK_IDENTIFIER:
-            e = new_expr(P, EXPR_VAR, tok.line);
+            e = new_expr(P, EXPR_VAR, tok.line);  // resolve.c decides global or local
             e->as.var.name = copy_text(P, tok.start, tok.length);
-            e->as.var.slot = global_slot(P->S, tok.start, tok.length);
             advance(P);
             return e;
         case TOK_LPAREN:
@@ -457,28 +458,217 @@ static Expr *parse_expression(Parser *P) {
     return e;
 }
 
-static Stmt *parse_statement(Parser *P) {
-    if (check(P, TOK_INDENT)) sabf_raise(P->S, P->current.line, "Unexpected indent");
+static Stmt *new_stmt(Parser *P, StmtKind kind, int line) {
+    Stmt *st = arena_alloc(P->S, sizeof(Stmt));
+    memset(st, 0, sizeof(*st));
+    st->kind = kind;
+    st->line = line;
+    return st;
+}
 
-    Stmt *s = arena_alloc(P->S, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->line = P->current.line;
+static Stmt *parse_statement(Parser *P);
 
-    Expr *expr = parse_expression(P);
-    if (match(P, TOK_ASSIGN)) {
-        if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX)
-            sabf_raise(P->S, s->line, "Cannot assign to this expression");
-        s->kind = STMT_ASSIGN;
-        s->target = expr;
-        s->value = parse_expression(P);
-    } else {
-        s->kind = STMT_EXPR;
-        s->value = expr;
+static Expr *name_expr(Parser *P) {
+    if (!check(P, TOK_IDENTIFIER)) unexpected(P, "a name");
+    Expr *e = new_expr(P, EXPR_VAR, P->current.line);
+    e->as.var.name = copy_text(P, P->current.start, P->current.length);
+    advance(P);
+    return e;
+}
+
+static int augmented_op(Token tok) {
+    switch (tok.start[0]) {
+        case '+': return TOK_PLUS;
+        case '-': return TOK_MINUS;
+        case '*': return tok.length == 3 ? TOK_POW : TOK_STAR;
+        case '/': return tok.length == 3 ? TOK_FLOORDIV : TOK_SLASH;
+        case '%': return TOK_PERCENT;
+        case '&': return TOK_AMPERSAND;
+        case '|': return TOK_PIPE;
+        case '^': return TOK_CARET;
+        case '<': return TOK_SHL;
+        default:  return TOK_SHR;
+    }
+}
+
+// A statement that fits on one line: expression, assignment, pass, break, continue, return,
+// global, nonlocal. Consumes the end of the line.
+static Stmt *parse_simple_statement(Parser *P) {
+    int line = P->current.line;
+    Stmt *st;
+
+    switch (P->current.type) {
+        case TOK_PASS:
+            advance(P);
+            st = new_stmt(P, STMT_PASS, line);
+            break;
+        case TOK_BREAK:
+        case TOK_CONTINUE: {
+            bool is_break = check(P, TOK_BREAK);
+            if (P->loop_depth == 0)
+                sabf_raise(P->S, line, "'%s' outside loop", is_break ? "break" : "continue");
+            advance(P);
+            st = new_stmt(P, is_break ? STMT_BREAK : STMT_CONTINUE, line);
+            break;
+        }
+        case TOK_RETURN:
+            if (P->function_depth == 0) sabf_raise(P->S, line, "'return' outside function");
+            advance(P);
+            st = new_stmt(P, STMT_RETURN, line);
+            if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression(P);
+            break;
+        case TOK_GLOBAL:
+        case TOK_NONLOCAL: {
+            st = new_stmt(P, check(P, TOK_GLOBAL) ? STMT_GLOBAL : STMT_NONLOCAL, line);
+            advance(P);
+            Vec names = {0};
+            do {
+                vec_push(P, &names, (void *)name_expr(P)->as.var.name);
+            } while (match(P, TOK_COMMA));
+            st->as.names.names = (const char **)names.items;
+            st->as.names.count = names.count;
+            break;
+        }
+        default: {
+            Expr *expr = parse_expression(P);
+            if (check(P, TOK_ASSIGN) || check(P, TOK_AUGASSIGN)) {
+                bool augmented = check(P, TOK_AUGASSIGN);
+                if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX)
+                    sabf_raise(P->S, line, "Cannot assign to this expression");
+                st = new_stmt(P, augmented ? STMT_AUGASSIGN : STMT_ASSIGN, line);
+                st->as.assign.op = augmented ? augmented_op(P->current) : 0;
+                advance(P);
+                st->as.assign.target = expr;
+                st->as.assign.value = parse_expression(P);
+            } else {
+                st = new_stmt(P, STMT_EXPR, line);
+                st->as.expr = expr;
+            }
+        }
     }
 
     if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) unexpected(P, "end of line");
     match(P, TOK_NEWLINE);
-    return s;
+    return st;
+}
+
+// Parses the body after a ':' -- an indented block, or one simple statement on the same line.
+static Block parse_block(Parser *P) {
+    expect(P, TOK_COLON, "':'");
+    Vec stmts = {0};
+    if (!match(P, TOK_NEWLINE)) {
+        vec_push(P, &stmts, parse_simple_statement(P));
+    } else {
+        if (!check(P, TOK_INDENT)) unexpected(P, "an indented block");
+        advance(P);
+        enter(P);
+        while (!check(P, TOK_DEDENT) && !check(P, TOK_EOF)) vec_push(P, &stmts, parse_statement(P));
+        P->depth--;
+        match(P, TOK_DEDENT);
+    }
+    Block block = {(Stmt **)stmts.items, stmts.count};
+    return block;
+}
+
+static Stmt *parse_if(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_IF, P->current.line);
+    Vec conds = {0};
+    Vec blocks = {0};
+    do {  // "if" and every "elif"
+        advance(P);
+        vec_push(P, &conds, parse_expression(P));
+        Block *block = arena_alloc(P->S, sizeof(Block));
+        *block = parse_block(P);
+        vec_push(P, &blocks, block);
+    } while (check(P, TOK_ELIF));
+    if (match(P, TOK_ELSE)) {
+        st->as.if_.else_block = arena_alloc(P->S, sizeof(Block));
+        *st->as.if_.else_block = parse_block(P);
+    }
+
+    st->as.if_.count = conds.count;
+    st->as.if_.conds = (Expr **)conds.items;
+    st->as.if_.blocks = arena_alloc(P->S, sizeof(Block) * blocks.count);
+    for (int i = 0; i < blocks.count; ++i) st->as.if_.blocks[i] = *(Block *)blocks.items[i];
+    return st;
+}
+
+static Stmt *parse_while(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_WHILE, P->current.line);
+    advance(P);
+    st->as.while_.cond = parse_expression(P);
+    P->loop_depth++;
+    st->as.while_.body = parse_block(P);
+    P->loop_depth--;
+    return st;
+}
+
+static Stmt *parse_for(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_FOR, P->current.line);
+    advance(P);
+    st->as.for_.target = name_expr(P);
+    expect(P, TOK_IN, "'in'");
+    st->as.for_.iterable = parse_expression(P);
+    P->loop_depth++;
+    st->as.for_.body = parse_block(P);
+    P->loop_depth--;
+    return st;
+}
+
+static Stmt *parse_def(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_DEF, P->current.line);
+    advance(P);
+    FuncDecl *decl = arena_alloc(P->S, sizeof(FuncDecl));
+    memset(decl, 0, sizeof(*decl));
+    decl->line = st->line;
+    st->as.def.target = name_expr(P);
+    decl->name = st->as.def.target->as.var.name;
+
+    expect(P, TOK_LPAREN, "'('");
+    Vec params = {0}, defaults = {0};
+    while (!check(P, TOK_RPAREN)) {
+        int line = P->current.line;
+        const char *param = name_expr(P)->as.var.name;
+        for (int i = 0; i < params.count; ++i)
+            if (strcmp(params.items[i], param) == 0)
+                sabf_raise(P->S, line, "Duplicate parameter '%s'", param);
+        vec_push(P, &params, (void *)param);
+        if (match(P, TOK_ASSIGN))
+            vec_push(P, &defaults, parse_expression(P));
+        else if (defaults.count > 0)
+            sabf_raise(P->S, line, "Parameter '%s' without a default follows one with a default", param);
+        if (!match(P, TOK_COMMA)) break;
+    }
+    expect(P, TOK_RPAREN, "')'");
+
+    decl->params = (const char **)params.items;
+    decl->param_count = params.count;
+    decl->required = params.count - defaults.count;
+    decl->defaults = (Expr **)defaults.items;
+
+    int saved_loops = P->loop_depth;
+    P->loop_depth = 0;  // break/continue can't cross a function boundary
+    P->function_depth++;
+    decl->body = parse_block(P);
+    P->function_depth--;
+    P->loop_depth = saved_loops;
+
+    st->as.def.decl = decl;
+    return st;
+}
+
+static Stmt *parse_statement(Parser *P) {
+    switch (P->current.type) {
+        case TOK_INDENT:   sabf_raise(P->S, P->current.line, "Unexpected indent");
+        case TOK_IF:       return parse_if(P);
+        case TOK_WHILE:    return parse_while(P);
+        case TOK_FOR:      return parse_for(P);
+        case TOK_DEF:      return parse_def(P);
+        case TOK_RESERVED:
+            sabf_raise(P->S, P->current.line, "'%.*s' is not supported yet",
+                       P->current.length, P->current.start);
+        default:           return parse_simple_statement(P);
+    }
 }
 
 Program *parse_program(SabfState *S, const char *source) {
@@ -493,7 +683,7 @@ Program *parse_program(SabfState *S, const char *source) {
     while (!check(&P, TOK_EOF)) vec_push(&P, &stmts, parse_statement(&P));
 
     Program *program = arena_alloc(S, sizeof(Program));
-    program->stmts = (Stmt **)stmts.items;
-    program->count = stmts.count;
+    program->body.stmts = (Stmt **)stmts.items;
+    program->body.count = stmts.count;
     return program;
 }

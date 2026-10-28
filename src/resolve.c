@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
+// Name resolution with Python's scoping rules. Runs after parsing, before anything executes:
+//   - At module level every name is a global.
+//   - In a function, a name that is assigned anywhere in the body (=, +=, for, def, or as a
+//     parameter) is local to that function, unless declared `global` or `nonlocal`.
+//   - Other names are looked up in the enclosing functions (closures), then globals.
+// Each EXPR_VAR becomes EXPR_GLOBAL (slot) or EXPR_LOCAL (depth, index); at runtime `depth` is
+// how many environments to walk up the closure chain.
+
+#include <string.h>
+#include "ast.h"
+
+typedef struct {
+    const char **items;
+    int          count;
+    int          capacity;
+} Names;
+
+typedef struct Scope {
+    struct Scope *parent;   // enclosing function, or NULL for a top-level function
+    Names         locals;
+    Names         globals;
+    Names         nonlocals;
+} Scope;
+
+static int names_find(const Names *n, const char *name) {
+    for (int i = 0; i < n->count; ++i)
+        if (strcmp(n->items[i], name) == 0) return i;
+    return -1;
+}
+
+static void names_add(SabfState *S, Names *n, const char *name) {
+    if (names_find(n, name) >= 0) return;
+    if (n->count == n->capacity) {
+        int capacity = n->capacity ? n->capacity * 2 : 8;
+        const char **items = arena_alloc(S, sizeof(char *) * capacity);
+        if (n->count) memcpy(items, n->items, sizeof(char *) * n->count);
+        n->items = items;
+        n->capacity = capacity;
+    }
+    n->items[n->count++] = name;
+}
+
+// ---- pass 1: which names does a function body declare and assign? ----
+
+static void collect_declarations(SabfState *S, Scope *scope, Block *block) {
+    for (int i = 0; i < block->count; ++i) {
+        Stmt *st = block->stmts[i];
+        switch (st->kind) {
+            case STMT_GLOBAL:
+            case STMT_NONLOCAL:
+                for (int j = 0; j < st->as.names.count; ++j) {
+                    const char *name = st->as.names.names[j];
+                    Names *own = st->kind == STMT_GLOBAL ? &scope->globals : &scope->nonlocals;
+                    Names *other = st->kind == STMT_GLOBAL ? &scope->nonlocals : &scope->globals;
+                    if (names_find(other, name) >= 0)
+                        sabf_raise(S, st->line, "'%s' is declared both global and nonlocal", name);
+                    names_add(S, own, name);
+                }
+                break;
+            case STMT_IF:
+                for (int j = 0; j < st->as.if_.count; ++j)
+                    collect_declarations(S, scope, &st->as.if_.blocks[j]);
+                if (st->as.if_.else_block) collect_declarations(S, scope, st->as.if_.else_block);
+                break;
+            case STMT_WHILE: collect_declarations(S, scope, &st->as.while_.body); break;
+            case STMT_FOR:   collect_declarations(S, scope, &st->as.for_.body); break;
+            default:         break;
+        }
+    }
+}
+
+static void add_assigned(SabfState *S, Scope *scope, Expr *target) {
+    if (target->kind != EXPR_VAR) return;  // x[i] = ... doesn't bind a name
+    const char *name = target->as.var.name;
+    if (names_find(&scope->globals, name) >= 0 || names_find(&scope->nonlocals, name) >= 0) return;
+    names_add(S, &scope->locals, name);
+}
+
+static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
+    for (int i = 0; i < block->count; ++i) {
+        Stmt *st = block->stmts[i];
+        switch (st->kind) {
+            case STMT_ASSIGN:
+            case STMT_AUGASSIGN: add_assigned(S, scope, st->as.assign.target); break;
+            case STMT_DEF:       add_assigned(S, scope, st->as.def.target); break;
+            case STMT_FOR:
+                add_assigned(S, scope, st->as.for_.target);
+                collect_assignments(S, scope, &st->as.for_.body);
+                break;
+            case STMT_WHILE:
+                collect_assignments(S, scope, &st->as.while_.body);
+                break;
+            case STMT_IF:
+                for (int j = 0; j < st->as.if_.count; ++j)
+                    collect_assignments(S, scope, &st->as.if_.blocks[j]);
+                if (st->as.if_.else_block) collect_assignments(S, scope, st->as.if_.else_block);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+// ---- pass 2: rewrite every name reference ----
+
+static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl);
+
+static void resolve_name(SabfState *S, Scope *scope, Expr *e) {
+    const char *name = e->as.var.name;
+    int depth = 0;
+    for (Scope *s = scope; s; s = s->parent, depth++) {
+        if (names_find(&s->globals, name) >= 0) break;
+        int index = names_find(&s->locals, name);
+        if (index >= 0) {
+            e->kind = EXPR_LOCAL;
+            e->as.var.depth = depth;
+            e->as.var.index = index;
+            return;
+        }
+    }
+    e->kind = EXPR_GLOBAL;
+    e->as.var.slot = global_slot(S, name, strlen(name));
+}
+
+static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case EXPR_VAR:
+            resolve_name(S, scope, e);
+            break;
+        case EXPR_LIST:
+            for (int i = 0; i < e->as.list.count; ++i) resolve_expr(S, scope, e->as.list.items[i]);
+            break;
+        case EXPR_UNARY:
+            resolve_expr(S, scope, e->as.unary.operand);
+            break;
+        case EXPR_BINARY:
+        case EXPR_LOGICAL:
+            resolve_expr(S, scope, e->as.binary.left);
+            resolve_expr(S, scope, e->as.binary.right);
+            break;
+        case EXPR_COMPARE:
+            for (int i = 0; i < e->as.compare.count; ++i)
+                resolve_expr(S, scope, e->as.compare.operands[i]);
+            break;
+        case EXPR_INDEX:
+            resolve_expr(S, scope, e->as.index.object);
+            resolve_expr(S, scope, e->as.index.index);
+            break;
+        case EXPR_SLICE:
+            resolve_expr(S, scope, e->as.slice.object);
+            resolve_expr(S, scope, e->as.slice.start);
+            resolve_expr(S, scope, e->as.slice.end);
+            break;
+        case EXPR_CALL:
+            resolve_expr(S, scope, e->as.call.callee);
+            for (int i = 0; i < e->as.call.argc; ++i) resolve_expr(S, scope, e->as.call.args[i]);
+            break;
+        case EXPR_METHOD:
+            resolve_expr(S, scope, e->as.method.object);
+            for (int i = 0; i < e->as.method.argc; ++i) resolve_expr(S, scope, e->as.method.args[i]);
+            break;
+        default:
+            break;  // literals, already-resolved names
+    }
+}
+
+static void resolve_block(SabfState *S, Scope *scope, Block *block) {
+    for (int i = 0; i < block->count; ++i) {
+        Stmt *st = block->stmts[i];
+        switch (st->kind) {
+            case STMT_EXPR:
+            case STMT_RETURN:
+                resolve_expr(S, scope, st->as.expr);
+                break;
+            case STMT_ASSIGN:
+            case STMT_AUGASSIGN:
+                resolve_expr(S, scope, st->as.assign.value);
+                resolve_expr(S, scope, st->as.assign.target);
+                break;
+            case STMT_IF:
+                for (int j = 0; j < st->as.if_.count; ++j) {
+                    resolve_expr(S, scope, st->as.if_.conds[j]);
+                    resolve_block(S, scope, &st->as.if_.blocks[j]);
+                }
+                if (st->as.if_.else_block) resolve_block(S, scope, st->as.if_.else_block);
+                break;
+            case STMT_WHILE:
+                resolve_expr(S, scope, st->as.while_.cond);
+                resolve_block(S, scope, &st->as.while_.body);
+                break;
+            case STMT_FOR:
+                resolve_expr(S, scope, st->as.for_.iterable);
+                resolve_expr(S, scope, st->as.for_.target);
+                resolve_block(S, scope, &st->as.for_.body);
+                break;
+            case STMT_DEF: {
+                FuncDecl *decl = st->as.def.decl;
+                int defaults = decl->param_count - decl->required;
+                for (int j = 0; j < defaults; ++j) resolve_expr(S, scope, decl->defaults[j]);
+                resolve_expr(S, scope, st->as.def.target);
+                resolve_function(S, scope, decl);
+                break;
+            }
+            case STMT_NONLOCAL:
+                if (!scope) sabf_raise(S, st->line, "'nonlocal' is only allowed inside a function");
+                for (int j = 0; j < st->as.names.count; ++j) {
+                    const char *name = st->as.names.names[j];
+                    bool found = false;
+                    for (Scope *s = scope->parent; s && !found; s = s->parent)
+                        found = names_find(&s->locals, name) >= 0;
+                    if (!found)
+                        sabf_raise(S, st->line, "No variable '%s' in an enclosing function for 'nonlocal'",
+                                   name);
+                }
+                break;
+            default:
+                break;  // pass, break, continue, global
+        }
+    }
+}
+
+// parent is the enclosing function's scope, or NULL when the function is defined at module level.
+static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl) {
+    Scope scope;
+    memset(&scope, 0, sizeof(scope));
+    scope.parent = parent;
+
+    collect_declarations(S, &scope, &decl->body);
+    for (int i = 0; i < decl->param_count; ++i) {
+        const char *param = decl->params[i];
+        if (names_find(&scope.globals, param) >= 0 || names_find(&scope.nonlocals, param) >= 0)
+            sabf_raise(S, decl->line, "Parameter '%s' can't also be global or nonlocal", param);
+        names_add(S, &scope.locals, param);
+    }
+    collect_assignments(S, &scope, &decl->body);
+
+    resolve_block(S, &scope, &decl->body);
+    decl->local_names = scope.locals.items;
+    decl->local_count = scope.locals.count;
+}
+
+void resolve_program(SabfState *S, Program *program) {
+    resolve_block(S, NULL, &program->body);
+}

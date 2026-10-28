@@ -14,11 +14,12 @@ static const struct {
 } keywords[] = {
     {"and", TOK_AND}, {"or", TOK_OR}, {"not", TOK_NOT}, {"in", TOK_IN},
     {"nil", TOK_NIL}, {"true", TOK_TRUE}, {"false", TOK_FALSE},
-    {"def", TOK_RESERVED}, {"return", TOK_RESERVED}, {"if", TOK_RESERVED},
-    {"elif", TOK_RESERVED}, {"else", TOK_RESERVED}, {"while", TOK_RESERVED},
-    {"for", TOK_RESERVED}, {"break", TOK_RESERVED}, {"continue", TOK_RESERVED},
-    {"pass", TOK_RESERVED}, {"try", TOK_RESERVED}, {"except", TOK_RESERVED},
-    {"finally", TOK_RESERVED}, {"raise", TOK_RESERVED},
+    {"def", TOK_DEF}, {"return", TOK_RETURN}, {"if", TOK_IF}, {"elif", TOK_ELIF},
+    {"else", TOK_ELSE}, {"while", TOK_WHILE}, {"for", TOK_FOR}, {"break", TOK_BREAK},
+    {"continue", TOK_CONTINUE}, {"pass", TOK_PASS}, {"global", TOK_GLOBAL},
+    {"nonlocal", TOK_NONLOCAL},
+    {"try", TOK_RESERVED}, {"except", TOK_RESERVED}, {"finally", TOK_RESERVED},
+    {"raise", TOK_RESERVED},
 };
 
 static int is_ident_char(char c) {
@@ -220,6 +221,18 @@ Token lexer_next(Lexer *L) {
         while (is_ident_char(*L->p)) L->p++;
         int length = (int)(L->p - start);
         return make_token(L, identifier_type(start, length), start, length);
+    }
+
+    // augmented assignment: three-character forms first, then two-character ones
+    static const char *const augmented[] = {
+        "**=", "//=", "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+    };
+    for (size_t i = 0; i < sizeof(augmented) / sizeof(augmented[0]); ++i) {
+        size_t n = strlen(augmented[i]);
+        if (strncmp(L->p, augmented[i], n) == 0) {
+            L->p += n;
+            return make_token(L, TOK_AUGASSIGN, start, (int)n);
+        }
     }
 
     // two-character operators

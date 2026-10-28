@@ -1,0 +1,77 @@
+# Defaults, return values, recursion
+def greet(name, greeting="Hello"):
+    return greeting + ", " + name
+
+print(greet("web1"))                    # Hello, web1
+print(greet("db1", "Bye"))              # Bye, db1
+
+def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+print(fib(20))                          # 6765
+
+def nothing():
+    pass
+print(nothing())                        # nil
+print(fib)                              # <function fib>
+
+# Locals don't leak; assigning in a function makes a local
+x = "global"
+def shadow():
+    x = "local"
+    return x
+print(shadow(), x)                      # local global
+
+# global changes the module-level variable
+counter = 0
+def bump():
+    global counter
+    counter += 1
+bump()
+bump()
+print(counter)                          # 2
+
+# Closures read and (with nonlocal) change enclosing variables
+def make_counter():
+    count = 0
+    def next_value():
+        nonlocal count
+        count += 1
+        return count
+    return next_value
+
+a = make_counter()
+b = make_counter()
+print(a(), a(), a(), b())               # 1 2 3 1
+
+def adder(n):
+    def add(x):
+        return x + n
+    return add
+add5 = adder(5)
+print(add5(10), adder(1)(1))            # 15 2
+
+# Defaults are evaluated once, when def runs
+def append_to(item, target=[]):
+    target.append(item)
+    return target
+append_to(1)
+print(append_to(2))                     # [1, 2]
+
+# Functions are values
+def apply(f, values):
+    result = []
+    for v in values:
+        result.append(f(v))
+    return result
+def square(v):
+    return v * v
+print(apply(square, range(5)))          # [0, 1, 4, 9, 16]
+
+# Recursion to depth 900 works
+def depth(n):
+    if n == 0:
+        return 0
+    return 1 + depth(n - 1)
+print(depth(900))                       # 900

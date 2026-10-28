@@ -12,5 +12,6 @@ print(not "a")      # false
 print(not b"a")     # false
 print(not [0])      # false
 
-print("a" and [1])  # true
-print("" or [])     # false
+print("a" and [1])  # [1]
+print("" or [])     # []
+print("" or "default")  # default

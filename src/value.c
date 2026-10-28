@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "lang.h"
+#include "ast.h"
 #include "utils.h"
 
 Value make_int(int64_t i) {
@@ -71,6 +71,33 @@ Value new_list(SabfState *S, int capacity) {
     return v;
 }
 
+// Both lists must be rooted: allocating the result may run the collector.
+Value list_concat(SabfState *S, ObjList *a, ObjList *b) {
+    Value v = new_list(S, a->count + b->count);
+    ObjList *result = AS_LIST(v);
+    if (a->count) memcpy(result->items, a->items, sizeof(Value) * a->count);
+    if (b->count) memcpy(result->items + a->count, b->items, sizeof(Value) * b->count);
+    result->count = a->count + b->count;
+    return v;
+}
+
+// parent must be reachable (it's an active frame or a rooted function's closure).
+ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent) {
+    ObjEnv *env = (ObjEnv *)alloc_obj(S, sizeof(ObjEnv) + sizeof(Value) * count, VAL_ENV);
+    env->parent = parent;
+    env->count = count;
+    for (int i = 0; i < count; ++i) env->slots[i].type = VAL_UNDEF;
+    return env;
+}
+
+int64_t range_length(const ObjRange *r) {
+    if (r->step > 0 && r->start < r->stop)
+        return (int64_t)(((uint64_t)r->stop - (uint64_t)r->start - 1) / (uint64_t)r->step + 1);
+    if (r->step < 0 && r->start > r->stop)
+        return (int64_t)(((uint64_t)r->start - (uint64_t)r->stop - 1) / (0 - (uint64_t)r->step) + 1);
+    return 0;
+}
+
 const char *value_type_to_string(ValueType type) {
     switch (type) {
         case VAL_INT:    return "int";
@@ -80,7 +107,9 @@ const char *value_type_to_string(ValueType type) {
         case VAL_LIST:   return "list";
         case VAL_BOOL:   return "bool";
         case VAL_NIL:    return "nil";
-        case VAL_NATIVE: return "function";
+        case VAL_NATIVE:
+        case VAL_FUNCTION: return "function";
+        case VAL_RANGE:  return "range";
         default:         return "unknown";
     }
 }
@@ -101,6 +130,7 @@ int is_truthy(Value v) {
         case VAL_STRING:
         case VAL_BYTES:  return AS_STRING(v)->len > 0;
         case VAL_LIST:   return AS_LIST(v)->count > 0;
+        case VAL_RANGE:  return range_length(AS_RANGE(v)) > 0;
         case VAL_NIL:    return 0;
         default:         return 1;
     }
@@ -126,7 +156,12 @@ int values_equal(Value a, Value b) {
             return 1;
         }
         case VAL_NATIVE:
+        case VAL_FUNCTION:
             return a.as.obj == b.as.obj;
+        case VAL_RANGE: {
+            ObjRange *x = AS_RANGE(a), *y = AS_RANGE(b);
+            return x->start == y->start && x->stop == y->stop && x->step == y->step;
+        }
         case VAL_NIL:
             return 1;
         default:
@@ -334,6 +369,16 @@ static void print_single_value(Value v, bool is_nested) {
         case VAL_NATIVE:
             printf("<function %s>", AS_NATIVE(v)->name);
             break;
+        case VAL_FUNCTION:
+            printf("<function %s>", AS_FUNCTION(v)->decl->name);
+            break;
+        case VAL_RANGE: {
+            ObjRange *r = AS_RANGE(v);
+            printf("range(%" PRId64 ", %" PRId64, r->start, r->stop);
+            if (r->step != 1) printf(", %" PRId64, r->step);
+            printf(")");
+            break;
+        }
         default:
             printf("nil");
             break;

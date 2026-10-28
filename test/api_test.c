@@ -55,11 +55,19 @@ static void test_memory_limit(void) {
     sabf_free(S);
 }
 
+static void test_functions_outlive_their_run(void) {
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "def make(n):\n    def get():\n        return n * 2\n    return get\ng = make(21)") == SABF_OK);
+    CHECK(sabf_run(S, "x = g()\nok = x == 42\nif not ok: missing()") == SABF_OK);
+    sabf_free(S);
+}
+
 int main(void) {
     test_separate_states();
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();
     test_memory_limit();
+    test_functions_outlive_their_run();
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;

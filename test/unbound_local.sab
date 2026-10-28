@@ -1,0 +1,5 @@
+total = 5
+def report():
+    print(total)     # Local variable 'total' used before it was assigned (it's assigned below)
+    total = 1
+report()
