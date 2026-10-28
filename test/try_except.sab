@@ -1,0 +1,85 @@
+# Catch a specific kind
+try:
+    [1, 2, 3][10]
+except IndexError as e:
+    print("caught:", e.kind, "-", e.message, "- line", e.line)   # caught: IndexError - List index out of range: 10 (size: 3) - line 3
+
+# Error catches every kind; the first matching clause wins
+try:
+    1 // 0
+except ValueError:
+    print("not this one")
+except Error as e:
+    print("caught", e.kind)                     # caught ZeroDivisionError
+
+# Bare except, and errors raised inside called functions
+def parse_port(text):
+    if text == "":
+        raise ValueError("empty port")
+    return 8080
+try:
+    parse_port("")
+except:
+    print("bare except caught it")              # bare except caught it
+
+# raise with a kind and message; e prints as its message
+try:
+    raise KeyError("no such host: web9")
+except KeyError as e:
+    print(e)                                    # no such host: web9
+
+# finally always runs, in order, also on return and break
+log = []
+def work(fail):
+    try:
+        log.append("start")
+        if fail:
+            raise ValueError("bad")
+        return "ok"
+    except ValueError:
+        log.append("handled")
+        return "recovered"
+    finally:
+        log.append("cleanup")
+print(work(false), work(true))                  # ok recovered
+print(log)                                      # ["start", "cleanup", "start", "handled", "cleanup"]
+
+for i in range(5):
+    try:
+        if i == 2:
+            break
+    finally:
+        log.append(i)
+print(log[-3:])                                 # [0, 1, 2]
+
+# Re-raise with a bare raise; an outer try catches it
+try:
+    try:
+        undefined_function()
+    except NameError:
+        print("logging, then re-raising")       # logging, then re-raising
+        raise
+except NameError as e:
+    print("outer got:", e.message)              # outer got: Undefined variable: undefined_function
+
+# An error inside except replaces the original
+try:
+    try:
+        1 + "a"
+    except TypeError:
+        [][0]
+except IndexError as e:
+    print("now an", e.kind)                     # now an IndexError
+
+# The interpreter is fully usable after catching deep recursion
+def down(n):
+    return down(n + 1)
+try:
+    down(0)
+except RecursionError as e:
+    print(e.message)                            # Maximum recursion depth exceeded
+print(down)                                     # <function down>
+
+# Kinds are values
+kinds = [TypeError, ValueError]
+print(kinds, ValueError.name)                   # [TypeError, ValueError] ValueError

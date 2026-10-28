@@ -1,0 +1,4 @@
+checking
+[stderr]
+ValueError: port out of range on line 3
+[exit 1]

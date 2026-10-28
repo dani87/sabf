@@ -9,7 +9,8 @@
 #include <stddef.h>
 
 #define SABF_OK    0
-#define SABF_ERROR 1
+#define SABF_ERROR 1   // an uncaught error; see sabf_error() and sabf_error_kind()
+#define SABF_EXIT  2   // the script called sys.exit(); see sabf_exit_code()
 
 typedef struct SabfState SabfState;
 
@@ -32,7 +33,18 @@ void sabf_set_memory_limit(SabfState *S, size_t bytes);
 // stays in memory until sabf_free(); use a fresh state per script if that matters.
 int sabf_run(SabfState *S, const char *source);
 
-// The message of the last error, e.g. "Integer overflow on line 7".
+// Sets sys.args, the script's arguments (not including the script's own name).
+// Returns SABF_OK, or SABF_ERROR if out of memory.
+int sabf_set_args(SabfState *S, int argc, const char *const *argv);
+
+// The last error's full text, e.g. "OverflowError: Integer overflow on line 7". After SABF_EXIT it's
+// the message passed to sys.exit("..."), or empty.
 const char *sabf_error(const SabfState *S);
+
+// The last error's kind, e.g. "OverflowError", or NULL.
+const char *sabf_error_kind(const SabfState *S);
+
+// The exit code passed to sys.exit() (0 if none), valid after sabf_run() returns SABF_EXIT.
+int sabf_exit_code(const SabfState *S);
 
 #endif // SABF_H

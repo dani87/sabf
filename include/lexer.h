@@ -19,7 +19,8 @@ typedef enum {
     TOK_AND, TOK_OR, TOK_NOT, TOK_IN, TOK_NIL, TOK_TRUE, TOK_FALSE,
     TOK_DEF, TOK_RETURN, TOK_IF, TOK_ELIF, TOK_ELSE, TOK_WHILE, TOK_FOR,
     TOK_BREAK, TOK_CONTINUE, TOK_PASS, TOK_GLOBAL, TOK_NONLOCAL,
-    TOK_RESERVED    // keyword set aside for a later phase (try, except, ...)
+    TOK_TRY, TOK_EXCEPT, TOK_FINALLY, TOK_RAISE, TOK_AS,
+    TOK_RESERVED    // keyword set aside for later (with, lambda, import, ...)
 } TokenType;
 
 // start/length point into the source. For TOK_STRING and TOK_BYTES they cover the

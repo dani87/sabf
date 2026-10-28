@@ -10,5 +10,5 @@
 -4
 -1
 [stderr]
-Integer overflow on line 12
+OverflowError: Integer overflow on line 12
 [exit 1]

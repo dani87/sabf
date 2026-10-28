@@ -33,7 +33,7 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
         if (S->memory_limit && S->bytes_allocated + grow > S->memory_limit) {
             sabf_collect(S);
             if (S->bytes_allocated + grow > S->memory_limit)
-                sabf_raise(S, S->line, "Out of memory: script exceeded the %zu byte limit",
+                sabf_raise(S, ERR_MEMORY, S->line, "Out of memory: script exceeded the %zu byte limit",
                            S->memory_limit);
         }
     }
@@ -45,7 +45,7 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
     }
 
     void *result = realloc(ptr, new_size);
-    if (!result) sabf_raise(S, S->line, "Out of memory");
+    if (!result) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
     S->bytes_allocated = S->bytes_allocated - old_size + new_size;
     return result;
 }
@@ -60,7 +60,7 @@ Obj *alloc_obj(SabfState *S, size_t size, ValueType type) {
 }
 
 void push(SabfState *S, Value v) {
-    if (S->sp >= STACK_MAX) sabf_raise(S, S->line, "Expression too complex");
+    if (S->sp >= STACK_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Expression too complex");
     S->stack[S->sp++] = v;
 }
 
@@ -72,7 +72,8 @@ static void mark_obj(SabfState *S, Obj *obj) {
     if (!obj || obj->marked) return;
     obj->marked = true;
     // only these reference other objects
-    if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION) return;
+    if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
+        obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -115,6 +116,15 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_RANGE:
             sabf_realloc(S, obj, sizeof(ObjRange), 0);
             break;
+        case VAL_KIND:
+            sabf_realloc(S, obj, sizeof(ObjKind), 0);
+            break;
+        case VAL_ERROR:
+            sabf_realloc(S, obj, sizeof(ObjError), 0);
+            break;
+        case VAL_NAMESPACE:
+            sabf_realloc(S, obj, sizeof(ObjNamespace) + sizeof(Value) * ((ObjNamespace *)obj)->count, 0);
+            break;
         default:
             break;
     }
@@ -126,6 +136,10 @@ void sabf_collect(SabfState *S) {
 
     for (int i = 0; i < S->frame_count; ++i) mark_obj(S, &S->frames[i]->obj);
     mark_value(S, S->return_value);
+    mark_value(S, S->handling);
+    mark_value(S, S->args);
+    for (int i = 0; i < ERR_COUNT; ++i)
+        if (S->kinds[i]) mark_obj(S, &S->kinds[i]->obj);
 
     while (S->gray_count > 0) {
         Obj *obj = S->gray[--S->gray_count];
@@ -136,10 +150,20 @@ void sabf_collect(SabfState *S) {
             ObjEnv *env = (ObjEnv *)obj;
             for (int i = 0; i < env->count; ++i) mark_value(S, env->slots[i]);
             if (env->parent) mark_obj(S, &env->parent->obj);
-        } else {
+        } else if (obj->type == VAL_FUNCTION) {
             ObjFunction *fn = (ObjFunction *)obj;
             for (int i = 0; i < fn->default_count; ++i) mark_value(S, fn->defaults[i]);
             if (fn->closure) mark_obj(S, &fn->closure->obj);
+        } else if (obj->type == VAL_KIND) {
+            ObjKind *kind = (ObjKind *)obj;
+            if (kind->parent) mark_obj(S, &kind->parent->obj);
+        } else if (obj->type == VAL_ERROR) {
+            ObjError *err = (ObjError *)obj;
+            mark_obj(S, &err->kind->obj);
+            mark_value(S, err->message);
+        } else {
+            ObjNamespace *ns = (ObjNamespace *)obj;
+            for (int i = 0; i < ns->count; ++i) mark_value(S, ns->values[i]);
         }
     }
 
@@ -178,7 +202,7 @@ void *arena_alloc(SabfState *S, size_t size) {
     if (!block || block->used + size > block->capacity) {
         size_t capacity = size > ARENA_BLOCK_SIZE ? size : ARENA_BLOCK_SIZE;
         block = malloc(sizeof(ArenaBlock) + capacity);
-        if (!block) sabf_raise(S, S->line, "Out of memory");
+        if (!block) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
         block->next     = S->arena;
         block->used     = 0;
         block->capacity = capacity;

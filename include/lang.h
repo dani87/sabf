@@ -22,8 +22,14 @@
 // environment; scripts can't see either.
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
-    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_ENV, VAL_UNDEF
+    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_ENV, VAL_UNDEF
 } ValueType;
+
+// Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
+typedef enum {
+    ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
+    ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_SYNTAX, ERR_COUNT
+} ErrorKind;
 
 // Every heap value starts with this header. `next` links all objects for the sweep phase.
 typedef struct Obj {
@@ -87,14 +93,42 @@ typedef struct {
     int64_t start, stop, step;
 } ObjRange;
 
+// An error kind such as ValueError. Calling it, ValueError("msg"), makes an ObjError.
+typedef struct ObjKind {
+    Obj             obj;
+    const char     *name;
+    struct ObjKind *parent;   // NULL only for Error
+} ObjKind;
+
+// A caught or raised error: `e` in `except ValueError as e`.
+typedef struct {
+    Obj      obj;
+    ObjKind *kind;
+    Value    message;  // string
+    int      line;
+} ObjError;
+
+// A fixed set of named members, such as sys (sys.args, sys.exit).
+typedef struct {
+    Obj          obj;
+    const char  *name;
+    int          count;
+    const char **names;   // static strings
+    Value        values[];
+} ObjNamespace;
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
+                        (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
 #define AS_FUNCTION(v) ((ObjFunction *)(v).as.obj)
 #define AS_RANGE(v)    ((ObjRange *)(v).as.obj)
+#define AS_KIND(v)     ((ObjKind *)(v).as.obj)
+#define AS_ERROR(v)    ((ObjError *)(v).as.obj)
+#define AS_NAMESPACE(v) ((ObjNamespace *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -133,14 +167,25 @@ struct SabfState {
     // AST memory: kept until sabf_free(), since functions can outlive the run that defined them
     ArenaBlock *arena;
 
-    // Error handling: sabf_raise() longjmps to the innermost sabf_run()
+    // Error handling: sabf_raise() records the error and longjmps to the innermost handler
+    // (a try statement, or sabf_run()).
     int      line;            // line of the statement being executed, for errors without one
     jmp_buf *error_jmp;
-    char     error[ERROR_MAX];
+    ObjKind *kinds[ERR_COUNT];
+    ObjKind *err_kind;        // the error being raised (one of `kinds`, so always rooted)
+    char     err_message[ERROR_MAX];
+    int      err_line;
+    Value    handling;        // the error an except block is handling, for a bare `raise`
+    bool     exiting;         // sys.exit() is unwinding: try/except doesn't catch it
+    int      exit_code;
+    char     error[ERROR_MAX + 64];  // full text for sabf_error(): "Kind: message on line N"
+    Value    args;            // sys.args, set by sabf_set_args()
 };
 
 // errors (api.c)
-void sabf_raise(SabfState *S, int line, const char *fmt, ...) SABF_NORETURN SABF_PRINTF(3, 4);
+void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...)
+    SABF_NORETURN SABF_PRINTF(4, 5);
+void sabf_rethrow(SabfState *S) SABF_NORETURN;   // re-raise the error recorded in S
 
 // memory.c
 void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size);
@@ -154,6 +199,7 @@ void  pop(SabfState *S, int n);
 
 // globals (api.c), built-in functions (interp.c)
 int  global_slot(SabfState *S, const char *name, size_t len);
+void define_global(SabfState *S, const char *name, Value value);
 void define_builtins(SabfState *S);
 
 // value.c

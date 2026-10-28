@@ -56,7 +56,7 @@ static void collect_declarations(SabfState *S, Scope *scope, Block *block) {
                     Names *own = st->kind == STMT_GLOBAL ? &scope->globals : &scope->nonlocals;
                     Names *other = st->kind == STMT_GLOBAL ? &scope->nonlocals : &scope->globals;
                     if (names_find(other, name) >= 0)
-                        sabf_raise(S, st->line, "'%s' is declared both global and nonlocal", name);
+                        sabf_raise(S, ERR_SYNTAX, st->line, "'%s' is declared both global and nonlocal", name);
                     names_add(S, own, name);
                 }
                 break;
@@ -67,6 +67,12 @@ static void collect_declarations(SabfState *S, Scope *scope, Block *block) {
                 break;
             case STMT_WHILE: collect_declarations(S, scope, &st->as.while_.body); break;
             case STMT_FOR:   collect_declarations(S, scope, &st->as.for_.body); break;
+            case STMT_TRY:
+                collect_declarations(S, scope, &st->as.try_.body);
+                for (int j = 0; j < st->as.try_.handler_count; ++j)
+                    collect_declarations(S, scope, &st->as.try_.handlers[j].body);
+                if (st->as.try_.finally_block) collect_declarations(S, scope, st->as.try_.finally_block);
+                break;
             default:         break;
         }
     }
@@ -97,6 +103,15 @@ static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
                 for (int j = 0; j < st->as.if_.count; ++j)
                     collect_assignments(S, scope, &st->as.if_.blocks[j]);
                 if (st->as.if_.else_block) collect_assignments(S, scope, st->as.if_.else_block);
+                break;
+            case STMT_TRY:
+                collect_assignments(S, scope, &st->as.try_.body);
+                for (int j = 0; j < st->as.try_.handler_count; ++j) {
+                    ExceptClause *h = &st->as.try_.handlers[j];
+                    if (h->target) add_assigned(S, scope, h->target);
+                    collect_assignments(S, scope, &h->body);
+                }
+                if (st->as.try_.finally_block) collect_assignments(S, scope, st->as.try_.finally_block);
                 break;
             default:
                 break;
@@ -163,6 +178,9 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             resolve_expr(S, scope, e->as.method.object);
             for (int i = 0; i < e->as.method.argc; ++i) resolve_expr(S, scope, e->as.method.args[i]);
             break;
+        case EXPR_ATTR:
+            resolve_expr(S, scope, e->as.attr.object);
+            break;
         default:
             break;  // literals, already-resolved names
     }
@@ -174,7 +192,18 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
         switch (st->kind) {
             case STMT_EXPR:
             case STMT_RETURN:
+            case STMT_RAISE:
                 resolve_expr(S, scope, st->as.expr);
+                break;
+            case STMT_TRY:
+                resolve_block(S, scope, &st->as.try_.body);
+                for (int j = 0; j < st->as.try_.handler_count; ++j) {
+                    ExceptClause *h = &st->as.try_.handlers[j];
+                    resolve_expr(S, scope, h->kind);
+                    resolve_expr(S, scope, h->target);
+                    resolve_block(S, scope, &h->body);
+                }
+                if (st->as.try_.finally_block) resolve_block(S, scope, st->as.try_.finally_block);
                 break;
             case STMT_ASSIGN:
             case STMT_AUGASSIGN:
@@ -206,14 +235,14 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
                 break;
             }
             case STMT_NONLOCAL:
-                if (!scope) sabf_raise(S, st->line, "'nonlocal' is only allowed inside a function");
+                if (!scope) sabf_raise(S, ERR_SYNTAX, st->line, "'nonlocal' is only allowed inside a function");
                 for (int j = 0; j < st->as.names.count; ++j) {
                     const char *name = st->as.names.names[j];
                     bool found = false;
                     for (Scope *s = scope->parent; s && !found; s = s->parent)
                         found = names_find(&s->locals, name) >= 0;
                     if (!found)
-                        sabf_raise(S, st->line, "No variable '%s' in an enclosing function for 'nonlocal'",
+                        sabf_raise(S, ERR_SYNTAX, st->line, "No variable '%s' in an enclosing function for 'nonlocal'",
                                    name);
                 }
                 break;
@@ -233,7 +262,7 @@ static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl) {
     for (int i = 0; i < decl->param_count; ++i) {
         const char *param = decl->params[i];
         if (names_find(&scope.globals, param) >= 0 || names_find(&scope.nonlocals, param) >= 0)
-            sabf_raise(S, decl->line, "Parameter '%s' can't also be global or nonlocal", param);
+            sabf_raise(S, ERR_SYNTAX, decl->line, "Parameter '%s' can't also be global or nonlocal", param);
         names_add(S, &scope.locals, param);
     }
     collect_assignments(S, &scope, &decl->body);

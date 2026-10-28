@@ -23,7 +23,8 @@ typedef enum {
     EXPR_INDEX,     // x[i]
     EXPR_SLICE,     // x[a:b], either bound optional
     EXPR_CALL,      // f(args)
-    EXPR_METHOD     // x.name(args)
+    EXPR_METHOD,    // x.name(args)
+    EXPR_ATTR       // x.name
 } ExprKind;
 
 typedef struct Expr Expr;
@@ -46,6 +47,7 @@ struct Expr {
         struct { Expr *object, *start, *end; } slice;                    // start/end may be NULL
         struct { Expr *callee; Expr **args; int argc; } call;
         struct { Expr *object; const char *name; Expr **args; int argc; } method;
+        struct { Expr *object; const char *name; } attr;
     } as;
 };
 
@@ -68,20 +70,29 @@ typedef struct FuncDecl {
 
 typedef enum {
     STMT_EXPR, STMT_ASSIGN, STMT_AUGASSIGN, STMT_IF, STMT_WHILE, STMT_FOR,
-    STMT_BREAK, STMT_CONTINUE, STMT_PASS, STMT_RETURN, STMT_DEF, STMT_GLOBAL, STMT_NONLOCAL
+    STMT_BREAK, STMT_CONTINUE, STMT_PASS, STMT_RETURN, STMT_DEF, STMT_GLOBAL, STMT_NONLOCAL,
+    STMT_TRY, STMT_RAISE
 } StmtKind;
+
+typedef struct {
+    Expr *kind;    // NULL for a bare `except:`
+    Expr *target;  // the name after `as`, or NULL
+    Block body;
+    int   line;
+} ExceptClause;
 
 struct Stmt {
     StmtKind kind;
     int      line;
     union {
-        Expr *expr;                                                       // EXPR, RETURN (NULL: bare)
+        Expr *expr;                                                       // EXPR, RETURN, RAISE (NULL: bare)
         struct { Expr *target; Expr *value; int op; } assign;              // ASSIGN, AUGASSIGN (op)
         struct { int count; Expr **conds; Block *blocks; Block *else_block; } if_;  // if/elif chain
         struct { Expr *cond; Block body; } while_;
         struct { Expr *target; Expr *iterable; Block body; } for_;
         struct { Expr *target; FuncDecl *decl; } def;
         struct { const char **names; int count; } names;                  // GLOBAL, NONLOCAL
+        struct { Block body; ExceptClause *handlers; int handler_count; Block *finally_block; } try_;
     } as;
 };
 

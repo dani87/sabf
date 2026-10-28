@@ -71,8 +71,8 @@ static void SABF_NORETURN unexpected(Parser *P, const char *expected) {
     char found[32];
     describe(P->current, found, sizeof(found));
     if (expected)
-        sabf_raise(P->S, P->current.line, "Expected %s but found %s", expected, found);
-    sabf_raise(P->S, P->current.line, "Unexpected %s", found);
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expected %s but found %s", expected, found);
+    sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Unexpected %s", found);
 }
 
 static void expect(Parser *P, TokenType type, const char *what) {
@@ -82,7 +82,7 @@ static void expect(Parser *P, TokenType type, const char *what) {
 
 static void enter(Parser *P) {
     if (++P->depth > DEPTH_MAX)
-        sabf_raise(P->S, P->current.line, "Expression nested too deeply");
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expression nested too deeply");
 }
 
 static Expr *new_expr(Parser *P, ExprKind kind, int line) {
@@ -173,10 +173,10 @@ static Expr *parse_number(Parser *P, bool negative) {
             case 'o': case 'O': base = 8;  i = 2; break;
             case 'b': case 'B': base = 2;  i = 2; break;
             default:
-                sabf_raise(P->S, tok.line,
+                sabf_raise(P->S, ERR_SYNTAX, tok.line,
                            "Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
         }
-        if (i == tok.length) sabf_raise(P->S, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
+        if (i == tok.length) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
     }
 
     // Accumulate the magnitude; it may reach 2^63 only when negated.
@@ -184,8 +184,8 @@ static Expr *parse_number(Parser *P, bool negative) {
     uint64_t value = 0;
     for (; i < tok.length; ++i) {
         int d = digit_value(tok.start[i]);
-        if (d >= base) sabf_raise(P->S, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
-        if (value > (limit - d) / base) sabf_raise(P->S, tok.line, "Integer overflow");
+        if (d >= base) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
+        if (value > (limit - d) / base) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Integer overflow");
         value = value * base + d;
     }
 
@@ -257,7 +257,7 @@ static Expr *parse_atom(Parser *P) {
             return e;
         }
         case TOK_RESERVED:
-            sabf_raise(P->S, tok.line, "'%.*s' is not supported yet", tok.length, tok.start);
+            sabf_raise(P->S, ERR_SYNTAX, tok.line, "'%.*s' is not supported yet", tok.length, tok.start);
         default:
             unexpected(P, NULL);
     }
@@ -284,12 +284,21 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
                 left = e;
             }
         } else if (match(P, TOK_DOT)) {
-            if (!check(P, TOK_IDENTIFIER)) unexpected(P, "method name after '.'");
-            Expr *e = new_expr(P, EXPR_METHOD, P->current.line);
-            e->as.method.object = left;
-            e->as.method.name = copy_text(P, P->current.start, P->current.length);
+            if (!check(P, TOK_IDENTIFIER)) unexpected(P, "a name after '.'");
+            int name_line = P->current.line;
+            const char *name = copy_text(P, P->current.start, P->current.length);
             advance(P);
-            e->as.method.argc = parse_args(P, &e->as.method.args);
+            Expr *e;
+            if (check(P, TOK_LPAREN)) {  // x.name(args)
+                e = new_expr(P, EXPR_METHOD, name_line);
+                e->as.method.object = left;
+                e->as.method.name = name;
+                e->as.method.argc = parse_args(P, &e->as.method.args);
+            } else {                     // x.name
+                e = new_expr(P, EXPR_ATTR, name_line);
+                e->as.attr.object = left;
+                e->as.attr.name = name;
+            }
             left = e;
         } else if (check(P, TOK_LPAREN)) {
             Expr *e = new_expr(P, EXPR_CALL, line);
@@ -506,13 +515,18 @@ static Stmt *parse_simple_statement(Parser *P) {
         case TOK_CONTINUE: {
             bool is_break = check(P, TOK_BREAK);
             if (P->loop_depth == 0)
-                sabf_raise(P->S, line, "'%s' outside loop", is_break ? "break" : "continue");
+                sabf_raise(P->S, ERR_SYNTAX, line, "'%s' outside loop", is_break ? "break" : "continue");
             advance(P);
             st = new_stmt(P, is_break ? STMT_BREAK : STMT_CONTINUE, line);
             break;
         }
+        case TOK_RAISE:
+            advance(P);
+            st = new_stmt(P, STMT_RAISE, line);
+            if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression(P);
+            break;
         case TOK_RETURN:
-            if (P->function_depth == 0) sabf_raise(P->S, line, "'return' outside function");
+            if (P->function_depth == 0) sabf_raise(P->S, ERR_SYNTAX, line, "'return' outside function");
             advance(P);
             st = new_stmt(P, STMT_RETURN, line);
             if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression(P);
@@ -534,7 +548,7 @@ static Stmt *parse_simple_statement(Parser *P) {
             if (check(P, TOK_ASSIGN) || check(P, TOK_AUGASSIGN)) {
                 bool augmented = check(P, TOK_AUGASSIGN);
                 if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX)
-                    sabf_raise(P->S, line, "Cannot assign to this expression");
+                    sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
                 st = new_stmt(P, augmented ? STMT_AUGASSIGN : STMT_ASSIGN, line);
                 st->as.assign.op = augmented ? augmented_op(P->current) : 0;
                 advance(P);
@@ -631,12 +645,12 @@ static Stmt *parse_def(Parser *P) {
         const char *param = name_expr(P)->as.var.name;
         for (int i = 0; i < params.count; ++i)
             if (strcmp(params.items[i], param) == 0)
-                sabf_raise(P->S, line, "Duplicate parameter '%s'", param);
+                sabf_raise(P->S, ERR_SYNTAX, line, "Duplicate parameter '%s'", param);
         vec_push(P, &params, (void *)param);
         if (match(P, TOK_ASSIGN))
             vec_push(P, &defaults, parse_expression(P));
         else if (defaults.count > 0)
-            sabf_raise(P->S, line, "Parameter '%s' without a default follows one with a default", param);
+            sabf_raise(P->S, ERR_SYNTAX, line, "Parameter '%s' without a default follows one with a default", param);
         if (!match(P, TOK_COMMA)) break;
     }
     expect(P, TOK_RPAREN, "')'");
@@ -657,15 +671,50 @@ static Stmt *parse_def(Parser *P) {
     return st;
 }
 
+static Stmt *parse_try(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_TRY, P->current.line);
+    advance(P);
+    st->as.try_.body = parse_block(P);
+
+    Vec handlers = {0};
+    while (check(P, TOK_EXCEPT)) {
+        ExceptClause *clause = arena_alloc(P->S, sizeof(ExceptClause));
+        memset(clause, 0, sizeof(*clause));
+        clause->line = P->current.line;
+        if (handlers.count > 0 && ((ExceptClause *)handlers.items[handlers.count - 1])->kind == NULL)
+            sabf_raise(P->S, ERR_SYNTAX, clause->line, "A bare 'except:' must be the last one");
+        advance(P);
+        if (!check(P, TOK_COLON)) {
+            clause->kind = parse_expression(P);
+            if (match(P, TOK_AS)) clause->target = name_expr(P);
+        }
+        clause->body = parse_block(P);
+        vec_push(P, &handlers, clause);
+    }
+    if (match(P, TOK_FINALLY)) {
+        st->as.try_.finally_block = arena_alloc(P->S, sizeof(Block));
+        *st->as.try_.finally_block = parse_block(P);
+    }
+    if (handlers.count == 0 && !st->as.try_.finally_block)
+        sabf_raise(P->S, ERR_SYNTAX, st->line, "'try' needs at least one 'except' or a 'finally'");
+
+    st->as.try_.handler_count = handlers.count;
+    st->as.try_.handlers = arena_alloc(P->S, sizeof(ExceptClause) * (handlers.count ? handlers.count : 1));
+    for (int i = 0; i < handlers.count; ++i)
+        st->as.try_.handlers[i] = *(ExceptClause *)handlers.items[i];
+    return st;
+}
+
 static Stmt *parse_statement(Parser *P) {
     switch (P->current.type) {
-        case TOK_INDENT:   sabf_raise(P->S, P->current.line, "Unexpected indent");
+        case TOK_INDENT:   sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Unexpected indent");
         case TOK_IF:       return parse_if(P);
         case TOK_WHILE:    return parse_while(P);
         case TOK_FOR:      return parse_for(P);
         case TOK_DEF:      return parse_def(P);
+        case TOK_TRY:      return parse_try(P);
         case TOK_RESERVED:
-            sabf_raise(P->S, P->current.line, "'%.*s' is not supported yet",
+            sabf_raise(P->S, ERR_SYNTAX, P->current.line, "'%.*s' is not supported yet",
                        P->current.length, P->current.start);
         default:           return parse_simple_statement(P);
     }
