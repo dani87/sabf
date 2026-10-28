@@ -1,2 +1,4 @@
-# Comment
-print(-2147483648)
+# Integers are 64-bit
+print(9223372036854775807)        # largest int
+print(-9223372036854775808)       # smallest int
+print(9223372036854775807 + 1)    # Integer overflow

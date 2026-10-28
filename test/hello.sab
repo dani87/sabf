@@ -2,7 +2,7 @@
 print(2 + 3)          # 5
 print(10 - 4)         # 6
 print(6 * 7)          # 42
-print(8 / 2)          # 4
+print(8 / 2)          # 4.0
 print("Hello from SABF")  # Hello from SABF
 print("a" + "b") # ab
 
@@ -11,7 +11,7 @@ b = a + 3
 c = b - 2
 d = c * 4
 e = d / 2
-print(e)              # 12
+print(e)              # 12.0
 
 x = 42
 y = 42
@@ -59,4 +59,4 @@ print(2 ** 3)     # 8
 print(10 // 3)   # 3
 print(7 // 2)    # 3
 print(9 // 3)    # 3
-print(-7 // 3)   # -2
+print(-7 // 3)   # -3 (floor division)

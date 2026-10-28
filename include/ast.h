@@ -15,9 +15,8 @@ typedef enum {
     EXPR_VAR,       // global variable, resolved to a slot
     EXPR_UNARY,     // - + ~ not
     EXPR_BINARY,    // arithmetic, bitwise and shift operators
-    EXPR_COMPARE,   // a < b <= c ... (chained)
+    EXPR_COMPARE,   // a < b <= c ..., including in / not in (chained, as in Python)
     EXPR_LOGICAL,   // and / or (short-circuit)
-    EXPR_CONTAINS,  // in / not in
     EXPR_INDEX,     // x[i]
     EXPR_SLICE,     // x[a:b], either bound optional
     EXPR_CALL,      // f(args)
@@ -30,14 +29,15 @@ struct Expr {
     ExprKind kind;
     int      line;
     union {
-        int   i;
-        float f;
+        int64_t i;
+        double  f;
         struct { const char *chars; size_t len; } str;                   // STRING, BYTES (decoded)
         struct { Expr **items; int count; } list;
         struct { int slot; const char *name; } var;
         struct { int op; Expr *operand; } unary;                         // op is a TokenType
-        struct { int op; Expr *left, *right; } binary;                   // BINARY, LOGICAL, CONTAINS
-        struct { int count; int *ops; Expr **operands; } compare;        // count operands, count-1 ops
+        struct { int op; Expr *left, *right; } binary;                   // BINARY, LOGICAL
+        struct { int count; int *ops; Expr **operands; } compare;        // count operands, count-1 ops;
+                                                                         // TOK_NOT means "not in"
         struct { Expr *object, *index; } index;
         struct { Expr *object, *start, *end; } slice;                    // start/end may be NULL
         struct { Expr *callee; Expr **args; int argc; } call;

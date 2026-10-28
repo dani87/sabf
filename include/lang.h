@@ -7,6 +7,7 @@
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "sabf.h"
 
 #if defined(__GNUC__)
@@ -32,8 +33,8 @@ typedef struct Obj {
 typedef struct Value {
     ValueType type;
     union {
-        int    i;      // VAL_INT, VAL_BOOL
-        float  f;      // VAL_FLOAT
+        int64_t i;     // VAL_INT, VAL_BOOL
+        double  f;     // VAL_FLOAT
         Obj   *obj;    // VAL_STRING, VAL_BYTES, VAL_LIST, VAL_NATIVE
     } as;
 } Value;
@@ -120,8 +121,8 @@ int  global_slot(SabfState *S, const char *name, size_t len);
 void define_builtins(SabfState *S);
 
 // value.c
-Value make_int(int i);
-Value make_float(float f);
+Value make_int(int64_t i);
+Value make_float(double f);
 Value make_bool(int boolean);
 Value make_nil(void);
 Value make_string(SabfState *S, const char *s, size_t len);
@@ -130,19 +131,20 @@ Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b);
 Value new_list(SabfState *S, int capacity);
 const char *value_type_to_string(ValueType type);
 int   is_number(Value v);
-float as_float(Value v);
+double as_float(Value v);
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
+void  format_float(double d, char *buf, size_t size);
 void  print_value(Value v);
 void  print_values(int argc, Value *args);
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
 void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
-void  list_insert(SabfState *S, ObjList *lst, int index, Value item);
-Value list_pop(SabfState *S, ObjList *lst, int index, int line);
-Value list_get(SabfState *S, ObjList *lst, int index, int line);
-void  list_set(SabfState *S, ObjList *lst, int index, Value value, int line);
-Value list_slice(SabfState *S, ObjList *lst, int start, int end);
+void  list_insert(SabfState *S, ObjList *lst, int64_t index, Value item);
+Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line);
+Value list_get(SabfState *S, ObjList *lst, int64_t index, int line);
+void  list_set(SabfState *S, ObjList *lst, int64_t index, Value value, int line);
+Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end);
 void  list_clear(ObjList *lst);
 void  list_sort(SabfState *S, ObjList *lst, int line);
 Value list_copy(SabfState *S, ObjList *lst);

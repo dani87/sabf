@@ -7,13 +7,15 @@
 #include <string.h>
 #include <math.h>
 
-#define REL_TOL 1e-6f    // ≈ six significant digits
-#define ABS_TOL 1e-9f    // small floor for very small values
+// Float == is approximate: equal if within one part in a billion (relative), or 1e-12 near zero.
+#define REL_TOL 1e-9
+#define ABS_TOL 1e-12
 
-static inline int float_eq(float a, float b) {
-    float diff = fabsf(a - b);
-    float m    = fmaxf(fabsf(a), fabsf(b));
-    float tol  = fmaxf(REL_TOL * m, ABS_TOL);
+static inline int float_eq(double a, double b) {
+    if (a == b) return 1;  // also covers equal infinities
+    double diff = fabs(a - b);
+    double m    = fmax(fabs(a), fabs(b));
+    double tol  = fmax(REL_TOL * m, ABS_TOL);
     return diff <= tol;
 }
 

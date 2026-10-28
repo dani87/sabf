@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
+#include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lang.h"
 #include "utils.h"
 
-Value make_int(int i) {
+Value make_int(int64_t i) {
     Value v; v.type = VAL_INT; v.as.i = i; return v;
 }
 
-Value make_float(float f) {
+Value make_float(double f) {
     Value v; v.type = VAL_FLOAT; v.as.f = f; return v;
 }
 
@@ -87,15 +89,15 @@ int is_number(Value v) {
     return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL;
 }
 
-float as_float(Value v) {
-    return v.type == VAL_FLOAT ? v.as.f : (float)v.as.i;
+double as_float(Value v) {
+    return v.type == VAL_FLOAT ? v.as.f : (double)v.as.i;
 }
 
 int is_truthy(Value v) {
     switch (v.type) {
         case VAL_INT:
         case VAL_BOOL:   return v.as.i != 0;
-        case VAL_FLOAT:  return v.as.f != 0.0f;
+        case VAL_FLOAT:  return v.as.f != 0.0;
         case VAL_STRING:
         case VAL_BYTES:  return AS_STRING(v)->len > 0;
         case VAL_LIST:   return AS_LIST(v)->count > 0;
@@ -160,63 +162,68 @@ void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
     sabf_raise(S, line, "list.remove(x): x not in list");
 }
 
-Value list_get(SabfState *S, ObjList *lst, int index, int line) {
-    // Handle negative indices (Python-style: -1 means last element)
-    if (index < 0) index = lst->count + index;
+// Turns a Python-style index (-1 is the last element) into a position, or raises.
+static int checked_index(SabfState *S, ObjList *lst, int64_t index, int line) {
+    int64_t original = index;
+    if (index < 0) index += lst->count;
     if (index < 0 || index >= lst->count)
-        sabf_raise(S, line, "List index out of range: %d (size: %d)", index, lst->count);
-    return lst->items[index];
+        sabf_raise(S, line, "List index out of range: %" PRId64 " (size: %d)", original, lst->count);
+    return (int)index;
 }
 
-void list_set(SabfState *S, ObjList *lst, int index, Value value, int line) {
-    if (index < 0) index = lst->count + index;
-    if (index < 0 || index >= lst->count)
-        sabf_raise(S, line, "List index out of range: %d (size: %d)", index, lst->count);
-    lst->items[index] = value;
+Value list_get(SabfState *S, ObjList *lst, int64_t index, int line) {
+    return lst->items[checked_index(S, lst, index, line)];
 }
 
-void list_insert(SabfState *S, ObjList *lst, int index, Value item) {
-    // normalize negative index
-    if (index < 0) index = lst->count + index + 1;
+void list_set(SabfState *S, ObjList *lst, int64_t index, Value value, int line) {
+    lst->items[checked_index(S, lst, index, line)] = value;
+}
+
+void list_insert(SabfState *S, ObjList *lst, int64_t index, Value item) {
+    // normalize negative index: insert(-1, x) goes before the last element, as in Python
+    if (index < 0) index += lst->count;
     if (index < 0) index = 0;
     if (index > lst->count) index = lst->count;
 
     list_grow(S, lst);
+    int pos = (int)index;
 
     // make room
-    memmove(&lst->items[index + 1],
-            &lst->items[index],
-            sizeof(Value) * (lst->count - index));
-    lst->items[index] = item;
+    memmove(&lst->items[pos + 1],
+            &lst->items[pos],
+            sizeof(Value) * (lst->count - pos));
+    lst->items[pos] = item;
     lst->count++;
 }
 
-Value list_pop(SabfState *S, ObjList *lst, int index, int line) {
+Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line) {
     if (lst->count == 0) sabf_raise(S, line, "pop from empty list");
     // normalize negative index
-    if (index < 0) index = lst->count + index;
+    int64_t original = index;
+    if (index < 0) index += lst->count;
     if (index < 0 || index >= lst->count)
-        sabf_raise(S, line, "pop index out of range: %d", index);
+        sabf_raise(S, line, "pop index out of range: %" PRId64, original);
+    int pos = (int)index;
 
-    Value popped = lst->items[index];
+    Value popped = lst->items[pos];
     // shift down
-    memmove(&lst->items[index],
-            &lst->items[index + 1],
-            sizeof(Value) * (lst->count - index - 1));
+    memmove(&lst->items[pos],
+            &lst->items[pos + 1],
+            sizeof(Value) * (lst->count - pos - 1));
     lst->count--;
     return popped;
 }
 
 // lst must be rooted: allocating the new list may run the collector.
-Value list_slice(SabfState *S, ObjList *lst, int start, int end) {
-    int n = lst->count;
+Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end) {
+    int64_t n = lst->count;
     if (start < 0) start += n;
     if (end   < 0) end   += n;
     if (start < 0) start = 0;
     if (end   > n) end   = n;
     if (start > end) start = end;
 
-    int m = end - start;
+    int m = (int)(end - start);
     Value v = new_list(S, m);
     ObjList *result = AS_LIST(v);
     if (m) memcpy(result->items, lst->items + start, sizeof(Value) * m);
@@ -260,6 +267,18 @@ Value list_copy(SabfState *S, ObjList *lst) {
     return v;
 }
 
+// Shortest text that reads back as exactly the same double, Python-style: 0.1, 1.4142135623730951,
+// 10.0 (always shows it's a float), 1e+16, inf, nan.
+void format_float(double d, char *buf, size_t size) {
+    if (isnan(d)) { snprintf(buf, size, "nan"); return; }
+    if (isinf(d)) { snprintf(buf, size, d > 0 ? "inf" : "-inf"); return; }
+    for (int precision = 15; precision <= 17; ++precision) {
+        snprintf(buf, size, "%.*g", precision, d);
+        if (strtod(buf, NULL) == d) break;
+    }
+    if (!strpbrk(buf, ".e")) strncat(buf, ".0", size - strlen(buf) - 1);
+}
+
 // Lists currently being printed, so a list that contains itself prints as [...]
 static ObjList *printing[DEPTH_MAX];
 static int printing_count = 0;
@@ -267,11 +286,14 @@ static int printing_count = 0;
 static void print_single_value(Value v, bool is_nested) {
     switch (v.type) {
         case VAL_INT:
-            printf("%d", v.as.i);
+            printf("%" PRId64, v.as.i);
             break;
-        case VAL_FLOAT:
-            printf("%g", v.as.f);
+        case VAL_FLOAT: {
+            char buf[32];
+            format_float(v.as.f, buf, sizeof(buf));
+            fputs(buf, stdout);
             break;
+        }
         case VAL_BYTES:
             printf("b\"");
             fwrite(AS_STRING(v)->chars, 1, AS_STRING(v)->len, stdout);

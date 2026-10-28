@@ -2,20 +2,20 @@ print("float_general")
 
 print(3.5 + 2)       # 5.5
 print(7 / 2)         # 3.5
-print(9.0 // 2)      # 4
+print(9.0 // 2)      # 4.0
 print(2.5 * 4)       # 10.0
-print(2 ** 0.5)      # ~1.4142
+print(2 ** 0.5)      # 1.4142135623730951
 
 print("float_fuzzy_equal")
 
-print(0.1 + 0.2 == 0.3)     # 1 (fuzzy equal)
-print(0.3 == 0.30000001)    # 1 (within tolerance)
-print(0.3 != 0.3000001)     # 0 (outside tolerance)
+print(0.1 + 0.2 == 0.3)     # true (equal within one part in a billion)
+print(0.3 == 0.30000001)    # false (differs by 3 parts in 100 million)
+print(0.3 != 0.3000001)     # true
 print(0.5 < 0.6)            # 1
 print(0.5 <= 0.5)           # 1
 print(0.6 > 0.5)            # 1
 print(0.5 >= 0.5)           # 1
-print(1.000001 == 1.0000011)  # 1
+print(1.000001 == 1.0000011)  # false
 
 print("float_not_compare")
 
@@ -32,10 +32,10 @@ print("float_precision_compare")
 
 print(1.0000001 > 1.0000000)      # 1 (just above)
 print(1.0000000 > 1.0000001)      # 0 (just below)
-print(1.0000000 >= 1.0000001)     # 1 (not equal or above)
+print(1.0000000 >= 1.0000001)     # false
 print(1.0000001 >= 1.0000000)     # 1 (above)
 
 print(1.0000000 < 1.0000001)      # 1 (just below)
 print(1.0000001 < 1.0000000)      # 0 (just above)
-print(1.0000001 <= 1.0000000)     # 1 (not equal or below)
+print(1.0000001 <= 1.0000000)     # false
 print(1.0000000 <= 1.0000001)     # 1 (below)

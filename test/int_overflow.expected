@@ -1,3 +1,5 @@
+9223372036854775807
+-9223372036854775808
 [stderr]
-Integer overflow on line 2
+Integer overflow on line 4
 [exit 1]

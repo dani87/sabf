@@ -1,7 +1,12 @@
-print(2 ** 10)       # 1024
-print(2 ** 0)        # 1
-print(2 ** -1)       # 0.5
-print((-2) ** 31)    # -2147483648
-print(1 ** 2000000000)  # 1 (fast, exponentiation by squaring)
-print(1 << 30)       # 1073741824
-print(2 ** 31)       # Integer overflow
+print(2 ** 10)          # 1024
+print(2 ** 0)           # 1
+print(2 ** -1)          # 0.5
+print(2 ** 31)          # 2147483648
+print(2 ** 62)          # 4611686018427387904
+print((-2) ** 63)       # -9223372036854775808
+print(1 ** 9000000000000000000)  # 1 (fast, exponentiation by squaring)
+print(1 << 62)          # 4611686018427387904
+print(-1 << 63)         # -9223372036854775808
+print(-8 >> 1)          # -4
+print(-1 >> 100)        # -1 (shifting right rounds down)
+print(2 ** 63)          # Integer overflow

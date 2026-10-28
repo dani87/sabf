@@ -194,10 +194,23 @@ Token lexer_next(Lexer *L) {
 
     if (isdigit((unsigned char)c)) {
         TokenType type = TOK_INT;
+        if (c == '0' && strchr("xXoObB", L->p[1]) && L->p[1]) {
+            // 0x / 0o / 0b literal; the parser checks the digits
+            L->p += 2;
+            while (isalnum((unsigned char)*L->p)) L->p++;
+            return make_token(L, type, start, (int)(L->p - start));
+        }
         while (isdigit((unsigned char)*L->p)) L->p++;
         if (*L->p == '.') {
             type = TOK_FLOAT;
             L->p++;  // consume dot
+            while (isdigit((unsigned char)*L->p)) L->p++;
+        }
+        if ((*L->p == 'e' || *L->p == 'E') &&
+            (isdigit((unsigned char)L->p[1]) ||
+             ((L->p[1] == '+' || L->p[1] == '-') && isdigit((unsigned char)L->p[2])))) {
+            type = TOK_FLOAT;
+            L->p += 2;
             while (isdigit((unsigned char)*L->p)) L->p++;
         }
         return make_token(L, type, start, (int)(L->p - start));
