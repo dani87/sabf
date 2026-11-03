@@ -1508,6 +1508,35 @@ static void define_native(SabfState *S, const char *name, NativeFn fn) {
     define_global(S, name, make_native(S, name, fn));
 }
 
+// A global namespace of built-ins, such as fs: fs.read is the spec named "read", and its
+// error messages call it "fs.read". The names live in the arena, which lasts as long as S.
+void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count) {
+    int base = S->sp;
+    const char **names = arena_alloc(S, sizeof(char *) * (size_t)count);
+    for (int i = 0; i < count; ++i) {
+        size_t n = strlen(name) + strlen(specs[i].name) + 2;
+        char *full = arena_alloc(S, n);
+        snprintf(full, n, "%s.%s", name, specs[i].name);
+        names[i] = specs[i].name;
+        push(S, make_native(S, full, specs[i].fn));
+        ObjNative *native = AS_NATIVE(S->stack[S->sp - 1]);
+        native->params = specs[i].params;
+        native->nparams = specs[i].nparams;
+        native->variadic = specs[i].variadic;
+    }
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)count,
+                                                 VAL_NAMESPACE);
+    ns->name = name;
+    ns->count = count;
+    ns->names = names;
+    for (int i = 0; i < count; ++i) ns->values[i] = S->stack[base + i];
+    S->sp = base;
+    Value v;
+    v.type = VAL_NAMESPACE;
+    v.as.obj = &ns->obj;
+    define_global(S, name, v);
+}
+
 // A built-in with keyword parameters (see bind_keywords), or none when params is NULL.
 void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
                              bool variadic) {
@@ -1522,12 +1551,13 @@ static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
         "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "CommandError",
-        "TimeoutError", "SyntaxError",
+        "TimeoutError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
+        "NotADirectoryError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {
         ObjKind *kind = (ObjKind *)alloc_obj(S, sizeof(ObjKind), VAL_KIND);
         kind->name = names[i];
-        kind->parent = i == ERR_ERROR ? NULL : S->kinds[ERR_ERROR];
+        kind->parent = i == ERR_ERROR ? NULL : S->kinds[i > ERR_OS && i <= ERR_NOT_A_DIRECTORY ? ERR_OS : ERR_ERROR];
         S->kinds[i] = kind;  // rooted from here on
         Value v;
         v.type = VAL_KIND;
@@ -1568,4 +1598,5 @@ void define_builtins(SabfState *S) {
     define_native(S, "list", native_list);
     define_native(S, "dict", native_dict);
     define_process(S);
+    define_fs(S);
 }

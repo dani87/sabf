@@ -1,0 +1,47 @@
+true
+one
+two
+three
+["one", "two", "three"]
+["one", "two", "three", "four"]
+b"one"
+true true false
+false
+a�b
+b"a\xffb"
+true
+true
+x
+["a", "bin", "hello.txt", "plain", "script.sh"]
+3 true false false
+true
+hello.txt
+via link
+true
+6
+true
+[]
+["a.txt", "b.txt", "é.txt"]
+["*star", "b.txt", "sub", "é.txt"]
+["a.txt", "b.txt"] ["a.txt", "b.txt", "é.txt"]
+["sub/"] ["sub/c.txt"]
+["*star"] []
+Unknown character class [:nope:] in "[[:nope:]]" (known: alpha digit alnum space upper lower)
+via link
+["b", "hello.txt"]
+["b", "hello.txt"]
+false true
+FileNotFoundError
+IsADirectoryError
+true
+IsADirectoryError
+NotADirectoryError
+Refusing to remove /
+refused ..
+a/b/c.txt
+/etc/x
+syslog 
+/var/log  /
+/a/c/d
+/
+false

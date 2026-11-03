@@ -29,6 +29,7 @@ typedef enum {
 typedef enum {
     ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
     ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_COMMAND, ERR_TIMEOUT,
+    ERR_OS, ERR_FILE_NOT_FOUND, ERR_PERMISSION, ERR_FILE_EXISTS, ERR_IS_A_DIRECTORY, ERR_NOT_A_DIRECTORY,  // OSError and its children
     ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
 
@@ -241,6 +242,16 @@ void define_builtins(SabfState *S);
 void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
                     bool variadic);
 void define_process(SabfState *S);  // process.c: run(), sleep(), env
+void define_fs(SabfState *S);       // fs.c: the fs namespace
+
+typedef struct {
+    const char        *name;
+    NativeFn           fn;
+    const char *const *params;   // as for define_builtin
+    int                nparams;
+    bool               variadic;
+} BuiltinSpec;
+void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count);
 
 // value.c
 Value make_int(int64_t i);

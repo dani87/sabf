@@ -6,10 +6,12 @@
 #define _POSIX_C_SOURCE 200809L  // waitpid
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include "sabf.h"
 
 static int failures = 0;
@@ -53,6 +55,20 @@ static void test_command_output_limit(void) {
     CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: the command's output exceeded") != NULL);
     CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);  // no child left behind
     CHECK(sabf_run(S, "r = run(\"echo\", \"still works\")\nif r.out != \"still works\\n\": boom()") == SABF_OK);
+    sabf_free(S);
+}
+
+static void test_file_read_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 256 * 1024);
+    int before = open("/dev/null", O_RDONLY);
+    close(before);
+    CHECK(sabf_run(S, "s = fs.read(\"/dev/zero\")") == SABF_ERROR);  // never ends, so the limit stops it
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: reading /dev/zero exceeded") != NULL);
+    int after = open("/dev/null", O_RDONLY);  // the lowest free fd: the same one if nothing leaked
+    close(after);
+    CHECK(after == before);
+    CHECK(sabf_run(S, "if fs.read(\"/dev/null\") != \"\": boom()") == SABF_OK);
     sabf_free(S);
 }
 
@@ -106,6 +122,7 @@ int main(void) {
     test_syntax_error_runs_nothing();
     test_memory_limit();
     test_command_output_limit();
+    test_file_read_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();
     if (failures) {
