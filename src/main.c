@@ -31,6 +31,10 @@ static char *read_file(const char *filename) {
     return buffer;
 }
 
+#ifndef SABF_VERSION
+#define SABF_VERSION "unknown"
+#endif
+
 static const char usage[] =
     "Usage: sabf [options] file.sab [args...]\n"
     "\n"
@@ -42,6 +46,8 @@ static const char usage[] =
     "  --allow-read[=PATHS] files and directories that may be read\n"
     "  --allow-write[=PATHS] files and directories that may be changed\n"
     "  --allow-env[=NAMES]  environment variables the script and its commands see\n"
+    "\n"
+    "  --version            print the version\n"
     "\n"
     "Lists are comma-separated; without one, everything of that kind is allowed.\n";
 
@@ -105,6 +111,9 @@ int main(int argc, char **argv) {
             if (sabf_restrict(S) != SABF_OK) return 1;
         } else if (option(argv[i], "--audit", &value) && value && *value) {
             audit = value;
+        } else if (strcmp(argv[i], "--version") == 0) {
+            printf("sabf %s\n", SABF_VERSION);
+            return 0;
         } else if (strcmp(argv[i], "--help") == 0) {
             fputs(usage, stdout);
             return 0;
