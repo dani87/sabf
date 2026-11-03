@@ -1,0 +1,4 @@
+# An uncaught error from a time
+t = time.at(2026, 11, 4, zone="UTC")
+print(t.format("%H:%M"))  # 00:00
+print(t.in_zone("Nowhere/Town"))  # ValueError: Unknown time zone "Nowhere/Town" (no such file in test/zoneinfo) on line 4

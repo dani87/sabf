@@ -88,6 +88,7 @@ SabfState *sabf_new(void) {
 void sabf_free(SabfState *S) {
     if (!S) return;
     free_objects(S);
+    time_free(S);
     arena_free(S);
     for (int i = 0; i < S->global_count; ++i) free(S->global_names[i]);
     free(S->global_names);

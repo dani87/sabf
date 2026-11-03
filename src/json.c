@@ -497,6 +497,11 @@ static void encode(Encoder *E, Value v) {
         return;
     }
     case VAL_DICT: encode_dict(E, v); return;
+    case VAL_TIME:  // ISO 8601, which needs no escapes
+        put(E, "\"");
+        format_time(E->S, v);
+        put(E, "\"");
+        return;
     default:
         sabf_raise(E->S, ERR_TYPE, E->line, "%s() can't encode a value of type %s", E->fname,
                    value_type_to_string(v.type));

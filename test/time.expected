@@ -1,0 +1,61 @@
+2026-11-04T09:30:00Z
+2026 11 4 9 30 0
+2 308 0 UTC 1793784600.0
+2026-11-04T10:30:00+01:00 Europe/Berlin
+2026-11-04T04:30:00-05:00
+2026-11-04T15:00:00+05:30
+2026-11-04T20:30:00+11:00
+true true
+2026-07-01T00:00:00+02:00
+1970-01-01T01:00:00+01:00 1970-01-01T00:00:00Z
+1970-01-01T00:00:01.500Z
+2026-03-29T03:30:00+02:00
+2026-10-25T02:30:00+02:00
+2026-10-25T02:30:00+01:00 2026-10-25T02:45:00+01:00
+2100-07-01T00:00:00+02:00
+2026-07-01T00:00:00-04:00
+2026-11-04T11:00:00Z 5400.0 2026-11-03T09:30:00Z
+2026-11-04T10:30:00Z 2026-11-04T09:30:00.250Z
+true false true true
+[2026-11-04T08:30:00Z, 2026-11-04T09:30:00Z, 2026-11-04T11:00:00Z]
+2026-11-11T09:30:00Z
+2026-11-01T00:00:00Z
+2026-07-04T10:30:00+02:00
+2026-11-04T09:30:00.000001500Z
+2026-11-04 09:30:00
+Wed 04 Nov 2026 10:30 AM CET +0100 +01:00
+Wednesday November  4 308 44 44 45 2026 3 3 1793784600 %
+Wed Nov  4 09:30:00 2026|11/04/26|09:30:00|11/04/26|09:30|09:30:00|2026-11-04|26
+2026-11-04T09:30:00Z 2026-11-04T09:30:00Z
+09:30 04.11.2026   2026-11-04T09:30:00Z 2026-11-04T09:30:00Z
+[  2026-11-04T09:30:00Z]
+2026-11-04T00:00:00+01:00
+2026-11-04T09:30:00Z
+2026-11-04T09:30:15.250-03:30
+2026-11-04T09:30:00+05:30
+2026-11-04T09:30:00+01:00
+1900-11-04T09:30:00Z
+2026-11-04T21:05:00Z
+2026-11-04T00:00:00Z
+2026-11-04T00:00:00Z
+{"at": "2026-11-04T09:30:00Z", "local": "2026-11-04T10:30:00+01:00"}
+Europe/Berlin UTC
+true true
+Europe/Berlin
+0001-01-01T00:00:00Z 9999-12-31T23:59:59Z
+ValueError: Day must be 1 to 28 for 2026-02, not 29
+ValueError: Month must be 1 to 12, not 13
+ValueError: Year must be 1 to 9999, not 10000
+OverflowError: Time out of range (years 1 to 9999)
+ValueError: Unknown time zone "Mars/Olympus" (no such file in test/zoneinfo)
+ValueError: Unknown time zone "../etc/passwd" (no such file in test/zoneinfo)
+ValueError: time.parse(): "2026-11-04 0" isn't an ISO 8601 time (give a format)
+ValueError: time.parse(): text left over after the format: "x"
+ValueError: time.parse() can't parse '%Q'
+ValueError: Unknown time format code '%Q'
+TypeError: Unsupported '+' between types time and string
+TypeError: Unsupported '*' between types time and int
+TypeError: Cannot order time and int
+ValueError: Format spec '%H' is for times, not int
+TypeError: A time can't be a dict key (use a string, number, bool or nil)
+ValueError: Hour must be 0 to 23, not 24

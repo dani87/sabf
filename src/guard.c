@@ -297,8 +297,8 @@ static void put_json(Guard *G, const char *text, size_t n) {
     put(G, "\"", 1);
 }
 
-// The UTC date of a time, by Howard Hinnant's days-to-civil algorithm: gmtime_r() would bring in
-// musl's time zone code, several KB that nothing else needs.
+// The UTC date of a time (civil_from_days() is in time.c): gmtime_r() would bring in musl's time
+// zone code, several KB that nothing else needs.
 static void utc_date(int64_t secs, int *year, int *month, int *day, int *rest) {
     int64_t days = secs / 86400;
     *rest = (int)(secs % 86400);
@@ -306,15 +306,7 @@ static void utc_date(int64_t secs, int *year, int *month, int *day, int *rest) {
         *rest += 86400;
         --days;
     }
-    days += 719468;
-    int64_t era = (days >= 0 ? days : days - 146096) / 146097;
-    int64_t doe = days - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    int64_t mp = (5 * doy + 2) / 153;
-    *day = (int)(doy - (153 * mp + 2) / 5 + 1);
-    *month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    *year = (int)(yoe + era * 400 + (*month <= 2));
+    civil_from_days(days, year, month, day);
 }
 
 static double monotonic(void) {

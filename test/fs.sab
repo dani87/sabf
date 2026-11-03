@@ -33,7 +33,7 @@ print(fs.listdir(d))                        # no temp files left behind
 
 st = fs.stat(f)
 print(st.size, st.isfile, st.isdir, st.islink)   # 3 true false false
-print(st.mtime > 1700000000)                # true
+print(st.mtime.unix > 1700000000)                # true
 
 # symlinks: write replaces the target, not the link
 fs.symlink("hello.txt", fs.join(d, "link"))

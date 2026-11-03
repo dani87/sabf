@@ -165,6 +165,10 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
         if (seq_left && int_right) return repeat_value(S, left, right.as.i, line);
         if (int_left && seq_right) return repeat_value(S, right, left.as.i, line);
     }
+    if (left.type == VAL_TIME || right.type == VAL_TIME) {
+        Value out;
+        if (time_binary(S, op, left, right, &out, line)) return out;
+    }
     if (!is_number(left) || !is_number(right)) unsupported(S, op, left, right, line);
 
     bool is_float = left.type == VAL_FLOAT || right.type == VAL_FLOAT;
@@ -281,6 +285,8 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
             return result;
         }
         c = (a->count > b->count) - (a->count < b->count);
+    } else if (left.type == VAL_TIME && right.type == VAL_TIME) {
+        c = time_compare(left, right);
     } else {
         sabf_raise(S, ERR_TYPE, line, "Cannot order %s and %s",
                    value_type_to_string(left.type), value_type_to_string(right.type));
@@ -366,6 +372,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
     if (object.type == VAL_PATTERN || object.type == VAL_MATCH) {
         Value v;
         if (re_attribute(S, object, name, &v)) return v;
+    }
+    if (object.type == VAL_TIME) {
+        Value v;
+        if (time_attribute(S, object, name, &v)) return v;
     }
     if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
         const char *kind_name = AS_KIND(object)->name;
@@ -546,6 +556,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         return call_string_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_PATTERN || target.type == VAL_MATCH)
         return call_re_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
         static const char *const names[] = {"key", "reverse"};
         bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
@@ -742,6 +753,17 @@ static Value eval_fstring(SabfState *S, Expr *e) {
         }
         push(S, eval(S, part->value));
         Value v = S->stack[S->sp - 1];
+        if (v.type == VAL_TIME && !part->conversion && part->spec_text && memchr(part->spec_text, '%', part->spec_len)) {
+            scratch_reset(S);
+            time_strftime(S, v, part->spec_text, part->spec_len, part->value->line);
+            S->stack[S->sp - 1] = v = make_string(S, S->scratch, S->scratch_len);
+            len += AS_STRING(v)->len;
+            length += AS_STRING(v)->length;
+            continue;
+        }
+        if (part->time_only)
+            sabf_raise(S, ERR_VALUE, part->value->line, "Format spec '%s' is for times, not %s", part->spec_text,
+                       part->conversion ? "string" : value_type_to_string(v.type));
         if (part->conversion == 'r') {
             scratch_reset(S);
             format_value(S, v, true);
@@ -2125,4 +2147,5 @@ void define_builtins(SabfState *S) {
     define_fs(S);
     define_json(S);
     define_re(S);
+    define_time(S);
 }

@@ -1,0 +1,84 @@
+# Times: exact instants shown in a zone. Tests run with TZ=Europe/Berlin and TZDIR=test/zoneinfo.
+
+t = time.at(2026, 11, 4, 9, 30, zone="UTC")
+print(t)                                  # 2026-11-04T09:30:00Z
+print(t.year, t.month, t.day, t.hour, t.minute, t.second)  # 2026 11 4 9 30 0
+print(t.weekday, t.yearday, t.offset, t.zone, t.unix)      # 2 308 0 UTC 1793784600.0
+
+# The local zone (Berlin here) and named zones
+local = t.local()
+print(local, local.zone)                  # 2026-11-04T10:30:00+01:00 Europe/Berlin
+print(t.in_zone("America/New_York"))      # 2026-11-04T04:30:00-05:00
+print(t.in_zone("Asia/Kolkata"))          # 2026-11-04T15:00:00+05:30
+print(t.in_zone("Australia/Lord_Howe"))   # 2026-11-04T20:30:00+11:00 (a half-hour DST shift)
+print(t == local, t.in_zone("Asia/Kolkata") == local)  # true true: the same instant
+print(time.at(2026, 7, 1))                # 2026-07-01T00:00:00+02:00 (local, summer time)
+print(time.unix(0), time.unix(0, zone="UTC"))  # 1970-01-01T01:00:00+01:00 1970-01-01T00:00:00Z
+print(time.unix(1.5, zone="UTC"))         # 1970-01-01T00:00:01.500Z
+
+# Clocks going forward and back: a skipped time uses the offset from before, a repeated one is the
+# earlier, as in Python
+print(time.at(2026, 3, 29, 2, 30))        # 2026-03-29T03:30:00+02:00
+print(time.at(2026, 10, 25, 2, 30))       # 2026-10-25T02:30:00+02:00
+second = time.at(2026, 10, 25, 2, 30) + 1h
+print(second, second.replace(minute=45))  # 2026-10-25T02:30:00+01:00 2026-10-25T02:45:00+01:00
+print(time.at(2100, 7, 1, zone="Europe/Berlin"))  # 2100-07-01T00:00:00+02:00 (from the zone's rule)
+print(time.at(2026, 7, 1, zone="EST5EDT,M3.2.0,M11.1.0"))  # 2026-07-01T00:00:00-04:00 (a POSIX TZ rule)
+
+# Arithmetic and comparisons
+later = t + 90m
+print(later, later - t, t - 1d)           # 2026-11-04T11:00:00Z 5400.0 2026-11-03T09:30:00Z
+print(1h + t, t + 0.25)                   # 2026-11-04T10:30:00Z 2026-11-04T09:30:00.250Z
+print(later > t, t < t, t <= t, max([later, t]) == later)  # true false true true
+print(sorted([later, t, t - 1h]))         # [2026-11-04T08:30:00Z, 2026-11-04T09:30:00Z, 2026-11-04T11:00:00Z]
+t2 = t
+t2 += 1w
+print(t2)                                 # 2026-11-11T09:30:00Z
+
+# replace() changes fields in the time's own zone
+print(t.replace(day=1, hour=0, minute=0)) # 2026-11-01T00:00:00Z
+print(local.replace(month=7))             # 2026-07-04T10:30:00+02:00
+print(t.replace(nanosecond=1500))         # 2026-11-04T09:30:00.000001500Z
+
+# format() and f-strings take strftime codes
+print(t.format("%Y-%m-%d %H:%M:%S"))      # 2026-11-04 09:30:00
+print(local.format("%a %d %b %Y %I:%M %p %Z %z %:z"))  # Wed 04 Nov 2026 10:30 AM CET +0100 +01:00
+print(t.format("%A %B %e %j %U %W %V %G %u %w %s %%"))  # Wednesday November  4 308 44 44 45 2026 3 3 1793784600 %
+print(t.format("%c|%x|%X|%D|%R|%T|%F|%y"))  # Wed Nov  4 09:30:00 2026|11/04/26|09:30:00|11/04/26|09:30|09:30:00|2026-11-04|26
+print(t.format(), t.format(format=nil))   # 2026-11-04T09:30:00Z 2026-11-04T09:30:00Z
+print(f"{t:%H:%M} {t:%d.%m.%Y} {t!r:>22} {t}")  # 09:30 04.11.2026   2026-11-04T09:30:00Z 2026-11-04T09:30:00Z
+print(f"[{t:>22}]")                       # [  2026-11-04T09:30:00Z]: a spec without % formats the text
+
+# Parsing: ISO 8601 by default, or a format
+print(time.parse("2026-11-04"))           # 2026-11-04T00:00:00+01:00
+print(time.parse("2026-11-04T09:30:00Z")) # 2026-11-04T09:30:00Z
+print(time.parse("2026-11-04 09:30:15.25-03:30"))  # 2026-11-04T09:30:15.250-03:30
+print(time.parse("2026-11-04t09:30", zone="Asia/Kolkata"))  # 2026-11-04T09:30:00+05:30
+print(time.parse("04/Nov/2026:09:30:00 +0100", "%d/%b/%Y:%H:%M:%S %z"))  # 2026-11-04T09:30:00+01:00
+print(time.parse("Nov  4 09:30:00", "%b %d %H:%M:%S", zone="UTC"))  # 1900-11-04T09:30:00Z
+print(time.parse("11/04/26 9:05 pm", "%m/%d/%y %I:%M %p", zone="UTC"))  # 2026-11-04T21:05:00Z
+print(time.parse("2026-308", "%Y-%j", zone="UTC"))  # 2026-11-04T00:00:00Z
+print(time.parse("WEDNESDAY 4 november 2026", "%A %d %B %Y", zone="UTC"))  # 2026-11-04T00:00:00Z
+
+# JSON writes times as ISO 8601 text
+print(json.text({"at": t, "local": local}))  # {"at": "2026-11-04T09:30:00Z", "local": "2026-11-04T10:30:00+01:00"}
+
+# now(), utcnow() and monotonic() change, so only check their types
+print(time.now().zone, time.utcnow().zone)  # Europe/Berlin UTC
+a = time.monotonic()
+print(time.monotonic() >= a, time.now() - time.utcnow() < 1)  # true true
+
+# fs.stat's mtime is a local time
+print(fs.stat("test/time.sab").mtime.zone)  # Europe/Berlin
+
+# The range is years 1 to 9999
+print(time.at(1, 1, 1, zone="UTC"), time.at(9999, 12, 31, 23, 59, 59, zone="UTC"))  # 0001-01-01T00:00:00Z 9999-12-31T23:59:59Z
+for bad in [lambda: time.at(2026, 2, 29), lambda: time.at(2026, 13, 1), lambda: time.at(10000, 1, 1),
+            lambda: time.unix(1e12), lambda: t.in_zone("Mars/Olympus"), lambda: t.in_zone("../etc/passwd"),
+            lambda: time.parse("2026-11-04 09:30"[:12]), lambda: time.parse("12:00x", "%H:%M"),
+            lambda: time.parse("12:00", "%H:%Q"), lambda: t.format("%Q"), lambda: t + "1h", lambda: t * 2,
+            lambda: t < 5, lambda: f"{5:%H}", lambda: {t: 1}, lambda: t.replace(hour=24)]:
+    try:
+        bad()
+    except Error as e:
+        print(e.kind.name + ":", e)

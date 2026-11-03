@@ -52,6 +52,9 @@ typedef struct {
     Expr             *value;
     char              conversion;  // 'r', 's' or 0
     const FormatSpec *spec;        // NULL if there is none (or it's empty)
+    const char       *spec_text;   // the spec as written: a time formats with it (f"{t:%H:%M}")
+    size_t            spec_len;
+    bool              time_only;   // spec_text is a strftime format but not a valid spec for anything else
 } FPart;
 
 struct Expr {

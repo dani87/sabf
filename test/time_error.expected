@@ -1,0 +1,4 @@
+00:00
+[stderr]
+ValueError: Unknown time zone "Nowhere/Town" (no such file in test/zoneinfo) on line 4
+[exit 1]
