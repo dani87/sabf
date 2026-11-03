@@ -1599,4 +1599,5 @@ void define_builtins(SabfState *S) {
     define_native(S, "dict", native_dict);
     define_process(S);
     define_fs(S);
+    define_json(S);
 }

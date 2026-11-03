@@ -1,0 +1,57 @@
+# The json namespace: parse, text, read and write.
+d = json.parse(r'{"name": "web1", "ports": [80, 443], "ok": true, "x": null, "ratio": 0.5, "e": 1e3, "s": "café 😀 \"q\" \/"}')
+print(d)
+print(d["ports"][1] + 1, d["x"] == nil)      # 444 true
+print(json.parse("-9223372036854775808"), json.parse("  [1, 2.5, -0, 3E-2]  "), json.parse(b'"bytes"'))
+
+# json.text: one line with Python's separators; indent= and sort_keys=
+print(json.text(d))
+print(json.text({"b": [1, {"c": nil}], "a": {}, "e": []}, indent=2, sort_keys=true))
+print(json.text({8080: "web", "8443": "tls"}))      # {"8080": "web", "8443": "tls"}
+print(json.text("tab\there\x01"), json.text(1.0), json.text(1e20), json.text(true))
+print(json.parse(json.text(d)) == d)                # true
+
+# json.write: indent=2 and a trailing newline, written atomically
+tmp = run("mktemp", "-d").out.strip()
+path = fs.join(tmp, "config.json")
+json.write(path, {"port": 8080, "hosts": ["a", "b"]})
+print(fs.read(path), end="")
+json.write(path, {"port": 9090}, indent=0)
+print(fs.read(path), end="")
+print(json.read(path)["port"])                       # 9090
+
+# errors
+def show(text):
+    try:
+        json.parse(text)
+    except Error as e:
+        print(e.kind.name + ":", e)
+show('{"port": 80, "port": 8080}')
+show('{"a": 1,}')
+show('[1, 2,]')
+show("{'a': 1}")
+show('[1,\n  tru]')
+show("NaN")
+show("012")
+show("99999999999999999999")
+show('"\\ud800"')
+show("[1] [2]")
+show("")
+fs.write(path, '{"a": [1, 2}')
+try:
+    json.read(path)
+except ValueError as e:
+    print(str(e).replace(tmp, "TMP"))
+def bad(value):
+    try:
+        json.text(value)
+    except Error as e:
+        print(e.kind.name + ":", e)
+bad({true: 1})
+bad({1.5: 1})
+bad(float("inf"))
+bad(b"bytes")
+loop = [1]
+loop.append(loop)
+bad(loop)
+fs.rm(tmp, recursive=true)
