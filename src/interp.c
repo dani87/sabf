@@ -348,6 +348,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
             return v;
         }
     }
+    if (object.type == VAL_PATTERN || object.type == VAL_MATCH) {
+        Value v;
+        if (re_attribute(S, object, name, &v)) return v;
+    }
     if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
         const char *kind_name = AS_KIND(object)->name;
         return make_string(S, kind_name, strlen(kind_name));
@@ -523,6 +527,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     }
     if (target.type == VAL_STRING || target.type == VAL_BYTES)
         return call_string_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_PATTERN || target.type == VAL_MATCH)
+        return call_re_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
         static const char *const names[] = {"key", "reverse"};
         bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
@@ -586,6 +592,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
         if (!dict_get(S, AS_DICT(object), index, &v)) key_error(S, index, line);
         return v;
     }
+    if (object.type == VAL_MATCH) return re_match_index(S, object, index, line);
     sabf_raise(S, ERR_TYPE, line, "A %s can't be indexed", value_type_to_string(object.type));
 }
 
@@ -692,6 +699,10 @@ static Value call_value(SabfState *S, Value callee, Value *args, int argc, const
         default:
             sabf_raise(S, ERR_TYPE, line, "'%s' is not callable", value_type_to_string(callee.type));
     }
+}
+
+Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line) {
+    return call_value(S, callee, args, argc, NULL, 0, line);
 }
 
 // f"..." : each field is formatted and kept on the stack, then everything is joined in one go.
@@ -1510,9 +1521,10 @@ static void define_native(SabfState *S, const char *name, NativeFn fn) {
 
 // A global namespace of built-ins, such as fs: fs.read is the spec named "read", and its
 // error messages call it "fs.read". The names live in the arena, which lasts as long as S.
-void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count) {
+void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count,
+                      const NamedInt *constants, int nconstants) {
     int base = S->sp;
-    const char **names = arena_alloc(S, sizeof(char *) * (size_t)count);
+    const char **names = arena_alloc(S, sizeof(char *) * (size_t)(count + nconstants));
     for (int i = 0; i < count; ++i) {
         size_t n = strlen(name) + strlen(specs[i].name) + 2;
         char *full = arena_alloc(S, n);
@@ -1524,12 +1536,16 @@ void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, 
         native->nparams = specs[i].nparams;
         native->variadic = specs[i].variadic;
     }
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)count,
-                                                 VAL_NAMESPACE);
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(
+        S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)(count + nconstants), VAL_NAMESPACE);
     ns->name = name;
-    ns->count = count;
+    ns->count = count + nconstants;
     ns->names = names;
     for (int i = 0; i < count; ++i) ns->values[i] = S->stack[base + i];
+    for (int i = 0; i < nconstants; ++i) {
+        names[count + i] = constants[i].name;
+        ns->values[count + i] = make_int(constants[i].value);
+    }
     S->sp = base;
     Value v;
     v.type = VAL_NAMESPACE;
@@ -1599,4 +1615,6 @@ void define_builtins(SabfState *S) {
     define_native(S, "dict", native_dict);
     define_process(S);
     define_fs(S);
+    define_json(S);
+    define_re(S);
 }

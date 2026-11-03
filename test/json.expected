@@ -1,0 +1,45 @@
+{"name": "web1", "ports": [80, 443], "ok": true, "x": nil, "ratio": 0.5, "e": 1000.0, "s": "café 😀 \"q\" /"}
+444 true
+-9223372036854775808 [1, 2.5, 0, 0.03] bytes
+{"name": "web1", "ports": [80, 443], "ok": true, "x": null, "ratio": 0.5, "e": 1000.0, "s": "café 😀 \"q\" /"}
+{
+  "a": {},
+  "b": [
+    1,
+    {
+      "c": null
+    }
+  ],
+  "e": []
+}
+{"8080": "web", "8443": "tls"}
+"tab\there\u0001" 1.0 1e+20 true
+true
+{
+  "port": 8080,
+  "hosts": [
+    "a",
+    "b"
+  ]
+}
+{
+"port": 9090
+}
+9090
+ValueError: json.parse: duplicate key "port" (JSON line 1, column 14)
+ValueError: json.parse: expected a key (no trailing commas in JSON), got '}' (JSON line 1, column 9)
+ValueError: json.parse: expected a value (no trailing commas in JSON), got ']' (JSON line 1, column 7)
+ValueError: json.parse: expected a key in quotes, got "'" (JSON line 1, column 2)
+ValueError: json.parse: expected a value, got 't' (JSON line 2, column 3)
+ValueError: json.parse: NaN isn't valid JSON (JSON line 1, column 1)
+ValueError: json.parse: numbers can't have leading zeros (JSON line 1, column 1)
+OverflowError: json.parse: integer 99999999999999999999 is too large (JSON line 1, column 1)
+ValueError: json.parse: lone surrogate \uD800 in string (JSON line 1, column 2)
+ValueError: json.parse: unexpected '[' after the value (JSON line 1, column 5)
+ValueError: json.parse: expected a value, got the end (JSON line 1, column 1)
+TMP/config.json: expected ',' or ']', got '}' (JSON line 1, column 12)
+TypeError: json.text() dict keys must be strings or ints, not bool
+TypeError: json.text() dict keys must be strings or ints, not float
+ValueError: json.text() can't encode inf: it isn't valid JSON
+TypeError: json.text() can't encode a value of type bytes
+ValueError: json.text() can't encode a list that contains itself

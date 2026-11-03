@@ -22,7 +22,8 @@
 // environment; scripts can't see either.
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
-    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_ENV, VAL_UNDEF
+    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
+    VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -146,10 +147,28 @@ typedef struct {
     uint32_t   version;    // changes when a key is added or removed, to catch changes during a loop
 } ObjDict;
 
+// A compiled regular expression (re.compile); the engine's program (regex.h) follows the struct.
+typedef struct {
+    Obj    obj;
+    Value  source;        // the pattern's text: string or bytes
+    int    given_flags;   // the flags it was compiled with, for the cache
+    size_t size;          // bytes of program after the struct
+} ObjPattern;
+
+// A match: byte offsets of each group in `string`, (size_t)-1 for one that didn't take part.
+typedef struct {
+    Obj    obj;
+    Value  string;
+    Value  pattern;
+    int    ncap;
+    size_t caps[];
+} ObjMatch;
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
-                        (v).type == VAL_DICT || (v).type == VAL_ENV)
+                        (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
+                        (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
@@ -159,12 +178,15 @@ typedef struct {
 #define AS_ERROR(v)    ((ObjError *)(v).as.obj)
 #define AS_NAMESPACE(v) ((ObjNamespace *)(v).as.obj)
 #define AS_DICT(v)     ((ObjDict *)(v).as.obj)
+#define AS_PATTERN(v)  ((ObjPattern *)(v).as.obj)
+#define AS_MATCH(v)    ((ObjMatch *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
 #define EVAL_DEPTH_MAX 3000   // nesting limit for evaluation, across calls (protects the C stack)
 #define FRAMES_MAX     1000   // function call depth
 #define ERROR_MAX      1024
+#define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
 
 typedef struct ArenaBlock ArenaBlock;
 
@@ -211,6 +233,9 @@ struct SabfState {
     char     error[ERROR_MAX + 64];  // full text for sabf_error(): "Kind: message on line N"
     Value    args;            // sys.args, set by sabf_set_args()
     Value    env;             // the env dict, which run() passes to commands
+    Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
+    int      re_cache_next;
+    int      re_check_slot;   // while resolving: the global slot of `re` if literal patterns are checked
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
@@ -243,6 +268,22 @@ void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *con
                     bool variadic);
 void define_process(SabfState *S);  // process.c: run(), sleep(), env
 void define_fs(SabfState *S);       // fs.c: the fs namespace
+void define_json(SabfState *S);     // json.c: the json namespace
+void define_re(SabfState *S);       // re.c: the re namespace
+// re.c: patterns and matches
+bool  re_attribute(SabfState *S, Value object, const char *name, Value *out);
+Value call_re_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                     const char *const *kwnames, int kwcount, int line);
+Value re_match_index(SabfState *S, Value match, Value index, int line);  // m[g]; both rooted
+void  format_regex(SabfState *S, Value v);                               // appends to S->scratch
+struct Expr;
+void  re_check_call(SabfState *S, const struct Expr *e, int re_slot);    // re.f("literal") in the resolver
+// Calls a function value with args already on the stack; callers restore S->sp afterwards.
+Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line);
+// fs.c helpers shared with json.c
+const char *fs_path_arg(SabfState *S, const char *fname, Value v, int line);
+ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
+void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 
 typedef struct {
     const char        *name;
@@ -251,7 +292,13 @@ typedef struct {
     int                nparams;
     bool               variadic;
 } BuiltinSpec;
-void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count);
+typedef struct {
+    const char *name;
+    int64_t     value;
+} NamedInt;
+// A namespace of built-ins and int constants (re.I).
+void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count,
+                      const NamedInt *constants, int nconstants);
 
 // value.c
 Value make_int(int64_t i);
@@ -279,6 +326,7 @@ void  scratch_reset(SabfState *S);
 void  scratch_append(SabfState *S, const char *s, size_t len);
 char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch
 void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
+void  append_quoted(SabfState *S, const char *s, size_t len, bool bytes);  // "a\n", b"\xff" to S->scratch
 Value value_to_string(SabfState *S, Value v);           // str(v); v must be rooted
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
