@@ -1,0 +1,15 @@
+true
+false
+Not allowed to read README.md (see --allow-read)
+Not allowed to read test/../README.md (see --allow-read)
+Not allowed to read /etc/hostname (see --allow-read)
+Not allowed to write test/sandbox.tmp (see --allow-write)
+hi
+Not allowed to run "ls" (see --allow-run)
+Command not found: "echo"
+true
+NotAllowedError
+NotAllowedError
+[stderr]
+NotAllowedError: Not allowed to write /tmp/sabf-sandbox-test (see --allow-write) on line 46
+[exit 1]

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Runs every test/*.sab and compares its output with test/<name>.expected.
 # The expected output is stdout, then "[stderr]" + stderr if any, then "[exit N]" if non-zero.
+# A first line "# flags: ..." gives sabf options for that test. In stderr, the parts of audit records
+# that change from run to run (time, pid, uid, ms) are replaced with fixed values.
 #
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
@@ -12,13 +14,15 @@ update=0
 [ "$1" = "--update" ] && update=1
 
 run_case() {
-  local errfile status
+  local errfile status flags
   errfile=$(mktemp)
-  ./sabf "$1" 2>"$errfile"
+  flags=$(sed -n '1s/^# flags: //p' "$1")
+  # shellcheck disable=SC2086  # the flags are split on purpose
+  ./sabf $flags "$1" 2>"$errfile"
   status=$?
   if [ -s "$errfile" ]; then
     echo "[stderr]"
-    cat "$errfile"
+    sed -E 's/"time":"[^"]*"/"time":"T"/; s/"pid":[0-9]+/"pid":0/; s/"uid":[0-9]+/"uid":0/; s/"ms":[0-9.]+/"ms":0/' "$errfile"
   fi
   [ $status -ne 0 ] && echo "[exit $status]"
   rm -f "$errfile"

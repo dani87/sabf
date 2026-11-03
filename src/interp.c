@@ -1567,7 +1567,7 @@ static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
         "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "CommandError",
-        "TimeoutError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
+        "TimeoutError", "NotAllowedError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
         "NotADirectoryError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {
@@ -1583,15 +1583,16 @@ static void define_kinds(SabfState *S) {
 }
 
 static void define_sys(SabfState *S) {
-    static const char *const names[] = {"args", "exit"};
+    static const char *const names[] = {"args", "exit", "dry_run"};
     push(S, make_native(S, "exit", native_exit));
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 2,
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 3,
                                                  VAL_NAMESPACE);
     ns->name = "sys";
-    ns->count = 2;
+    ns->count = 3;
     ns->names = (const char **)names;
     ns->values[0] = S->args;
     ns->values[1] = S->stack[S->sp - 1];
+    ns->values[2] = make_bool(false);
     pop(S, 1);
     Value v;
     v.type = VAL_NAMESPACE;

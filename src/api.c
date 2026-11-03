@@ -10,6 +10,7 @@
 #include "ast.h"
 
 void sabf_rethrow(SabfState *S) {
+    if (S->guard.pending) audit_failed(S);  // a command or file change failed: record that first
     if (!S->error_jmp) {  // only possible if sabf_new() itself fails
         fprintf(stderr, "sabf: %s\n", S->err_message);
         abort();
@@ -68,6 +69,7 @@ SabfState *sabf_new(void) {
     S->handling.type = VAL_NIL;
     S->args.type = VAL_NIL;
     S->env.type = VAL_NIL;
+    S->guard.audit_fd = -1;
     seed_hash(S);
 
     jmp_buf on_error;
@@ -91,6 +93,7 @@ void sabf_free(SabfState *S) {
     free(S->global_names);
     free(S->globals);
     free(S->scratch);
+    guard_free(S);
     free(S);
 }
 
@@ -99,7 +102,7 @@ void sabf_set_memory_limit(SabfState *S, size_t bytes) {
 }
 
 // Runs fn(S, arg) with errors caught; returns SABF_OK, SABF_ERROR or SABF_EXIT.
-static int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const void *arg) {
+int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const void *arg) {
     jmp_buf on_error;
     jmp_buf *outer = S->error_jmp;
     volatile int status = SABF_OK;
@@ -146,6 +149,15 @@ typedef struct {
     const char *const *argv;
 } ArgsList;
 
+// Replaces a member of the sys namespace (sys.args, sys.dry_run).
+void set_sys_member(SabfState *S, const char *name, Value v) {
+    int slot = global_slot(S, "sys", 3);
+    if (S->globals[slot].type != VAL_NAMESPACE) return;
+    ObjNamespace *ns = AS_NAMESPACE(S->globals[slot]);
+    for (int i = 0; i < ns->count; ++i)
+        if (strcmp(ns->names[i], name) == 0) ns->values[i] = v;
+}
+
 static void build_args(SabfState *S, const void *arg) {
     const ArgsList *a = arg;
     Value lst = new_list(S, a->argc);
@@ -156,13 +168,7 @@ static void build_args(SabfState *S, const void *arg) {
         pop(S, 1);
     }
     S->args = lst;
-    // sys.args is a member of the sys namespace; replace it there too
-    int slot = global_slot(S, "sys", 3);
-    if (S->globals[slot].type == VAL_NAMESPACE) {
-        ObjNamespace *ns = AS_NAMESPACE(S->globals[slot]);
-        for (int i = 0; i < ns->count; ++i)
-            if (strcmp(ns->names[i], "args") == 0) ns->values[i] = lst;
-    }
+    set_sys_member(S, "args", lst);
     pop(S, 1);
 }
 

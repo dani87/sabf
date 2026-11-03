@@ -1,0 +1,9 @@
+# SA
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":4,"action":"run","args":["true"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":5,"action":"run","args":["sh","-c","exit 3"],"code":3,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":7,"action":"run","args":["false"],"code":1,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":11,"action":"fs.rm","args":["/nonexistent/sabf-audit-test"],"error":"FileNotFoundError: /nonexistent/sabf-audit-test: No such file or directory","ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":14,"action":"fs.mkdir","args":["/tmp/sabf-audit-test"],"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":15,"action":"fs.write","args":["/tmp/sabf-audit-test/a.txt"],"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":16,"action":"fs.rm","args":["/tmp/sabf-audit-test",true],"ms":0}

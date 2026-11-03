@@ -7,7 +7,9 @@
  */
 
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include "sabf.h"
 
 // -------- Main File Loader --------
@@ -29,19 +31,100 @@ static char *read_file(const char *filename) {
     return buffer;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s file.sab [args...]\n", argv[0]);
-        return 1;
-    }
-    char *code = read_file(argv[1]);
+static const char usage[] =
+    "Usage: sabf [options] file.sab [args...]\n"
+    "\n"
+    "  --dry-run            record commands and file changes instead of doing them\n"
+    "                       (run(..., readonly=true) still runs); sys.dry_run is true\n"
+    "  --audit=PATH         append a JSON line per command and file change to PATH (- for stderr)\n"
+    "  --sandbox            allow only what the --allow-* options grant (they imply it)\n"
+    "  --allow-run[=CMDS]   commands that may run (names looked up in PATH, or paths)\n"
+    "  --allow-read[=PATHS] files and directories that may be read\n"
+    "  --allow-write[=PATHS] files and directories that may be changed\n"
+    "  --allow-env[=NAMES]  environment variables the script and its commands see\n"
+    "\n"
+    "Lists are comma-separated; without one, everything of that kind is allowed.\n";
 
+// --allow-KIND or --allow-KIND=a,b,c
+static int allow_option(SabfState *S, int what, const char *list) {
+    if (!list) return sabf_allow(S, what, NULL);
+    if (!*list) {
+        fprintf(stderr, "sabf: an empty list after = allows nothing; leave out the = to allow everything\n");
+        return SABF_ERROR;
+    }
+    char item[4096];
+    for (const char *p = list;;) {
+        size_t n = strcspn(p, ",");
+        if (n == 0 || n >= sizeof(item)) {
+            fprintf(stderr, "sabf: bad list \"%s\"\n", list);
+            return SABF_ERROR;
+        }
+        memcpy(item, p, n);
+        item[n] = '\0';
+        if (sabf_allow(S, what, item) != SABF_OK) {
+            fprintf(stderr, "sabf: %s\n", sabf_error(S));
+            return SABF_ERROR;
+        }
+        if (!p[n]) return SABF_OK;
+        p += n + 1;
+    }
+}
+
+// Matches "--name" or "--name=value"; *value is NULL without "=".
+static bool option(const char *arg, const char *name, const char **value) {
+    size_t n = strlen(name);
+    if (strncmp(arg, name, n) != 0 || (arg[n] != '\0' && arg[n] != '=')) return false;
+    *value = arg[n] == '=' ? arg + n + 1 : NULL;
+    return true;
+}
+
+int main(int argc, char **argv) {
+    static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env"};
     SabfState *S = sabf_new();
     if (!S) {
         fprintf(stderr, "Out of memory\n");
         return 1;
     }
-    int status = sabf_set_args(S, argc - 2, (const char *const *)argv + 2);
+    int i = 1;
+    bool dry_run = false;
+    const char *audit = NULL;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; ++i) {
+        const char *value;
+        int what = -1;
+        if (strcmp(argv[i], "--") == 0) {
+            ++i;
+            break;
+        }
+        for (int k = 0; k < 4; ++k)
+            if (option(argv[i], allow[k], &value)) what = k;
+        if (what >= 0) {
+            if (allow_option(S, what, value) != SABF_OK) return 1;
+        } else if (strcmp(argv[i], "--dry-run") == 0) {
+            dry_run = true;
+        } else if (strcmp(argv[i], "--sandbox") == 0) {
+            if (sabf_restrict(S) != SABF_OK) return 1;
+        } else if (option(argv[i], "--audit", &value) && value && *value) {
+            audit = value;
+        } else if (strcmp(argv[i], "--help") == 0) {
+            fputs(usage, stdout);
+            return 0;
+        } else {
+            fprintf(stderr, "sabf: unknown option %s\n\n%s", argv[i], usage);
+            return 1;
+        }
+    }
+    if (i >= argc) {
+        fputs(usage, stderr);
+        return 1;
+    }
+    const char *script = argv[i];
+    char *code = read_file(script);
+    sabf_set_dry_run(S, dry_run);
+    if (sabf_set_audit(S, audit, script) != SABF_OK) {
+        fprintf(stderr, "sabf: %s\n", sabf_error(S));
+        return 1;
+    }
+    int status = sabf_set_args(S, argc - i - 1, (const char *const *)argv + i + 1);
     if (status == SABF_OK) status = sabf_run(S, code);
 
     int exit_code = 0;

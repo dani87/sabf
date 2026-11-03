@@ -116,6 +116,58 @@ static void test_exit_and_args(void) {
     sabf_free(S);
 }
 
+static void test_permissions(void) {
+    SabfState *S = sabf_new();
+    // nothing is restricted until something is
+    CHECK(sabf_run(S, "r = run(\"true\")") == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_RUN, "no-such-command-sabf") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "--allow-run: command not found: no-such-command-sabf") == 0);
+    CHECK(sabf_allow(S, SABF_ALLOW_READ, "test") == SABF_OK);
+    CHECK(sabf_run(S, "x = fs.read(\"test/api_test.c\")") == SABF_OK);
+    CHECK(sabf_run(S, "x = fs.read(\"Makefile\")") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to read Makefile (see --allow-read) on line 1") == 0);
+    CHECK(sabf_run(S, "r = run(\"true\")") == SABF_ERROR);  // restricted now, and run wasn't allowed
+    CHECK(strcmp(sabf_error_kind(S), "NotAllowedError") == 0);
+    CHECK(sabf_allow(S, SABF_ALLOW_RUN, NULL) == SABF_OK);
+    CHECK(sabf_run(S, "r = run(\"true\")") == SABF_OK);
+    CHECK(sabf_run(S, "if len(env) != 0: boom()") == SABF_OK);  // no variables were allowed
+    CHECK(sabf_allow(S, SABF_ALLOW_ENV, "PATH") == SABF_OK);
+    CHECK(sabf_run(S, "if list(env.keys()) != [\"PATH\"]: boom()") == SABF_OK);
+    CHECK(sabf_allow(S, 7, NULL) == SABF_ERROR);
+    sabf_free(S);
+}
+
+static void test_dry_run_and_audit(void) {
+    char path[] = "/tmp/sabf-api-test-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "if sys.dry_run: boom()") == SABF_OK);
+    CHECK(sabf_set_audit(S, path, "api.sab") == SABF_OK);
+    sabf_set_dry_run(S, 1);
+    CHECK(sabf_run(S, "if not sys.dry_run: boom()\nr = run(\"false\")\nfs.write(\"/nonexistent/x\", \"\")") == SABF_OK);
+    sabf_set_dry_run(S, 0);
+    CHECK(sabf_run(S, "r = run(\"false\", check=false)") == SABF_OK);
+    CHECK(sabf_set_audit(S, "/nonexistent/audit.log", NULL) == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "Can't open the audit log /nonexistent/audit.log") != NULL);
+    sabf_free(S);
+
+    char log[2048] = "";
+    FILE *f = fopen(path, "r");
+    CHECK(f != NULL);
+    size_t n = f ? fread(log, 1, sizeof(log) - 1, f) : 0;
+    log[n] = '\0';
+    if (f) fclose(f);
+    unlink(path);
+    CHECK(strstr(log, "\"script\":\"api.sab\",\"line\":2,\"action\":\"run\",\"args\":[\"false\"],\"dry_run\":true") != NULL);
+    CHECK(strstr(log, "\"line\":3,\"action\":\"fs.write\",\"args\":[\"/nonexistent/x\"],\"dry_run\":true") != NULL);
+    CHECK(strstr(log, "\"line\":1,\"action\":\"run\",\"args\":[\"false\"],\"code\":1,") != NULL);
+    int lines = 0;
+    for (char *p = log; *p; ++p) lines += *p == '\n';
+    CHECK(lines == 3);
+}
+
 int main(void) {
     test_separate_states();
     test_globals_persist_and_errors_recover();
@@ -125,6 +177,8 @@ int main(void) {
     test_file_read_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();
+    test_permissions();
+    test_dry_run_and_audit();
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;

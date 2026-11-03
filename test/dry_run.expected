@@ -1,0 +1,19 @@
+true
+true 0 [""] ["rm", "-rf", "/tmp/sabf-dry-run-test"]
+hello
+false
+true
+fs.write() data must be a string or bytes, not int
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":5,"action":"run","args":["rm","-rf","/tmp/sabf-dry-run-test"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":9,"action":"run","args":["echo","hello"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":13,"action":"fs.write","args":["/tmp/sabf-dry-run-test/a.txt"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":14,"action":"fs.append","args":["/tmp/sabf-dry-run-test/a.txt"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":15,"action":"fs.mkdir","args":["/tmp/sabf-dry-run-test/sub",448],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":16,"action":"fs.copy","args":["test/dry_run.sab","/tmp/sabf-dry-run-test/copy.sab"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":17,"action":"fs.move","args":["/tmp/sabf-dry-run-test/a.txt","/tmp/sabf-dry-run-test/b.txt"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":18,"action":"fs.symlink","args":["a.txt","/tmp/sabf-dry-run-test/link"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":19,"action":"fs.chmod","args":["/tmp/sabf-dry-run-test/a.txt",384],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":20,"action":"fs.chown","args":["/tmp/sabf-dry-run-test/a.txt",0],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":21,"action":"fs.rm","args":["/tmp/sabf-dry-run-test",true],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":22,"action":"json.write","args":["/tmp/sabf-dry-run-test/j.json"],"dry_run":true,"ms":0}

@@ -1,0 +1,32 @@
+# flags: --dry-run
+# --dry-run: commands and file changes are recorded on stderr instead of done.
+
+print(sys.dry_run)                         # true
+r = run("rm", "-rf", "/tmp/sabf-dry-run-test")
+print(r.ok, r.code, [r.out], r.cmd)      # true 0 [""] ["rm", "-rf", "/tmp/sabf-dry-run-test"]
+
+# readonly=true commands still run, since the script needs what they say
+r = run("echo", "hello", readonly=true)
+print(r.out.strip())                       # hello
+
+# none of these happen
+fs.write("/tmp/sabf-dry-run-test/a.txt", "data")
+fs.append("/tmp/sabf-dry-run-test/a.txt", "more")
+fs.mkdir("/tmp/sabf-dry-run-test/sub", 0o700)
+fs.copy("test/dry_run.sab", "/tmp/sabf-dry-run-test/copy.sab")
+fs.move("/tmp/sabf-dry-run-test/a.txt", "/tmp/sabf-dry-run-test/b.txt")
+fs.symlink("a.txt", "/tmp/sabf-dry-run-test/link")
+fs.chmod("/tmp/sabf-dry-run-test/a.txt", 0o600)
+fs.chown("/tmp/sabf-dry-run-test/a.txt", user=0)
+fs.rm("/tmp/sabf-dry-run-test", recursive=true)
+json.write("/tmp/sabf-dry-run-test/j.json", {"a": 1})
+print(fs.exists("/tmp/sabf-dry-run-test"))  # false
+
+# reading still works
+print(len(fs.read("test/dry_run.sab")) > 0)  # true
+
+# argument errors are still raised, before anything is recorded
+try:
+    fs.write("/tmp/x", 42)
+except TypeError as e:
+    print(e)                               # fs.write() data must be a string or bytes, not int

@@ -9,10 +9,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -20,6 +22,10 @@
 #include <unistd.h>
 
 #include "lang.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 extern char **environ;
 
@@ -43,17 +49,30 @@ static Value scratch_to_bytes(SabfState *S, size_t len) {
 
 // ---- the env dict ----
 
-void define_env(SabfState *S) {
-    S->env = new_dict(S);
+static void env_add(SabfState *S, const char *name, size_t len, const char *value) {
+    push(S, make_string(S, name, len));
+    push(S, make_string(S, value, strlen(value)));
+    dict_set(S, AS_DICT(S->env), S->stack[S->sp - 2], S->stack[S->sp - 1], 0);
+    pop(S, 2);
+}
+
+// Copies one environment variable into the env dict, or all of them when name is NULL.
+void env_load(SabfState *S, const char *name) {
+    if (name) {
+        const char *value = getenv(name);
+        if (value) env_add(S, name, strlen(name), value);
+        return;
+    }
     for (char **e = environ; e && *e; ++e) {
         const char *eq = strchr(*e, '=');
-        if (!eq || eq == *e) continue;
-        push(S, make_string(S, *e, (size_t)(eq - *e)));
-        push(S, make_string(S, eq + 1, strlen(eq + 1)));
-        dict_set(S, AS_DICT(S->env), S->stack[S->sp - 2], S->stack[S->sp - 1], 0);
-        pop(S, 2);
+        if (eq && eq != *e) env_add(S, *e, (size_t)(eq - *e), eq + 1);
     }
+}
+
+void define_env(SabfState *S) {
+    S->env = new_dict(S);
     define_global(S, "env", S->env);
+    env_load(S, NULL);
 }
 
 // Writes "NAME=value\0" for each variable into a bytes object: the env dict with run(env=...)
@@ -101,8 +120,8 @@ static Value env_block(SabfState *S, Value overrides, int *count, int line) {
 
 // ---- run() ----
 
-enum { OPT_CHECK, OPT_STREAM, OPT_INPUT, OPT_CWD, OPT_ENV, OPT_TIMEOUT, OPT_COUNT };
-static const char *const run_params[OPT_COUNT] = {"check", "stream", "input", "cwd", "env", "timeout"};
+enum { OPT_CHECK, OPT_STREAM, OPT_INPUT, OPT_CWD, OPT_ENV, OPT_TIMEOUT, OPT_READONLY, OPT_COUNT };
+static const char *const run_params[OPT_COUNT] = {"check", "stream", "input", "cwd", "env", "timeout", "readonly"};
 
 // Appends one argument, NUL-terminated, to S->scratch.
 static void add_arg(SabfState *S, Value v, int *count, int line) {
@@ -240,7 +259,7 @@ enum { STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
 
 // In the child after fork(): only async-signal-safe calls from here to exec.
 static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bool stream, const char *cwd,
-                                      char **argv, char **envp) {
+                                      const char *program, char **argv, char **envp) {
     int report[2] = {STAGE_STDIN, 0};
     struct sigaction dfl;
     memset(&dfl, 0, sizeof(dfl));
@@ -252,7 +271,8 @@ static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bo
     if (cwd && chdir(cwd) != 0) goto fail;
     report[0] = STAGE_EXEC;
     environ = envp;
-    execvp(argv[0], argv);
+    if (program) execv(program, argv);  // already looked up (and allowed) by guard_run()
+    else execvp(argv[0], argv);
 fail:
     report[1] = errno;
     ssize_t ignored = write(stage_fd, report, sizeof(report));
@@ -267,8 +287,34 @@ static bool make_pipe(int fds[2]) {
     return true;
 }
 
-// run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil). The keyword
-// slots follow the arguments.
+// r.out, r.err, r.code, r.ok, r.cmd: the output is in the buffers at base + 2 and base + 3, the
+// arguments in the bytes at base.
+static Value run_result(SabfState *S, int base, int nargs, const size_t used[2], int code) {
+    static const char *const names[] = {"out", "err", "code", "ok", "cmd"};
+    S->stack[base + 2] = make_string(S, AS_STRING(S->stack[base + 2])->chars, used[0]);
+    S->stack[base + 3] = make_string(S, AS_STRING(S->stack[base + 3])->chars, used[1]);
+    push(S, new_list(S, nargs));
+    const char *arg_text = AS_STRING(S->stack[base])->chars;
+    for (int i = 0; i < nargs; ++i, arg_text += strlen(arg_text) + 1) {
+        push(S, make_string(S, arg_text, strlen(arg_text)));
+        list_append(S, AS_LIST(S->stack[base + 4]), S->stack[S->sp - 1]);
+        pop(S, 1);
+    }
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 5, VAL_NAMESPACE);
+    ns->name = "run";
+    ns->count = 5;
+    ns->names = (const char **)names;
+    ns->values[0] = S->stack[base + 2];
+    ns->values[1] = S->stack[base + 3];
+    ns->values[2] = make_int(code);
+    ns->values[3] = make_bool(code == 0);
+    ns->values[4] = S->stack[base + 4];
+    S->sp = base;
+    return object_value(&ns->obj, VAL_NAMESPACE);
+}
+
+// run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil, readonly=false).
+// The keyword slots follow the arguments.
 static Value native_run(SabfState *S, int argc, Value *args, int line) {
     Value *opt = args + argc;
     bool check = opt[OPT_CHECK].type == VAL_NIL || is_truthy(opt[OPT_CHECK]);
@@ -311,6 +357,19 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     push(S, object_value(&new_string(S, VAL_BYTES, 0, 0)->obj, VAL_BYTES));  // stdout, at base + 2
     push(S, S->stack[base + 2]);                                             // stderr, at base + 3
 
+    // Record it, check it's allowed, and stop here in a dry run (unless it only looks at things).
+    const char *path_var = NULL, *cwd_text = cwd.type == VAL_STRING ? AS_STRING(cwd)->chars : NULL;
+    audit_begin(S, "run", line);
+    const char *a = arg_text, *e = env_text;
+    for (int i = 0; i < nargs; ++i, a += strlen(a) + 1) audit_arg(S, a, strlen(a));
+    for (int i = 0; i < nenv; ++i, e += strlen(e) + 1)
+        if (strncmp(e, "PATH=", 5) == 0) path_var = e + 5;
+    char program[PATH_MAX];
+    int allowed = guard_run(S, arg_text, path_var, cwd_text, program, line);
+    if (allowed < 0) sabf_raise(S, ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
+    size_t used[2] = {0, 0};
+    if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S)) return run_result(S, base, nargs, used, 0);
+
     // argv and envp point into those, from the scratch buffer (owned by S, so nothing leaks).
     scratch_reset(S);
     char **argv = (char **)(void *)scratch_extend(S, sizeof(char *) * (size_t)(nargs + nenv + 2));
@@ -329,8 +388,8 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     fflush(stdout);
     fflush(stderr);
     if (ok) c.pid = fork();
-    if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream,
-                                      cwd.type == VAL_STRING ? AS_STRING(cwd)->chars : NULL, argv, envp);
+    if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream, cwd_text,
+                                      allowed > 0 ? program : NULL, argv, envp);
     int saved = errno;
     close_fd(&report[1]);
     close_fd(&in[0]);
@@ -364,7 +423,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     // Feed the input and collect the output, all at once so no pipe can fill up and block.
     double deadline = seconds > 0 ? now() + seconds : 0;
     const char *in_data = feed ? AS_STRING(input)->chars : NULL;
-    size_t in_left = feed ? AS_STRING(input)->len : 0, used[2] = {0, 0};
+    size_t in_left = feed ? AS_STRING(input)->len : 0;
     if (feed) {
         struct sigaction ignore;
         memset(&ignore, 0, sizeof(ignore));
@@ -422,6 +481,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         }
     }
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? -WTERMSIG(status) : -1;
+    audit_end(S, code);
 
     if (check && code != 0) {
         char tail[STDERR_SHOWN];
@@ -431,28 +491,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         sabf_raise(S, ERR_COMMAND, line, "\"%s\" failed with exit code %d%s%s", cmd, code, tail[0] ? ": " : "", tail);
     }
 
-    // The result: r.out, r.err, r.code, r.ok, r.cmd.
-    static const char *const names[] = {"out", "err", "code", "ok", "cmd"};
-    S->stack[base + 2] = make_string(S, AS_STRING(S->stack[base + 2])->chars, used[0]);
-    S->stack[base + 3] = make_string(S, AS_STRING(S->stack[base + 3])->chars, used[1]);
-    push(S, new_list(S, nargs));
-    arg_text = AS_STRING(S->stack[base])->chars;
-    for (int i = 0; i < nargs; ++i, arg_text += strlen(arg_text) + 1) {
-        push(S, make_string(S, arg_text, strlen(arg_text)));
-        list_append(S, AS_LIST(S->stack[base + 4]), S->stack[S->sp - 1]);
-        pop(S, 1);
-    }
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 5, VAL_NAMESPACE);
-    ns->name = "run";
-    ns->count = 5;
-    ns->names = (const char **)names;
-    ns->values[0] = S->stack[base + 2];
-    ns->values[1] = S->stack[base + 3];
-    ns->values[2] = make_int(code);
-    ns->values[3] = make_bool(code == 0);
-    ns->values[4] = S->stack[base + 4];
-    S->sp = base;
-    return object_value(&ns->obj, VAL_NAMESPACE);
+    return run_result(S, base, nargs, used, code);
 }
 
 // ---- sleep() ----

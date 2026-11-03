@@ -47,4 +47,29 @@ const char *sabf_error_kind(const SabfState *S);
 // The exit code passed to sys.exit() (0 if none), valid after sabf_run() returns SABF_EXIT.
 int sabf_exit_code(const SabfState *S);
 
+// ---- What a script may do (call these before sabf_run()) ----
+
+// By default a script may run any command, read and write any file and see every environment
+// variable. sabf_restrict() turns that off: from then on only what sabf_allow() grants is permitted,
+// anything else raises NotAllowedError, and the env dict (which commands inherit) holds only the
+// allowed variables. sabf_allow() calls sabf_restrict() itself.
+#define SABF_ALLOW_RUN   0   // item: a command name (looked up in PATH now) or a path to a program
+#define SABF_ALLOW_READ  1   // item: a file, or a directory and everything in it
+#define SABF_ALLOW_WRITE 2   // item: as for SABF_ALLOW_READ
+#define SABF_ALLOW_ENV   3   // item: the name of an environment variable
+int sabf_restrict(SabfState *S);
+// item NULL allows everything of that kind. Returns SABF_OK, or SABF_ERROR (see sabf_error()) for a
+// command that can't be found or a path that can't be resolved.
+int sabf_allow(SabfState *S, int what, const char *item);
+
+// With dry_run on, run() (unless given readonly=true) and every function that changes files are
+// recorded but not done, and sys.dry_run is true. The records go to the audit log, or to stderr if
+// there is none.
+void sabf_set_dry_run(SabfState *S, int on);
+
+// Appends a JSON line for each command and file change to path ("-" for stderr; NULL for none).
+// Records, including the ones a dry run prints, name the script as script (may be NULL). Returns
+// SABF_OK, or SABF_ERROR if the file can't be opened.
+int sabf_set_audit(SabfState *S, const char *path, const char *script);
+
 #endif // SABF_H
