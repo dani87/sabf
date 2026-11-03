@@ -943,5 +943,5 @@ void define_fs(SabfState *S) {
         {"dirname", fs_dirname, NULL, 0, false},
         {"abspath", fs_abspath, NULL, 0, false},
     };
-    define_namespace(S, "fs", specs, (int)(sizeof(specs) / sizeof(specs[0])));
+    define_namespace(S, "fs", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

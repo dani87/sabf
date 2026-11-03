@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: re: lookahead (?=...) isn't supported (SABF regexes run in linear time) at position 9 in "^\s*ERROR(?=:)" on line 7
+[exit 1]

@@ -1,0 +1,124 @@
+# Regular expressions: Python's re module, matched in linear time.
+
+# search, match, fullmatch
+m = re.search(r"(?P<user>\w+)@(?P<host>[\w.]+)", "mail: root@web1.example.com, ok")
+print(m)                          # <match [6, 27] "root@web1.example.com">
+print(m[0], m[1], m["host"])      # root@web1.example.com root web1.example.com
+print(m.group(), m.group(2), m.group(1, "host"))  # root@web1.example.com web1.example.com ["root", "web1.example.com"]
+print(m.groups(), m.groupdict())  # ["root", "web1.example.com"] {"user": "root", "host": "web1.example.com"}
+print(m.start(), m.end(), m.span("host"))         # 6 27 [11, 27]
+print(m.string)                   # mail: root@web1.example.com, ok
+print(m.re)                       # re.compile("(?P<user>\\w+)@(?P<host>[\\w.]+)")
+print(re.match("b", "ab"), re.match("a", "ab"))   # nil <match [0, 1] "a">
+print(re.fullmatch(r"\d+", "123"), re.fullmatch(r"\d+", "12a"))  # <match [0, 3] "123"> nil
+if re.search("error", "no problems"):
+    print("found")
+else:
+    print("not found")            # not found
+
+# groups that didn't take part
+m = re.search("(a)|(b)", "b")
+print(m.groups(), m.groups("-"), m[1], m.span(1), m.start(1))  # [nil, "b"] ["-", "b"] nil [-1, -1] -1
+
+# findall: the matches, the group, or a list per match
+print(re.findall(r"\d+", "a1 b22 c333"))           # ["1", "22", "333"]
+print(re.findall(r"(\w+)=", "a=1 bb=2"))           # ["a", "bb"]
+print(re.findall(r"(\w)=(\d)?", "a=1 b= c"))       # [["a", "1"], ["b", ""]]
+print(re.findall("", "ab"))                        # ["", "", ""]
+
+# finditer returns a list of matches
+for m in re.finditer(r"(\w+)=(\d+)", "cpu=93 mem=41"):
+    print(m[1], int(m[2]), m.span())  # cpu 93 [0, 6] / mem 41 [7, 13]
+
+# split, with groups and maxsplit
+print(re.split(r"[,;]\s*", "a, b;c,d"))            # ["a", "b", "c", "d"]
+print(re.split(r"(,)", "a,b"))                     # ["a", ",", "b"]
+print(re.split(r"\s+", " a b  c ", maxsplit=2))    # ["", "a", "b  c "]
+print(re.split(r"\b", "a b"))                      # ["", "a", " ", "b", ""]
+print(re.split("(x)|y", "1y2x3"))                  # ["1", nil, "2", "x", "3"]
+
+# sub and subn: templates and functions
+print(re.sub(r"(\w+)@(\w+)", r"\2 at \1", "x@y and p@q"))        # y at x and q at p
+print(re.sub(r"(?P<k>\w+)=(\d+)", r"\g<k>: \g<2>\n", "a=1 b=2"))  # "a: 1\n b: 2\n"
+print(re.sub("a", "-", "banana", count=2), re.subn("a", "-", "banana"))  # b-n-na ["b-n-n-", 3]
+print(re.sub("x*", "-", "abc"))                    # -a-b-c-
+print(re.sub(r"\.", r"\\.", "1.2"))                # 1\.2
+def shout(m):
+    return m[0].upper()
+print(re.sub(r"[aeiou]", shout, "sabf language"))  # sAbf lAngUAgE
+def drop(m):
+    return nil
+print(re.sub(r"\d", drop, "a1b2"))                 # ab
+m = re.search(r"(\w+) (\w+)", "hello world")
+print(m.expand(r"\2, \1!"))                        # world, hello!
+
+# compiled patterns, flags, attributes
+p = re.compile(r"error|warn", re.I | re.M)
+print(p)                                           # re.compile("error|warn", re.IGNORECASE|re.MULTILINE)
+print(p.pattern, p.flags, p.groups)                # error|warn 42 0
+print(p.findall("ERROR x Warn y"))                 # ["ERROR", "Warn"]
+print(p.search("x warn", 2), p.search("x warn", 0, 4))  # <match [2, 6] "warn"> nil
+print(re.compile(r"(?P<a>.)(.)(?P<c>.)").groupindex)   # {"a": 1, "c": 3}
+print(re.compile("a+") == re.compile("a+"), re.compile("a") == re.compile("a", re.I))  # true false
+print(re.I, re.IGNORECASE, re.M, re.S, re.X, re.A, re.NOFLAG)  # 2 2 8 16 64 256 0
+print(re.findall(r"^\w+", "one\ntwo", re.M))       # ["one", "two"]
+print(re.findall(r"a.b", "a\nb", re.S), re.findall(r"a.b", "a\nb"))  # ["a\nb"] []
+print(re.search(r"""\d+   # digits
+                    \s*  # then spaces""", "ab 12  x", re.X))  # <match [3, 7] "12  ">
+print(re.search(r"(?i)HOST", "host"), re.search(r"(?i:a)b", "Ab"), re.search(r"(?i:a)b", "AB"))
+# <match [0, 4] "host"> <match [0, 2] "Ab"> nil
+
+# Unicode: character positions, \w and \d in any script, case folding
+m = re.search(r"\w+", "→ café!")
+print(m, m.span())                                 # <match [2, 6] "café"> [2, 6]
+print(re.findall(r"\d", "1٣۴"), re.findall(r"\d", "1٣۴", re.A))  # ["1", "٣", "۴"] ["1"]
+print(re.search("straße", "STRAẞE", re.I))         # <match [0, 6] "STRAẞE">
+print(re.findall("k", "KkK", re.I))           # ["K", "k", "K"]
+print(re.sub(r"\s+", " ", "a  b"))       # a b
+
+# bytes
+print(re.search(rb"\d+", b"ab 42"), re.findall(rb"[\x80-\xff]", b"a\xffb"))  # <match [3, 5] b"42"> [b"\xff"]
+print(re.sub(rb"\s", b"_", b"a b"))                # b"a_b"
+
+# escape
+print(re.escape("1.2.3 [x]*"), re.escape(b"a.b"))  # 1\.2\.3\ \[x\]\* b"a\\.b"
+print(re.search(re.escape("a+b"), "xa+b"))        # <match [1, 4] "a+b">
+
+# no catastrophic backtracking: these take microseconds
+print(re.search(r"(a*)*b", "a" * 30000))           # nil
+print(re.search(r"(x+x+)+y", "x" * 30000))         # nil
+
+# an empty loop iteration ends the loop, as in Python
+print(re.findall("(?:|a)+", "aa"), re.findall("(a|)+", "aab"))  # ["", "a", "", "a", ""] ["a", "", ""]
+
+# errors in patterns that aren't literals are ValueErrors
+pattern = "(unclosed"
+try:
+    re.compile(pattern)
+except ValueError as e:
+    print(e)                                       # re: missing ), unterminated subpattern at position 0 in "(unclosed"
+for bad in ["a**", "[z-a]", r"\q", r"(a)\1", "(?<=a)b", "(?P<n>a)(?P<n>b)", "a{3,2}", "(?i)a(?m)b"]:
+    try:
+        re.compile(bad)
+    except ValueError as e:
+        print(e)
+# re: multiple repeat at position 2 in "a**"
+# re: bad character range z-a at position 1 in "[z-a]"
+# re: bad escape \q at position 0 in "\q"
+# re: backreferences like \1 aren't supported (SABF regexes run in linear time) at position 3 in "(a)\1"
+# re: lookbehind (?<=...) isn't supported (SABF regexes run in linear time) at position 0 in "(?<=a)b"
+# re: redefinition of group name 'n' as group 2; was group 1 at position 12 in "(?P<n>a)(?P<n>b)"
+# re: min repeat greater than max repeat at position 2 in "a{3,2}"
+# re: global flags not at the start of the expression at position 5 in "(?i)a(?m)b"
+try:
+    re.sub("(a)", r"\2", "a")
+except ValueError as e:
+    print(e)                                       # re.sub: invalid group reference 2 at position 0 in the replacement
+try:
+    re.search("a", b"a")
+except TypeError as e:
+    print(e)                                       # re.search: can't use a string pattern on bytes
+try:
+    print(re.search("(a)", "a")[2])
+except IndexError as e:
+    print(e)                                       # no such group: 2

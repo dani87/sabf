@@ -1,0 +1,4 @@
+# A bad pattern that isn't a literal is a ValueError when it's compiled, naming the position.
+levels = "(error|warn"
+print("before")                    # before
+print(re.findall(levels, "warn"))  # ValueError: re: missing ), unterminated subpattern at position 0 in "(error|warn" on line 4

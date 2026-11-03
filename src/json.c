@@ -549,5 +549,5 @@ void define_json(SabfState *S) {
         {"read", json_read, NULL, 0, false},
         {"write", json_write, write_params, 4, false},
     };
-    define_namespace(S, "json", specs, (int)(sizeof(specs) / sizeof(specs[0])));
+    define_namespace(S, "json", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }
