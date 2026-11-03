@@ -20,6 +20,8 @@
 typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
 
 static Value eval(SabfState *S, Expr *e);
+static void  push_slice_bounds(SabfState *S, Expr *e);
+static Value get_slice(SabfState *S, Value object, const Value *bounds, int line);
 static ExecStatus exec_block(SabfState *S, Block *block);
 
 static Value int_result(SabfState *S, bool overflow, int64_t value, int line) {
@@ -851,21 +853,15 @@ static Value eval_inner(SabfState *S, Expr *e) {
         }
 
         case EXPR_SLICE: {
-            Value object = eval(S, e->as.slice.object);
-            push(S, object);
-            if (object.type != VAL_LIST && object.type != VAL_STRING && object.type != VAL_BYTES)
-                sabf_raise(S, ERR_TYPE, e->line, "A %s can't be sliced", value_type_to_string(object.type));
-            Value start = make_int(0);
-            Value end = make_int(INT64_MAX);  // clamped to the length
-            if (e->as.slice.start) start = eval(S, e->as.slice.start);
-            if (e->as.slice.end) end = eval(S, e->as.slice.end);
-            if (start.type != VAL_INT || end.type != VAL_INT)
-                sabf_raise(S, ERR_TYPE, e->line, "Slice bounds must be integers");
-            Value result = object.type == VAL_LIST ? list_slice(S, AS_LIST(object), start.as.i, end.as.i)
-                                                   : string_slice(S, object, start.as.i, end.as.i);
-            pop(S, 1);
+            push(S, eval(S, e->as.slice.object));
+            push_slice_bounds(S, e);
+            Value result = get_slice(S, S->stack[S->sp - 4], S->stack + S->sp - 3, e->line);
+            pop(S, 4);
             return result;
         }
+
+        case EXPR_TERNARY:
+            return eval(S, is_truthy(eval(S, e->as.ternary.cond)) ? e->as.ternary.then : e->as.ternary.otherwise);
 
         case EXPR_METHOD: {
             int base = S->sp;
@@ -904,6 +900,75 @@ static Value eval(SabfState *S, Expr *e) {
     return v;
 }
 
+// ---- slices ----
+
+// Evaluates the parts of x[start:stop:step] onto the stack, nil for those left out.
+static void push_slice_bounds(SabfState *S, Expr *e) {
+    push(S, e->as.slice.start ? eval(S, e->as.slice.start) : make_nil());
+    push(S, e->as.slice.end ? eval(S, e->as.slice.end) : make_nil());
+    push(S, e->as.slice.step ? eval(S, e->as.slice.step) : make_nil());
+}
+
+// The items a slice selects: first index, step and count (Python's slice.indices()).
+typedef struct {
+    int64_t start, step, count;
+} SliceRange;
+
+static bool slice_part(SabfState *S, Value v, int64_t *out, int line) {
+    if (v.type == VAL_NIL) return false;
+    if (v.type != VAL_INT && v.type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "Slice indices must be integers or nil, not %s", value_type_to_string(v.type));
+    *out = v.as.i;
+    return true;
+}
+
+static int64_t slice_bound(int64_t i, int64_t length, int64_t step) {
+    if (i < 0) {
+        i += length;
+        if (i < 0) i = step < 0 ? -1 : 0;
+    } else if (i >= length) {
+        i = step < 0 ? length - 1 : length;
+    }
+    return i;
+}
+
+static SliceRange slice_range(SabfState *S, const Value *bounds, int64_t length, int line) {
+    SliceRange r = {0, 1, 0};
+    int64_t start, stop;
+    if (slice_part(S, bounds[2], &r.step, line) && r.step == 0) sabf_raise(S, ERR_VALUE, line, "Slice step can't be zero");
+    if (r.step < -INT64_MAX) r.step = -INT64_MAX;
+    start = slice_part(S, bounds[0], &start, line) ? slice_bound(start, length, r.step) : r.step < 0 ? length - 1 : 0;
+    stop = slice_part(S, bounds[1], &stop, line) ? slice_bound(stop, length, r.step) : r.step < 0 ? -1 : length;
+    if (r.step < 0) r.count = stop < start ? (start - stop - 1) / -r.step + 1 : 0;
+    else r.count = start < stop ? (stop - start - 1) / r.step + 1 : 0;
+    r.start = start;
+    return r;
+}
+
+// object[bounds]; object and bounds must be rooted.
+static Value get_slice(SabfState *S, Value object, const Value *bounds, int line) {
+    if (object.type == VAL_LIST) {
+        SliceRange r = slice_range(S, bounds, AS_LIST(object)->count, line);
+        return list_slice(S, AS_LIST(object), r.start, r.step, r.count);
+    }
+    if (object.type == VAL_STRING || object.type == VAL_BYTES) {
+        SliceRange r = slice_range(S, bounds, (int64_t)AS_STRING(object)->length, line);
+        return string_slice(S, object, r.start, r.step, r.count);
+    }
+    sabf_raise(S, ERR_TYPE, line, "A %s can't be sliced", value_type_to_string(object.type));
+}
+
+// object[bounds] = value; all rooted.
+static void set_slice(SabfState *S, Value object, const Value *bounds, Value value, int line) {
+    if (object.type != VAL_LIST)
+        sabf_raise(S, ERR_TYPE, line, "A %s doesn't support slice assignment", value_type_to_string(object.type));
+    push(S, iterable_to_list(S, value, line));  // a new list, so lst[:] = lst works
+    ObjList *lst = AS_LIST(object);
+    SliceRange r = slice_range(S, bounds, lst->count, line);
+    list_assign_slice(S, lst, r.start, r.step, r.count, AS_LIST(S->stack[S->sp - 1]), line);
+    pop(S, 1);
+}
+
 // Stores into a name, an x[i] target, or a list of targets to unpack into (a, b = ...).
 // The value must be rooted if the target needs evaluating.
 static void assign(SabfState *S, Expr *target, Value value, int line) {
@@ -928,6 +993,12 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
             pop(S, 1);
             return;
         }
+        case EXPR_SLICE:
+            push(S, eval(S, target->as.slice.object));
+            push_slice_bounds(S, target);
+            set_slice(S, S->stack[S->sp - 4], S->stack + S->sp - 3, value, line);
+            pop(S, 4);
+            return;
         default: {  // EXPR_INDEX
             push(S, eval(S, target->as.index.object));
             push(S, eval(S, target->as.index.index));
@@ -941,6 +1012,17 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
 static void exec_augassign(SabfState *S, Stmt *st) {
     Expr *target = st->as.assign.target;
     int line = st->line;
+    if (target->kind == EXPR_SLICE) {  // lst[a:b] += [x]: the list and bounds are evaluated once
+        push(S, eval(S, target->as.slice.object));
+        push_slice_bounds(S, target);
+        push(S, get_slice(S, S->stack[S->sp - 4], S->stack + S->sp - 3, line));
+        push(S, eval(S, st->as.assign.value));
+        Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+        S->stack[S->sp - 1] = result;
+        set_slice(S, S->stack[S->sp - 6], S->stack + S->sp - 5, result, line);
+        pop(S, 6);
+        return;
+    }
     if (target->kind != EXPR_INDEX) {
         push(S, eval(S, target));
         push(S, eval(S, st->as.assign.value));
@@ -972,7 +1054,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
             assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
             pop(S, 1);
             ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) break;
+            if (status == EXEC_BREAK) { result = status; break; }
             if (status == EXEC_RETURN) { result = status; break; }
         }
     } else if (iterable.type == VAL_DICT) {
@@ -985,7 +1067,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
             assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
             pop(S, 1);
             ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) break;
+            if (status == EXEC_BREAK) { result = status; break; }
             if (status == EXEC_RETURN) { result = status; break; }
             if (d->version != version)
                 sabf_raise(S, ERR_RUNTIME, st->line, "Dict changed size during iteration");
@@ -1008,7 +1090,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
             assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
             pop(S, 1);
             ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) break;
+            if (status == EXEC_BREAK) { result = status; break; }
             if (status == EXEC_RETURN) { result = status; break; }
         }
     } else if (iterable.type == VAL_RANGE) {
@@ -1017,7 +1099,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
         for (int64_t i = 0; i < n; ++i) {
             assign(S, st->as.for_.target, make_int(r->start + i * r->step), st->line);
             ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) break;
+            if (status == EXEC_BREAK) { result = status; break; }
             if (status == EXEC_RETURN) { result = status; break; }
         }
     } else {
@@ -1025,6 +1107,8 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
     }
 
     pop(S, 1);
+    if (result == EXEC_BREAK) return EXEC_NORMAL;
+    if (result == EXEC_NORMAL && st->as.for_.else_block) return exec_block(S, st->as.for_.else_block);
     return result;
 }
 
@@ -1045,15 +1129,12 @@ static void exec_del(SabfState *S, Stmt *st) {
         Expr *object_expr = target->kind == EXPR_INDEX ? target->as.index.object : target->as.slice.object;
         push(S, eval(S, object_expr));
         Value object = S->stack[S->sp - 1];
-        if (target->kind == EXPR_SLICE) {  // del lst[a:b]
+        if (target->kind == EXPR_SLICE) {  // del lst[a:b:c]
+            push_slice_bounds(S, target);
             if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Only lists support deleting a slice");
-            Value start = make_int(0), end = make_int(AS_LIST(object)->count);
-            if (target->as.slice.start) start = eval(S, target->as.slice.start);
-            if (target->as.slice.end) end = eval(S, target->as.slice.end);
-            if (start.type != VAL_INT || end.type != VAL_INT)
-                sabf_raise(S, ERR_TYPE, line, "Slice bounds must be integers");
-            list_delete(AS_LIST(object), start.as.i, end.as.i);
-            pop(S, 1);
+            SliceRange r = slice_range(S, S->stack + S->sp - 3, AS_LIST(object)->count, line);
+            list_delete_slice(AS_LIST(object), r.start, r.step, r.count);
+            pop(S, 4);
             continue;
         }
 
@@ -1226,10 +1307,11 @@ static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
         case STMT_WHILE:
             while (is_truthy(eval(S, st->as.while_.cond))) {
                 ExecStatus status = exec_block(S, &st->as.while_.body);
-                if (status == EXEC_BREAK) break;
+                if (status == EXEC_BREAK) return EXEC_NORMAL;  // skips the else block
                 if (status == EXEC_RETURN) return status;
                 S->line = st->line;
             }
+            if (st->as.while_.else_block) return exec_block(S, st->as.while_.else_block);
             return EXEC_NORMAL;
 
         case STMT_FOR:

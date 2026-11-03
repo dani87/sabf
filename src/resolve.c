@@ -65,8 +65,14 @@ static void collect_declarations(SabfState *S, Scope *scope, Block *block) {
                     collect_declarations(S, scope, &st->as.if_.blocks[j]);
                 if (st->as.if_.else_block) collect_declarations(S, scope, st->as.if_.else_block);
                 break;
-            case STMT_WHILE: collect_declarations(S, scope, &st->as.while_.body); break;
-            case STMT_FOR:   collect_declarations(S, scope, &st->as.for_.body); break;
+            case STMT_WHILE:
+                collect_declarations(S, scope, &st->as.while_.body);
+                if (st->as.while_.else_block) collect_declarations(S, scope, st->as.while_.else_block);
+                break;
+            case STMT_FOR:
+                collect_declarations(S, scope, &st->as.for_.body);
+                if (st->as.for_.else_block) collect_declarations(S, scope, st->as.for_.else_block);
+                break;
             case STMT_TRY:
                 collect_declarations(S, scope, &st->as.try_.body);
                 for (int j = 0; j < st->as.try_.handler_count; ++j)
@@ -102,9 +108,11 @@ static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
             case STMT_FOR:
                 add_assigned(S, scope, st->as.for_.target);
                 collect_assignments(S, scope, &st->as.for_.body);
+                if (st->as.for_.else_block) collect_assignments(S, scope, st->as.for_.else_block);
                 break;
             case STMT_WHILE:
                 collect_assignments(S, scope, &st->as.while_.body);
+                if (st->as.while_.else_block) collect_assignments(S, scope, st->as.while_.else_block);
                 break;
             case STMT_IF:
                 for (int j = 0; j < st->as.if_.count; ++j)
@@ -186,6 +194,12 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             resolve_expr(S, scope, e->as.slice.object);
             resolve_expr(S, scope, e->as.slice.start);
             resolve_expr(S, scope, e->as.slice.end);
+            resolve_expr(S, scope, e->as.slice.step);
+            break;
+        case EXPR_TERNARY:
+            resolve_expr(S, scope, e->as.ternary.cond);
+            resolve_expr(S, scope, e->as.ternary.then);
+            resolve_expr(S, scope, e->as.ternary.otherwise);
             break;
         case EXPR_CALL:
             resolve_expr(S, scope, e->as.call.callee);
@@ -244,11 +258,13 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
             case STMT_WHILE:
                 resolve_expr(S, scope, st->as.while_.cond);
                 resolve_block(S, scope, &st->as.while_.body);
+                if (st->as.while_.else_block) resolve_block(S, scope, st->as.while_.else_block);
                 break;
             case STMT_FOR:
                 resolve_expr(S, scope, st->as.for_.iterable);
                 resolve_expr(S, scope, st->as.for_.target);
                 resolve_block(S, scope, &st->as.for_.body);
+                if (st->as.for_.else_block) resolve_block(S, scope, st->as.for_.else_block);
                 break;
             case STMT_DEF: {
                 FuncDecl *decl = st->as.def.decl;
@@ -328,9 +344,11 @@ static bool assigns(const Block *block, const char *name) {
                 break;
             case STMT_FOR:
                 if (target_is(st->as.for_.target, name) || assigns(&st->as.for_.body, name)) return true;
+                if (st->as.for_.else_block && assigns(st->as.for_.else_block, name)) return true;
                 break;
             case STMT_WHILE:
                 if (assigns(&st->as.while_.body, name)) return true;
+                if (st->as.while_.else_block && assigns(st->as.while_.else_block, name)) return true;
                 break;
             case STMT_IF:
                 for (int j = 0; j < st->as.if_.count; ++j)

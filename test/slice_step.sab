@@ -1,0 +1,50 @@
+# Slices with a step, slice assignment and del, as in Python.
+
+s = "sysadmin"
+print(s[::-1], s[::2], s[1::3], s[-2::-2])   # nimdasys ssdi ydn idss
+print("→é漢x𝄞z"[::-1], "→é漢x𝄞z"[1:5:2])   # z𝄞x漢é→ éx
+print(b"\x01\x02\x03\x04"[::-2])            # b"\x04\x02"
+nums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+print(nums[::3], nums[8:2:-2], nums[-3:], nums[:-7:-1])  # [0, 3, 6, 9] [8, 6, 4] [7, 8, 9] [9, 8, 7, 6, 5, 4]
+print(nums[nil:3], nums[5:nil:nil], nums[100:], nums[-100:2])  # [0, 1, 2] [5, 6, 7, 8, 9] [] [0, 1]
+
+# assigning to a slice replaces it, growing or shrinking the list
+hosts = ["web1", "web2", "db1", "db2"]
+hosts[1:3] = ["web3"]
+print(hosts)                                # ["web1", "web3", "db2"]
+hosts[1:1] = ["cache1", "cache2"]           # insert
+print(hosts)                                # ["web1", "cache1", "cache2", "web3", "db2"]
+hosts[:] = hosts[::-1]
+print(hosts)                                # ["db2", "web3", "cache2", "cache1", "web1"]
+# with a step, the number of items must match
+grid = [0, 0, 0, 0, 0, 0]
+grid[::2] = [1, 2, 3]
+print(grid)                                 # [1, 0, 2, 0, 3, 0]
+try:
+    grid[::2] = [1, 2]
+except ValueError as e:
+    print(e)                                # Can't assign 2 items to an extended slice of 3
+grid[1:3] += [7]
+print(grid)                                 # [1, 0, 2, 7, 0, 3, 0]
+
+# del
+nums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+del nums[::2]
+print(nums)                                 # [1, 3, 5, 7, 9]
+del nums[-1:0:-2]
+print(nums)                                 # [1, 3, 7]
+
+# errors
+for bad in ["step", "type", "string"]:
+    try:
+        if bad == "step":
+            print(nums[::0])
+        elif bad == "type":
+            print(nums[1.5:])
+        else:
+            s[0:2] = "SY"
+    except Error as e:
+        print(e.kind.name + ":", e)
+# ValueError: Slice step can't be zero
+# TypeError: Slice indices must be integers or nil, not float
+# TypeError: A string doesn't support slice assignment
