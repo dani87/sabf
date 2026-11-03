@@ -378,7 +378,10 @@ void  list_insert(SabfState *S, ObjList *lst, int64_t index, Value item);
 Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line);
 Value list_get(SabfState *S, ObjList *lst, int64_t index, int line);
 void  list_set(SabfState *S, ObjList *lst, int64_t index, Value value, int line);
-Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end);
+Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step, int64_t count);  // lst rooted
+void  list_delete_slice(ObjList *lst, int64_t start, int64_t step, int64_t count);
+void  list_assign_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step, int64_t count, ObjList *items,
+                        int line);  // both rooted; items isn't lst
 void  list_clear(ObjList *lst);
 Value list_copy(SabfState *S, ObjList *lst);
 void  list_delete(ObjList *lst, int64_t start, int64_t end);  // del lst[start:end]
@@ -405,7 +408,7 @@ Value format_with_spec(SabfState *S, Value v, const FormatSpec *spec, int line);
 Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          const char *const *kwnames, int kwcount, int line);
 Value string_index(SabfState *S, Value str, int64_t index, int line);
-Value string_slice(SabfState *S, Value str, int64_t start, int64_t end);
+Value string_slice(SabfState *S, Value str, int64_t start, int64_t step, int64_t count);  // str rooted
 bool  string_contains(SabfState *S, Value item, Value container, int line);
 void  number_text(SabfState *S, Value text);  // int()/float(): trimmed text, digits as ASCII, into scratch
 

@@ -22,8 +22,9 @@ typedef enum {
     EXPR_BINARY,    // arithmetic, bitwise and shift operators
     EXPR_COMPARE,   // a < b <= c ..., including in / not in (chained, as in Python)
     EXPR_LOGICAL,   // and / or (short-circuit, result is one of the operands)
+    EXPR_TERNARY,   // a if cond else b
     EXPR_INDEX,     // x[i]
-    EXPR_SLICE,     // x[a:b], either bound optional
+    EXPR_SLICE,     // x[a:b:c], each part optional
     EXPR_CALL,      // f(args)
     EXPR_METHOD,    // x.name(args)
     EXPR_ATTR       // x.name
@@ -58,7 +59,8 @@ struct Expr {
         struct { int count; int *ops; Expr **operands; } compare;        // count operands, count-1 ops;
                                                                          // TOK_NOT means "not in"
         struct { Expr *object, *index; } index;
-        struct { Expr *object, *start, *end; } slice;                    // start/end may be NULL
+        struct { Expr *object, *start, *end, *step; } slice;             // start/end/step may be NULL
+        struct { Expr *cond, *then, *otherwise; } ternary;
         // args holds argc positional arguments, then the values of kwcount keyword arguments,
         // whose names are in kwnames.
         struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount; } call;
@@ -104,8 +106,8 @@ struct Stmt {
         Expr *expr;                                                       // EXPR, RETURN, RAISE (NULL: bare)
         struct { Expr *target; Expr *value; int op; } assign;              // ASSIGN, AUGASSIGN (op)
         struct { int count; Expr **conds; Block *blocks; Block *else_block; } if_;  // if/elif chain
-        struct { Expr *cond; Block body; } while_;
-        struct { Expr *target; Expr *iterable; Block body; } for_;
+        struct { Expr *cond; Block body; Block *else_block; } while_;     // else_block: NULL if none
+        struct { Expr *target; Expr *iterable; Block body; Block *else_block; } for_;
         struct { Expr *target; FuncDecl *decl; } def;
         struct { const char **names; int count; } names;                  // GLOBAL, NONLOCAL
         struct { Expr **targets; int count; } del;

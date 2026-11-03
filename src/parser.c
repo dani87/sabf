@@ -599,7 +599,8 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
                 Expr *e = new_expr(P, EXPR_SLICE, line);
                 e->as.slice.object = left;
                 e->as.slice.start = first;
-                if (!check(P, TOK_RBRACKET)) e->as.slice.end = parse_expression(P);
+                if (!check(P, TOK_RBRACKET) && !check(P, TOK_COLON)) e->as.slice.end = parse_expression(P);
+                if (match(P, TOK_COLON) && !check(P, TOK_RBRACKET)) e->as.slice.step = parse_expression(P);
                 expect(P, TOK_RBRACKET, "']' after slice");
                 left = e;
             } else {
@@ -787,9 +788,22 @@ static Expr *parse_or(Parser *P) {
     return left;
 }
 
+// `a if cond else b`, the lowest precedence of all (and right-associative).
+static Expr *parse_ternary(Parser *P) {
+    Expr *e = parse_or(P);
+    if (!check(P, TOK_IF)) return e;
+    Expr *t = new_expr(P, EXPR_TERNARY, P->current.line);
+    advance(P);
+    t->as.ternary.then = e;
+    t->as.ternary.cond = parse_or(P);
+    expect(P, TOK_ELSE, "'else' in the conditional expression");
+    t->as.ternary.otherwise = parse_expression(P);
+    return t;
+}
+
 static Expr *parse_expression(Parser *P) {
     enter(P);
-    Expr *e = parse_or(P);
+    Expr *e = parse_ternary(P);
     P->depth--;
     return e;
 }
@@ -845,7 +859,7 @@ static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser 
 
 // Assignment targets: a name, x[i], or a list of targets to unpack into (a, [b, c] = ...).
 static void check_target(Parser *P, Expr *e, int line) {
-    if (e->kind == EXPR_VAR || e->kind == EXPR_INDEX) return;
+    if (e->kind == EXPR_VAR || e->kind == EXPR_INDEX || e->kind == EXPR_SLICE) return;
     if (e->kind != EXPR_LIST) sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
     for (int i = 0; i < e->as.list.count; ++i) check_target(P, e->as.list.items[i], line);
 }
@@ -921,7 +935,7 @@ static Stmt *parse_simple_statement(Parser *P) {
             Expr *first = parse_expression(P);
             Expr *expr = parse_expression_list(P, first, parse_expression);
             if (check(P, TOK_AUGASSIGN)) {
-                if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX)
+                if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX && expr->kind != EXPR_SLICE)
                     sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
                 st = new_stmt(P, STMT_AUGASSIGN, line);
                 st->as.assign.op = augmented_op(P->current);
@@ -991,6 +1005,15 @@ static Stmt *parse_if(Parser *P) {
     return st;
 }
 
+// A loop's `else:` block, run when the loop ends without `break`. A `break` in it belongs to an
+// outer loop, so it's parsed outside this one.
+static Block *parse_loop_else(Parser *P) {
+    if (!match(P, TOK_ELSE)) return NULL;
+    Block *block = arena_alloc(P->S, sizeof(Block));
+    *block = parse_block(P);
+    return block;
+}
+
 static Stmt *parse_while(Parser *P) {
     Stmt *st = new_stmt(P, STMT_WHILE, P->current.line);
     advance(P);
@@ -998,6 +1021,7 @@ static Stmt *parse_while(Parser *P) {
     P->loop_depth++;
     st->as.while_.body = parse_block(P);
     P->loop_depth--;
+    st->as.while_.else_block = parse_loop_else(P);
     return st;
 }
 
@@ -1011,6 +1035,7 @@ static Stmt *parse_for(Parser *P) {
     P->loop_depth++;
     st->as.for_.body = parse_block(P);
     P->loop_depth--;
+    st->as.for_.else_block = parse_loop_else(P);
     return st;
 }
 

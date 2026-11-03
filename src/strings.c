@@ -76,19 +76,40 @@ Value string_index(SabfState *S, Value v, int64_t index, int line) {
     return make_text(S, s->chars + from, (size_t)(p - s->chars) - from, 1);
 }
 
-// Python's slice bounds: negative counts from the end, and out-of-range values are clamped.
-static void clamp_slice(int64_t n, int64_t *start, int64_t *end) {
-    if (*start < 0) *start += n;
-    if (*end < 0) *end += n;
-    if (*start < 0) *start = 0;
-    if (*end > n) *end = n;
-    if (*start > *end) *start = *end;
-}
-
-Value string_slice(SabfState *S, Value v, int64_t start, int64_t end) {
+// v[start::step], count characters (or bytes), as computed by slice_range() in interp.c.
+Value string_slice(SabfState *S, Value v, int64_t start, int64_t step, int64_t count) {
     ObjString *s = AS_STRING(v);
-    clamp_slice((int64_t)s->length, &start, &end);
-    return substring(S, v, byte_offset(s, (size_t)start), byte_offset(s, (size_t)end));
+    if (step == 1) return substring(S, v, byte_offset(s, (size_t)start), byte_offset(s, (size_t)(start + count)));
+    if (s->length == s->len) {  // bytes or ASCII: one byte per item
+        ObjString *r = new_string(S, v.type, (size_t)count, (size_t)count);
+        for (int64_t i = 0; i < count; ++i) r->chars[i] = s->chars[start + i * step];
+        return string_value(r);
+    }
+    // Walk the UTF-8 twice: once to measure the result, once to copy it.
+    size_t first = byte_offset(s, (size_t)start), bytes = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        ObjString *r = pass ? new_string(S, VAL_STRING, bytes, (size_t)count) : NULL;
+        const char *p = s->chars + first;
+        char *out = r ? r->chars : NULL;
+        for (int64_t i = 0; i < count; ++i) {
+            const char *q = p + 1;
+            while (is_continuation(*q)) q++;
+            if (out) memcpy(out, p, (size_t)(q - p));
+            if (out) out += q - p;
+            else bytes += (size_t)(q - p);
+            if (i + 1 == count) break;
+            for (int64_t k = step; k > 0; --k) {  // forwards
+                p++;
+                while (is_continuation(*p)) p++;
+            }
+            for (int64_t k = step; k < 0; ++k) {  // backwards
+                p--;
+                while (is_continuation(*p)) p--;
+            }
+        }
+        if (r) return string_value(r);
+    }
+    return v;  // not reached
 }
 
 bool string_contains(SabfState *S, Value item, Value container, int line) {

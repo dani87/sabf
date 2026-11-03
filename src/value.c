@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -333,21 +334,58 @@ Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line) {
     return popped;
 }
 
-// lst must be rooted: allocating the new list may run the collector.
-Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end) {
-    int64_t n = lst->count;
-    if (start < 0) start += n;
-    if (end   < 0) end   += n;
-    if (start < 0) start = 0;
-    if (end   > n) end   = n;
-    if (start > end) start = end;
-
-    int m = (int)(end - start);
-    Value v = new_list(S, m);
+// lst[start::step], count items (see SliceRange in interp.c). lst must be rooted: allocating the
+// new list may run the collector.
+Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step, int64_t count) {
+    Value v = new_list(S, (int)count);
     ObjList *result = AS_LIST(v);
-    if (m) memcpy(result->items, lst->items + start, sizeof(Value) * m);
-    result->count = m;
+    if (step == 1 && count) memcpy(result->items, lst->items + start, sizeof(Value) * (size_t)count);
+    else
+        for (int64_t i = 0; i < count; ++i) result->items[i] = lst->items[start + i * step];
+    result->count = (int)count;
     return v;
+}
+
+// del lst[start::step], count items.
+void list_delete_slice(ObjList *lst, int64_t start, int64_t step, int64_t count) {
+    if (count == 0) return;
+    if (step < 0) {  // the same items, walked forwards
+        start += (count - 1) * step;
+        step = -step;
+    }
+    int64_t kept = start, next = start;
+    for (int64_t i = start; i < lst->count; ++i) {
+        if (i == next && count > 0) {
+            next += step;
+            --count;
+        } else {
+            lst->items[kept++] = lst->items[i];
+        }
+    }
+    lst->count = (int)kept;
+}
+
+// lst[start::step] = items, where the slice has count items. With step 1 the list grows or shrinks
+// to fit; otherwise items must have exactly count values, as in Python. Both must be rooted, and
+// items must not be lst.
+void list_assign_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step, int64_t count, ObjList *items,
+                       int line) {
+    int64_t m = items->count;
+    if (step != 1) {
+        if (m != count)
+            sabf_raise(S, ERR_VALUE, line, "Can't assign %" PRId64 " items to an extended slice of %" PRId64, m, count);
+        for (int64_t i = 0; i < m; ++i) lst->items[start + i * step] = items->items[i];
+        return;
+    }
+    int64_t n = lst->count, total = n - count + m;
+    if (total > INT_MAX / 2) sabf_raise(S, ERR_MEMORY, line, "Out of memory: list too long");
+    if (total > lst->capacity) {
+        lst->items = sabf_realloc(S, lst->items, sizeof(Value) * (size_t)lst->capacity, sizeof(Value) * (size_t)total);
+        lst->capacity = (int)total;
+    }
+    memmove(lst->items + start + m, lst->items + start + count, sizeof(Value) * (size_t)(n - start - count));
+    if (m) memcpy(lst->items + start, items->items, sizeof(Value) * (size_t)m);
+    lst->count = (int)total;
 }
 
 void list_delete(ObjList *lst, int64_t start, int64_t end) {

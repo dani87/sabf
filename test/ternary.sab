@@ -1,0 +1,16 @@
+# Conditional expressions: `a if cond else b`, as in Python.
+
+load = 0.93
+print("busy" if load > 0.9 else "ok")                   # busy
+print("high" if load > 0.95 else "mid" if load > 0.5 else "low")  # mid
+port = nil
+print(port if port else 22)                             # 22
+
+# only the chosen side is evaluated
+def boom():
+    raise ValueError("evaluated")
+print(1 if true else boom())                            # 1
+# lowest precedence: the whole `or` expression is the condition
+print("a" if nil or 0 else "b")                         # b
+x = 5 if true else 6
+print(x, (1 if false else 2) + 10)                      # 5 12
