@@ -1,0 +1,67 @@
+<match [6, 27] "root@web1.example.com">
+root@web1.example.com root web1.example.com
+root@web1.example.com web1.example.com ["root", "web1.example.com"]
+["root", "web1.example.com"] {"user": "root", "host": "web1.example.com"}
+6 27 [11, 27]
+mail: root@web1.example.com, ok
+re.compile("(?P<user>\\w+)@(?P<host>[\\w.]+)")
+nil <match [0, 1] "a">
+<match [0, 3] "123"> nil
+not found
+[nil, "b"] ["-", "b"] nil [-1, -1] -1
+["1", "22", "333"]
+["a", "bb"]
+[["a", "1"], ["b", ""]]
+["", "", ""]
+cpu 93 [0, 6]
+mem 41 [7, 13]
+["a", "b", "c", "d"]
+["a", ",", "b"]
+["", "a", "b  c "]
+["", "a", " ", "b", ""]
+["1", nil, "2", "x", "3"]
+y at x and q at p
+a: 1
+ b: 2
+
+b-n-na ["b-n-n-", 3]
+-a-b-c-
+1\.2
+sAbf lAngUAgE
+ab
+world, hello!
+re.compile("error|warn", re.IGNORECASE|re.MULTILINE)
+error|warn 42 0
+["ERROR", "Warn"]
+<match [2, 6] "warn"> nil
+{"a": 1, "c": 3}
+true false
+2 2 8 16 64 256 0
+["one", "two"]
+["a\nb"] []
+<match [3, 7] "12  ">
+<match [0, 4] "host"> <match [0, 2] "Ab"> nil
+<match [2, 6] "café"> [2, 6]
+["1", "٣", "۴"] ["1"]
+<match [0, 6] "STRAẞE">
+["K", "k", "K"]
+a b
+<match [3, 5] b"42"> [b"\xff"]
+b"a_b"
+1\.2\.3\ \[x\]\* b"a\\.b"
+<match [1, 4] "a+b">
+nil
+nil
+["", "a", "", "a", ""] ["", "", ""]
+re: missing ), unterminated subpattern at position 0 in "(unclosed"
+re: multiple repeat at position 2 in "a**"
+re: bad character range z-a at position 1 in "[z-a]"
+re: bad escape \q at position 0 in "\q"
+re: backreferences like \1 aren't supported (SABF regexes run in linear time) at position 3 in "(a)\1"
+re: lookbehind (?<=...) isn't supported (SABF regexes run in linear time) at position 0 in "(?<=a)b"
+re: redefinition of group name 'n' as group 2; was group 1 at position 12 in "(?P<n>a)(?P<n>b)"
+re: min repeat greater than max repeat at position 2 in "a{3,2}"
+re: global flags not at the start of the expression at position 5 in "(?i)a(?m)b"
+re.sub: invalid group reference 2 at position 0 in the replacement
+re.search: can't use a string pattern on bytes
+no such group: 2

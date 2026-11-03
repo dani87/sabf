@@ -1,0 +1,10 @@
+# A bad literal pattern in a re.* call is a SyntaxError found before anything runs: nothing
+# is printed. Flags written as constants are taken into account.
+print("never printed")
+def count_errors(lines):
+    n = 0
+    for line in lines:
+        if re.search(r"^\s*ERROR(?=:)", line, re.I | re.M):  # lookahead isn't supported
+            n += 1
+    return n
+# SyntaxError: re: lookahead (?=...) isn't supported (SABF regexes run in linear time) at position 9 in "^\s*ERROR(?=:)" on line 7

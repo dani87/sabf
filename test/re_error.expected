@@ -1,0 +1,4 @@
+before
+[stderr]
+ValueError: re: missing ), unterminated subpattern at position 0 in "(error|warn" on line 4
+[exit 1]
