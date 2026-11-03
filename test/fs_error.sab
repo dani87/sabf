@@ -1,0 +1,2 @@
+# An uncaught file error names the path and the reason.
+fs.read("/nonexistent/sabf-test.txt")       # FileNotFoundError: /nonexistent/sabf-test.txt: No such file or directory

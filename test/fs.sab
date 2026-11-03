@@ -1,0 +1,116 @@
+# The fs namespace: files, directories and paths.
+tmp = run("mktemp", "-d").out.strip()
+d = fs.join(tmp, "work")
+
+fs.mkdir(fs.join(d, "a", "b"))
+fs.mkdir(fs.join(d, "a", "b"))             # already there: fine
+print(fs.isdir(fs.join(d, "a", "b")))      # true
+
+f = fs.join(d, "hello.txt")
+fs.write(f, "one\ntwo\r\nthree")
+print(fs.read(f))
+print(fs.lines(f))                          # ["one", "two", "three"]
+fs.append(f, "\nfour\n")
+print(fs.lines(f))                          # ["one", "two", "three", "four"]
+print(fs.read_bytes(f)[:3])                 # b"one"
+print(fs.exists(f), fs.isfile(f), fs.isdir(f))   # true true false
+print(fs.exists(fs.join(d, "nope")))        # false
+
+# bad UTF-8 becomes U+FFFD in text, stays exact in bytes
+fs.write(fs.join(d, "bin"), b"a\xffb")
+print(fs.read(fs.join(d, "bin")))           # a�b
+print(fs.read_bytes(fs.join(d, "bin")))     # b"a\xffb"
+
+# write keeps the existing mode, mode= sets it
+fs.chmod(f, 0o600)
+fs.write(f, "new")
+print(fs.stat(f).mode == 0o600)            # true
+fs.write(fs.join(d, "script.sh"), "#!/bin/sh\n", mode=0o755)
+print(fs.stat(fs.join(d, "script.sh")).mode == 0o755)    # true
+fs.write(fs.join(d, "plain"), "x", atomic=false)
+print(fs.read(fs.join(d, "plain")))         # x
+print(fs.listdir(d))                        # no temp files left behind
+
+st = fs.stat(f)
+print(st.size, st.isfile, st.isdir, st.islink)   # 3 true false false
+print(st.mtime > 1700000000)                # true
+
+# symlinks: write replaces the target, not the link
+fs.symlink("hello.txt", fs.join(d, "link"))
+print(fs.readlink(fs.join(d, "link")))      # hello.txt
+fs.write(fs.join(d, "link"), "via link")
+print(fs.read(f))                           # via link
+print(fs.stat(fs.join(d, "link")).islink)   # true
+
+# glob is sorted and skips dotfiles
+fs.write(fs.join(d, ".hidden"), "")
+print(len(fs.glob(fs.join(d, "*"))))       # 6
+print(fs.glob(fs.join(d, "*.txt")) == [f])  # true
+print(fs.glob(fs.join(d, "*.nothing")))     # []
+g = fs.join(tmp, "g")
+fs.mkdir(fs.join(g, "sub"))
+for name in ["a.txt", "b.txt", "é.txt", "ab.log", "*star", "sub/c.txt"]: fs.write(fs.join(g, name), "")
+def names(pattern):
+    found = []
+    for p in fs.glob(fs.join(g, pattern)): found.append(p[len(g) + 1:])
+    return found
+print(names("?.txt"))                       # ["a.txt", "b.txt", "é.txt"]: ? is one character
+print(names("[!a]*"))                       # ["*star", "b.txt", "sub", "é.txt"]
+print(names("[ab]?txt"), names("[[:alpha:]].txt"))
+print(names("*/"), names("*/*.txt"))        # ["sub/"] ["sub/c.txt"]
+print(names("\\*star"), names("nope/*"))     # ["*star"] []
+try:
+    fs.glob("[[:nope:]]")
+except ValueError as e:
+    print(e)
+
+# copy and move
+fs.copy(f, fs.join(d, "copy.txt"))
+print(fs.read(fs.join(d, "copy.txt")))      # via link
+fs.copy(f, fs.join(d, "a"))                 # into a directory
+print(fs.listdir(fs.join(d, "a")))          # ["b", "hello.txt"]
+fs.copy(fs.join(d, "a"), fs.join(d, "a2"), recursive=true)
+print(fs.listdir(fs.join(d, "a2")))         # ["b", "hello.txt"]
+fs.move(fs.join(d, "a2"), fs.join(d, "a3"))
+print(fs.exists(fs.join(d, "a2")), fs.isdir(fs.join(d, "a3")))   # false true
+
+# rm: strict about directories and missing paths
+fs.rm(fs.join(d, "copy.txt"))
+fs.rm(fs.join(d, "copy.txt"), missing_ok=true)
+try:
+    fs.rm(fs.join(d, "copy.txt"))
+except FileNotFoundError as e:
+    print("FileNotFoundError")
+try:
+    fs.rm(fs.join(d, "a3"))
+except IsADirectoryError as e:
+    print(e.kind.name)                      # IsADirectoryError
+fs.rm(fs.join(d, "link"))                   # the link, not hello.txt
+print(fs.exists(f))                         # true
+try:
+    fs.read(fs.join(d, "a"))
+except OSError as e:
+    print(e.kind.name)                      # IsADirectoryError
+try:
+    fs.mkdir(fs.join(f, "sub"))
+except OSError as e:
+    print(e.kind.name)                      # NotADirectoryError
+try:
+    fs.rm("/")
+except ValueError as e:
+    print(e)                                # Refusing to remove /
+try:
+    fs.rm(fs.join(d, ".."), recursive=true)
+except ValueError as e:
+    print("refused ..")
+
+# path text
+print(fs.join("a", "b", "c.txt"))           # a/b/c.txt
+print(fs.join("a/", "/etc", "x"))           # /etc/x
+print(fs.basename("/var/log/syslog"), fs.basename("dir/"))   # syslog (empty)
+print(fs.dirname("/var/log/syslog"), fs.dirname("file"), fs.dirname("/x"))   # /var/log  /
+print(fs.abspath("/a/./b/../c//d/"))        # /a/c/d
+print(fs.abspath("/.."))                    # /
+
+fs.rm(tmp, recursive=true)
+print(fs.exists(tmp))                       # false

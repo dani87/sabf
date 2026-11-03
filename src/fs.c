@@ -1,0 +1,947 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
+// Files and paths: the fs namespace. Failures raise the OSError kind that matches errno, as in
+// Python (FileNotFoundError, PermissionError, ...). Every file descriptor and DIR is closed before
+// anything can raise, so an error never leaks one.
+
+#define _XOPEN_SOURCE 700  // realpath
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <pwd.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include "lang.h"
+#include "unicode.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+#define COPY_CHUNK 65536
+
+static Value object_value(Obj *obj, ValueType type) {
+    Value v;
+    v.type = type;
+    v.as.obj = obj;
+    return v;
+}
+
+// Raises the OSError kind that matches err: "<what>: No such file or directory".
+static void SABF_NORETURN os_error(SabfState *S, int line, int err, const char *fmt, ...) SABF_PRINTF(4, 5);
+static void os_error(SabfState *S, int line, int err, const char *fmt, ...) {
+    char what[ERROR_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof(what), fmt, ap);
+    va_end(ap);
+    ErrorKind kind = err == ENOENT ? ERR_FILE_NOT_FOUND
+                   : err == EACCES || err == EPERM ? ERR_PERMISSION
+                   : err == EEXIST ? ERR_FILE_EXISTS
+                   : err == EISDIR ? ERR_IS_A_DIRECTORY
+                   : err == ENOTDIR ? ERR_NOT_A_DIRECTORY
+                   : ERR_OS;
+    sabf_raise(S, kind, line, "%s: %s", what, strerror(err));
+}
+
+// args[i] as a path: a non-empty string without NUL characters.
+static const char *path_arg(SabfState *S, const char *fname, Value v, int line) {
+    if (v.type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "%s() path must be a string, not %s", fname, value_type_to_string(v.type));
+    ObjString *s = AS_STRING(v);
+    if (s->len == 0) sabf_raise(S, ERR_VALUE, line, "%s() path is empty", fname);
+    if (memchr(s->chars, '\0', s->len)) sabf_raise(S, ERR_VALUE, line, "%s() path contains a NUL character", fname);
+    return s->chars;
+}
+
+static int mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
+    if (v.type == VAL_NIL) return fallback;
+    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int, like 0o644", fname);
+    if (v.as.i < 0 || v.as.i > 07777) sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o7777", fname);
+    return (int)v.as.i;
+}
+
+// A path built up in a fixed buffer, for walking directory trees without a buffer per level.
+typedef struct {
+    char   text[PATH_MAX];
+    size_t len;
+} Path;
+
+static bool path_set(Path *p, const char *s) {
+    size_t n = strlen(s);
+    if (n >= sizeof(p->text)) return false;
+    memcpy(p->text, s, n + 1);
+    p->len = n;
+    return true;
+}
+
+// Appends "/name"; returns the old length to restore, or (size_t)-1 if it doesn't fit.
+static size_t path_push(Path *p, const char *name) {
+    size_t old = p->len, n = strlen(name);
+    bool slash = old > 0 && p->text[old - 1] != '/';
+    if (old + slash + n >= sizeof(p->text)) return (size_t)-1;
+    if (slash) p->text[p->len++] = '/';
+    memcpy(p->text + p->len, name, n + 1);
+    p->len += n;
+    return old;
+}
+
+static void path_pop(Path *p, size_t old) {
+    p->len = old;
+    p->text[old] = '\0';
+}
+
+static const char *last_slash(const char *s, size_t len) {
+    while (len > 0)
+        if (s[--len] == '/') return s + len;
+    return NULL;
+}
+
+static const char *base_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+// ---- reading ----
+
+// Reads a whole file into a bytes buffer pushed onto the stack; *used is how much is filled.
+static ObjString *read_file(SabfState *S, const char *path, size_t *used, int line) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) os_error(S, line, errno, "%s", path);
+    struct stat st;
+    size_t cap = 4096;
+    if (fstat(fd, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) {
+            close(fd);
+            os_error(S, line, EISDIR, "%s", path);
+        }
+        if (S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size < SIZE_MAX / 4)
+            cap = (size_t)st.st_size + 1;  // one more, so the end is seen without growing
+    }
+    int slot = S->sp;
+    push(S, make_nil());
+    *used = 0;
+    ObjString *buf = NULL;
+    for (;;) {
+        if (!buf || *used == buf->len) {
+            if (buf) cap = buf->len * 2;
+            size_t need = sizeof(ObjString) + cap + 1;
+            if (cap > SIZE_MAX / 4 ||
+                (S->memory_limit && S->bytes_allocated + need > S->memory_limit &&
+                 (sabf_collect(S), S->bytes_allocated + need > S->memory_limit))) {
+                close(fd);
+                sabf_raise(S, ERR_MEMORY, line, "Out of memory: reading %s exceeded the %zu byte limit", path,
+                           S->memory_limit);
+            }
+            ObjString *bigger = new_string(S, VAL_BYTES, cap, cap);
+            if (*used) memcpy(bigger->chars, buf->chars, *used);
+            S->stack[slot] = object_value(&bigger->obj, VAL_BYTES);
+            buf = bigger;
+        }
+        ssize_t n = read(fd, buf->chars + *used, buf->len - *used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            int err = errno;
+            close(fd);
+            os_error(S, line, err, "%s", path);
+        }
+        if (n == 0) break;
+        *used += (size_t)n;
+    }
+    close(fd);
+    return buf;
+}
+
+// fs.read(path): the file as text; bytes that aren't valid UTF-8 become U+FFFD.
+static Value fs_read(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.read", argc, 1, 1, line);
+    size_t used;
+    ObjString *buf = read_file(S, path_arg(S, "fs.read", args[0], line), &used, line);
+    Value text = make_string(S, buf->chars, used);
+    pop(S, 1);
+    return text;
+}
+
+// fs.read_bytes(path): the file exactly.
+static Value fs_read_bytes(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.read_bytes", argc, 1, 1, line);
+    size_t used;
+    ObjString *buf = read_file(S, path_arg(S, "fs.read_bytes", args[0], line), &used, line);
+    ObjString *out = new_string(S, VAL_BYTES, used, used);
+    memcpy(out->chars, buf->chars, used);
+    pop(S, 1);
+    return object_value(&out->obj, VAL_BYTES);
+}
+
+// fs.lines(path): the lines of the file as text, without "\n" or "\r\n".
+static Value fs_lines(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.lines", argc, 1, 1, line);
+    size_t used;
+    ObjString *buf = read_file(S, path_arg(S, "fs.lines", args[0], line), &used, line);
+    push(S, new_list(S, 0));
+    ObjList *lines = AS_LIST(S->stack[S->sp - 1]);
+    const char *p = buf->chars, *end = p + used;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *stop = nl ? nl : end;
+        size_t len = (size_t)(stop - p);
+        if (nl && len > 0 && p[len - 1] == '\r') len--;
+        push(S, make_string(S, p, len));
+        list_append(S, lines, S->stack[S->sp - 1]);
+        pop(S, 1);
+        p = nl ? nl + 1 : end;
+    }
+    Value result = S->stack[S->sp - 1];
+    pop(S, 2);
+    return result;
+}
+
+// ---- writing ----
+
+static int write_all(int fd, const char *data, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(fd, data, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return errno;
+        data += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static ObjString *data_arg(SabfState *S, const char *fname, Value v, int line) {
+    if (v.type != VAL_STRING && v.type != VAL_BYTES)
+        sabf_raise(S, ERR_TYPE, line, "%s() data must be a string or bytes, not %s", fname,
+                   value_type_to_string(v.type));
+    return AS_STRING(v);
+}
+
+static mode_t current_umask(void) {
+    mode_t mask = umask(0);
+    umask(mask);
+    return mask;
+}
+
+// Writes to a temporary file next to the target, then renames it over the target, so readers
+// see the old file or the new one and never half of one. A symlink is followed: its target is
+// replaced, not the link. An existing file keeps its mode, and its owner when running as root.
+static void write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line) {
+    char resolved[PATH_MAX];
+    const char *target = path;
+    struct stat st;
+    if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+        if (!realpath(path, resolved)) os_error(S, line, errno, "%s", path);
+        target = resolved;
+    }
+    bool exists = stat(target, &st) == 0;
+    if (!exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
+    if (exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
+
+    char tmp[PATH_MAX];
+    const char *base = base_name(target);
+    int n = snprintf(tmp, sizeof(tmp), "%.*s.%s.sabf-XXXXXX", (int)(base - target), target, base);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) os_error(S, line, ENAMETOOLONG, "%s", path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) os_error(S, line, errno, "%s", path);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+    mode_t m = mode >= 0 ? (mode_t)mode : exists ? st.st_mode & 07777 : 0666 & ~current_umask();
+    int err = write_all(fd, data->chars, data->len);
+    if (!err && fchmod(fd, m) != 0) err = errno;
+    if (!err && exists && geteuid() == 0 && fchown(fd, st.st_uid, st.st_gid) != 0) err = errno;
+    if (!err && fsync(fd) != 0) err = errno;
+    if (close(fd) != 0 && !err) err = errno;
+    if (!err && rename(tmp, target) != 0) err = errno;
+    if (err) {
+        unlink(tmp);
+        os_error(S, line, err, "%s", path);
+    }
+    // Make the rename itself durable. Failing here can't undo the write, so it's best-effort.
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%.*s", base == target ? 1 : (int)(base - target), base == target ? "." : target);
+    int dfd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0) {
+        fsync(dfd);
+        close(dfd);
+    }
+}
+
+static void write_plain(SabfState *S, const char *path, ObjString *data, int mode, bool append, int line) {
+    int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC);
+    int fd = open(path, flags, mode >= 0 ? (mode_t)mode : 0666);
+    if (fd < 0) os_error(S, line, errno, "%s", path);
+    int err = write_all(fd, data->chars, data->len);
+    if (!err && mode >= 0 && fchmod(fd, (mode_t)mode) != 0) err = errno;
+    if (close(fd) != 0 && !err) err = errno;
+    if (err) os_error(S, line, err, "%s", path);
+}
+
+static const char *const write_params[] = {NULL, NULL, "atomic", "mode"};
+
+// fs.write(path, data, atomic=true, mode=nil)
+static Value fs_write(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.write", argc, 2, 4, line);
+    const char *path = path_arg(S, "fs.write", args[0], line);
+    ObjString *data = data_arg(S, "fs.write", args[1], line);
+    bool atomic = argc < 3 || args[2].type == VAL_NIL || is_truthy(args[2]);
+    int mode = mode_arg(S, "fs.write", argc > 3 ? args[3] : make_nil(), -1, line);
+    if (atomic) write_atomic(S, path, data, mode, line);
+    else write_plain(S, path, data, mode, false, line);
+    return make_nil();
+}
+
+// fs.append(path, data): adds to the end, creating the file if needed.
+static Value fs_append(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.append", argc, 2, 2, line);
+    write_plain(S, path_arg(S, "fs.append", args[0], line), data_arg(S, "fs.append", args[1], line), -1, true,
+                line);
+    return make_nil();
+}
+
+// ---- questions about paths ----
+
+static Value fs_exists(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.exists", argc, 1, 1, line);
+    struct stat st;
+    return make_bool(stat(path_arg(S, "fs.exists", args[0], line), &st) == 0);
+}
+
+static Value fs_isfile(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.isfile", argc, 1, 1, line);
+    struct stat st;
+    return make_bool(stat(path_arg(S, "fs.isfile", args[0], line), &st) == 0 && S_ISREG(st.st_mode));
+}
+
+static Value fs_isdir(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.isdir", argc, 1, 1, line);
+    struct stat st;
+    return make_bool(stat(path_arg(S, "fs.isdir", args[0], line), &st) == 0 && S_ISDIR(st.st_mode));
+}
+
+// ---- listing ----
+
+static int compare_strings(const void *a, const void *b) {
+    return strcmp(AS_STRING(*(const Value *)a)->chars, AS_STRING(*(const Value *)b)->chars);
+}
+
+// Pushes a sorted list of the `count` NUL-terminated names in S->scratch.
+static void push_names(SabfState *S, int count) {
+    push(S, new_list(S, count));
+    ObjList *lst = AS_LIST(S->stack[S->sp - 1]);
+    size_t at = 0;
+    for (int i = 0; i < count; ++i) {
+        size_t len = strlen(S->scratch + at);
+        push(S, make_string(S, S->scratch + at, len));
+        list_append(S, lst, S->stack[S->sp - 1]);
+        pop(S, 1);
+        at += len + 1;
+    }
+    if (lst->count > 1) qsort(lst->items, (size_t)lst->count, sizeof(Value), compare_strings);
+}
+
+// Pushes the sorted names in a directory, without . and .. If it can't be read, raises, or
+// with quiet returns false and pushes nothing.
+static bool push_dir_names(SabfState *S, const char *path, bool quiet, int line) {
+    DIR *dir = opendir(path);
+    if (!dir) {
+        if (quiet) return false;
+        os_error(S, line, errno, "%s", path);
+    }
+    scratch_reset(S);
+    int count = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        scratch_append(S, name, strlen(name) + 1);
+        count++;
+    }
+    int err = errno;
+    closedir(dir);
+    if (err) {
+        if (quiet) return false;
+        os_error(S, line, err, "%s", path);
+    }
+    push_names(S, count);
+    return true;
+}
+
+// fs.listdir(path="."): the names in a directory, sorted.
+static Value fs_listdir(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.listdir", argc, 0, 1, line);
+    push_dir_names(S, argc == 1 ? path_arg(S, "fs.listdir", args[0], line) : ".", false, line);
+    Value result = S->stack[S->sp - 1];
+    pop(S, 1);
+    return result;
+}
+
+// ---- glob ----
+// POSIX patterns (* ? [abc] [!a-z] [[:alpha:]], \ to escape), matched by character rather than
+// by byte. Our own matcher instead of glob(3), which in a static musl build pulls in 16 KB of
+// wide-character tables, and in the C locale lets ? match only one byte of a UTF-8 name.
+
+typedef struct {
+    SabfState  *S;
+    int         line;
+    const char *pattern;
+    Path        path;     // the directory being searched ("" for the current one)
+    ObjList    *out;      // rooted on the stack
+} Glob;
+
+static bool glob_class(Glob *g, const char *name, size_t len, uint32_t c) {
+    static const struct { const char *name; bool (*test)(uint32_t); } classes[] = {
+        {"alpha", uni_isalpha}, {"digit", uni_isdigit}, {"alnum", uni_isalnum},
+        {"space", uni_isspace}, {"upper", uni_isupper}, {"lower", uni_islower},
+    };
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); ++i)
+        if (strlen(classes[i].name) == len && memcmp(classes[i].name, name, len) == 0) return classes[i].test(c);
+    sabf_raise(g->S, ERR_VALUE, g->line, "Unknown character class [:%.*s:] in \"%s\" (known: alpha digit alnum "
+               "space upper lower)", (int)len, name, g->pattern);
+}
+
+// Matches c against the bracket expression at *pp, moving *pp past it. Returns -1 if there's no
+// closing "]", and then "[" is an ordinary character.
+static int glob_bracket(Glob *g, const char **pp, const char *pe, uint32_t c) {
+    const char *p = *pp + 1;
+    bool negate = p < pe && (*p == '!' || *p == '^');
+    if (negate) p++;
+    bool found = false;
+    for (bool first = true; p < pe && (*p != ']' || first); first = false) {
+        if (*p == '[' && p + 1 < pe && p[1] == ':') {
+            const char *name = p + 2, *end = name;
+            while (end + 1 < pe && !(end[0] == ':' && end[1] == ']')) end++;
+            if (end + 1 < pe) {
+                found |= glob_class(g, name, (size_t)(end - name), c);
+                p = end + 2;
+                continue;
+            }
+        }
+        if (*p == '\\' && p + 1 < pe) p++;
+        uint32_t lo = utf8_next(&p), hi = lo;
+        if (p + 1 < pe && *p == '-' && p[1] != ']') {
+            p++;
+            if (*p == '\\' && p + 1 < pe) p++;
+            hi = utf8_next(&p);
+        }
+        if (lo <= c && c <= hi) found = true;
+    }
+    if (p >= pe) return -1;
+    *pp = p + 1;
+    return found != negate;
+}
+
+// Whether name matches the pattern component [p, pe). A leading "." must be matched literally.
+static bool glob_match(Glob *g, const char *p, const char *pe, const char *s) {
+    const char *se = s + strlen(s);
+    if (*s == '.' && *p != '.' && !(p + 1 < pe && p[0] == '\\' && p[1] == '.')) return false;
+    const char *star_p = NULL, *star_s = NULL;
+    while (s < se) {
+        if (p < pe && *p == '*') {
+            star_p = ++p;
+            star_s = s;
+            continue;
+        }
+        if (p < pe) {
+            const char *np = p, *ns = s;
+            uint32_t c = utf8_next(&ns);
+            int r = *np == '[' ? glob_bracket(g, &np, pe, c) : -1;
+            bool ok;
+            if (r >= 0) {
+                ok = r;
+            } else if (*np == '?') {
+                np++;
+                ok = true;
+            } else {
+                if (*np == '\\' && np + 1 < pe) np++;
+                ok = utf8_next(&np) == c;
+            }
+            if (ok) {
+                p = np;
+                s = ns;
+                continue;
+            }
+        }
+        if (!star_p) return false;  // backtrack: let the last * take one more character
+        p = star_p;
+        utf8_next(&star_s);
+        s = star_s;
+    }
+    while (p < pe && *p == '*') p++;
+    return p == pe;
+}
+
+static bool has_magic(const char *p, const char *pe) {
+    for (; p < pe; ++p) {
+        if (*p == '\\' && p + 1 < pe) p++;
+        else if (*p == '*' || *p == '?' || *p == '[') return true;
+    }
+    return false;
+}
+
+static void glob_add(Glob *g, bool dir_only) {
+    size_t old = g->path.len;
+    if (dir_only && path_push(&g->path, "") == (size_t)-1) return;
+    push(g->S, make_string(g->S, g->path.text, g->path.len));
+    list_append(g->S, g->out, g->S->stack[g->S->sp - 1]);
+    pop(g->S, 1);
+    path_pop(&g->path, old);
+}
+
+static bool is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// Matches the components from comp on, inside the directory g->path.
+static void glob_walk(Glob *g, const char *comp) {
+    while (*comp == '/') comp++;
+    const char *end = strchr(comp, '/');
+    if (!end) end = comp + strlen(comp);
+    const char *rest = end;
+    while (*rest == '/') rest++;
+    bool last = *rest == '\0', dir_only = last && *end == '/';
+
+    if (!has_magic(comp, end)) {
+        char name[PATH_MAX];
+        size_t n = 0;
+        for (const char *p = comp; p < end && n < sizeof(name) - 1; ++p) {
+            if (*p == '\\' && p + 1 < end) p++;
+            name[n++] = *p;
+        }
+        name[n] = '\0';
+        size_t old = path_push(&g->path, name);
+        if (old == (size_t)-1) return;
+        struct stat st;
+        if (!last) glob_walk(g, rest);
+        else if (lstat(g->path.text, &st) == 0 && (!dir_only || is_dir(g->path.text))) glob_add(g, dir_only);
+        path_pop(&g->path, old);
+        return;
+    }
+    if (!push_dir_names(g->S, g->path.len ? g->path.text : ".", true, g->line)) return;
+    ObjList *names = AS_LIST(g->S->stack[g->S->sp - 1]);
+    for (int i = 0; i < names->count; ++i) {
+        const char *name = AS_STRING(names->items[i])->chars;
+        if (!glob_match(g, comp, end, name)) continue;
+        size_t old = path_push(&g->path, name);
+        if (old == (size_t)-1) continue;
+        if (!last) {
+            if (is_dir(g->path.text)) glob_walk(g, rest);
+        } else if (!dir_only || is_dir(g->path.text)) {
+            glob_add(g, dir_only);
+        }
+        path_pop(&g->path, old);
+    }
+    pop(g->S, 1);
+}
+
+// fs.glob(pattern): the matching paths, sorted. * and ? don't match a leading dot, as in the shell.
+static Value fs_glob(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.glob", argc, 1, 1, line);
+    Glob g = {S, line, path_arg(S, "fs.glob", args[0], line), {"", 0}, NULL};
+    if (g.pattern[0] == '/') path_set(&g.path, "/");
+    push(S, new_list(S, 0));
+    g.out = AS_LIST(S->stack[S->sp - 1]);
+    glob_walk(&g, g.pattern);
+    if (g.out->count > 1) qsort(g.out->items, (size_t)g.out->count, sizeof(Value), compare_strings);
+    Value result = S->stack[S->sp - 1];
+    pop(S, 1);
+    return result;
+}
+
+// ---- creating, copying, moving, removing ----
+
+// fs.mkdir(path, mode=0o777): like mkdir -p, creates missing parents and is fine if the
+// directory already exists.
+static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.mkdir", argc, 1, 2, line);
+    const char *path = path_arg(S, "fs.mkdir", args[0], line);
+    mode_t mode = (mode_t)mode_arg(S, "fs.mkdir", argc > 1 ? args[1] : make_nil(), 0777, line);
+    Path p;
+    if (!path_set(&p, path)) os_error(S, line, ENAMETOOLONG, "%s", path);
+    for (size_t i = 1; i <= p.len; ++i) {
+        if (i < p.len && p.text[i] != '/') continue;
+        char saved = p.text[i];
+        p.text[i] = '\0';
+        if (mkdir(p.text, mode) != 0) {
+            int err = errno;
+            struct stat st;
+            if (err != EEXIST && !(err == EACCES && stat(p.text, &st) == 0)) os_error(S, line, err, "%s", p.text);
+            if (stat(p.text, &st) != 0) os_error(S, line, errno, "%s", p.text);
+            if (!S_ISDIR(st.st_mode)) os_error(S, line, i == p.len ? EEXIST : ENOTDIR, "%s", p.text);
+        }
+        p.text[i] = saved;
+    }
+    return make_nil();
+}
+
+// Copies one regular file, with its permission bits.
+static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mode, int line) {
+    int in = open(src, O_RDONLY | O_CLOEXEC);
+    if (in < 0) os_error(S, line, errno, "%s", src);
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out < 0) {
+        int err = errno;
+        close(in);
+        os_error(S, line, err, "%s", dst);
+    }
+    char buf[COPY_CHUNK];
+    int err = 0;
+    const char *culprit = dst;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            err = errno;
+            culprit = src;
+            break;
+        }
+        if (n == 0) break;
+        if ((err = write_all(out, buf, (size_t)n)) != 0) break;
+    }
+    if (!err && fchmod(out, mode & 07777) != 0) err = errno;
+    close(in);
+    if (close(out) != 0 && !err) err = errno;
+    if (err) os_error(S, line, err, "%s", culprit);
+}
+
+// Copies a directory tree. Symlinks are copied as links; other special files are an error.
+static void copy_tree(SabfState *S, Path *src, Path *dst, mode_t mode, int line) {
+    if (mkdir(dst->text, 0700) != 0) os_error(S, line, errno, "%s", dst->text);
+    push_dir_names(S, src->text, false, line);
+    ObjList *names = AS_LIST(S->stack[S->sp - 1]);
+    for (int i = 0; i < names->count; ++i) {
+        const char *name = AS_STRING(names->items[i])->chars;
+        size_t s_old = path_push(src, name), d_old = path_push(dst, name);
+        if (s_old == (size_t)-1 || d_old == (size_t)-1) os_error(S, line, ENAMETOOLONG, "%s", src->text);
+        struct stat st;
+        if (lstat(src->text, &st) != 0) os_error(S, line, errno, "%s", src->text);
+        if (S_ISDIR(st.st_mode)) {
+            copy_tree(S, src, dst, st.st_mode, line);
+        } else if (S_ISLNK(st.st_mode)) {
+            char target[PATH_MAX];
+            ssize_t n = readlink(src->text, target, sizeof(target) - 1);
+            if (n < 0) os_error(S, line, errno, "%s", src->text);
+            target[n] = '\0';
+            if (symlink(target, dst->text) != 0) os_error(S, line, errno, "%s", dst->text);
+        } else if (S_ISREG(st.st_mode)) {
+            copy_file(S, src->text, dst->text, st.st_mode, line);
+        } else {
+            sabf_raise(S, ERR_OS, line, "%s: can't copy a special file (device, socket or pipe)", src->text);
+        }
+        path_pop(src, s_old);
+        path_pop(dst, d_old);
+    }
+    pop(S, 1);
+    if (chmod(dst->text, mode & 07777) != 0) os_error(S, line, errno, "%s", dst->text);
+}
+
+// Where copy and move put src: inside dst when dst is a directory, as cp and mv do.
+static void destination(SabfState *S, Path *out, const char *src, const char *dst, int line) {
+    struct stat st;
+    if (!path_set(out, dst)) os_error(S, line, ENAMETOOLONG, "%s", dst);
+    if (stat(dst, &st) == 0 && S_ISDIR(st.st_mode)) {
+        char name[PATH_MAX];
+        snprintf(name, sizeof(name), "%s", base_name(src));
+        size_t n = strlen(name);
+        while (n > 1 && name[n - 1] == '/') name[--n] = '\0';  // "dir/" copies as "dir"
+        if (path_push(out, base_name(name)[0] ? base_name(name) : name) == (size_t)-1)
+            os_error(S, line, ENAMETOOLONG, "%s", dst);
+    }
+}
+
+static void copy_any(SabfState *S, const char *src, const char *dst, bool recursive, int line) {
+    struct stat st;
+    if (stat(src, &st) != 0) os_error(S, line, errno, "%s", src);
+    Path to;
+    destination(S, &to, src, dst, line);
+    if (!S_ISDIR(st.st_mode)) {
+        copy_file(S, src, to.text, st.st_mode, line);
+        return;
+    }
+    if (!recursive) sabf_raise(S, ERR_IS_A_DIRECTORY, line, "%s is a directory; use recursive=true to copy it", src);
+    Path from;
+    if (!path_set(&from, src)) os_error(S, line, ENAMETOOLONG, "%s", src);
+    copy_tree(S, &from, &to, st.st_mode, line);
+}
+
+static const char *const copy_params[] = {NULL, NULL, "recursive"};
+
+// fs.copy(src, dst, recursive=false): copies a file (or a tree), keeping permission bits.
+static Value fs_copy(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.copy", argc, 2, 3, line);
+    copy_any(S, path_arg(S, "fs.copy", args[0], line), path_arg(S, "fs.copy", args[1], line),
+             argc > 2 && is_truthy(args[2]), line);
+    return make_nil();
+}
+
+static void remove_tree(SabfState *S, Path *p, int line) {
+    push_dir_names(S, p->text, false, line);
+    ObjList *names = AS_LIST(S->stack[S->sp - 1]);
+    for (int i = 0; i < names->count; ++i) {
+        size_t old = path_push(p, AS_STRING(names->items[i])->chars);
+        if (old == (size_t)-1) os_error(S, line, ENAMETOOLONG, "%s", p->text);
+        struct stat st;
+        if (lstat(p->text, &st) != 0) os_error(S, line, errno, "%s", p->text);
+        if (S_ISDIR(st.st_mode)) remove_tree(S, p, line);
+        else if (unlink(p->text) != 0) os_error(S, line, errno, "%s", p->text);
+        path_pop(p, old);
+    }
+    pop(S, 1);
+    if (rmdir(p->text) != 0) os_error(S, line, errno, "%s", p->text);
+}
+
+// Removes a file, a symlink (never what it points to) or, with recursive, a directory tree.
+static void remove_any(SabfState *S, const char *path, bool recursive, bool missing_ok, int line) {
+    const char *base = base_name(path);
+    char trimmed[PATH_MAX];
+    snprintf(trimmed, sizeof(trimmed), "%s", path);
+    for (size_t n = strlen(trimmed); n > 1 && trimmed[n - 1] == '/';) trimmed[--n] = '\0';
+    base = base_name(trimmed);
+    if (strcmp(base, ".") == 0 || strcmp(base, "..") == 0)
+        sabf_raise(S, ERR_VALUE, line, "Refusing to remove %s", path);
+    char real[PATH_MAX];
+    if (realpath(path, real) && strcmp(real, "/") == 0) sabf_raise(S, ERR_VALUE, line, "Refusing to remove /");
+
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        if (errno == ENOENT && missing_ok) return;
+        os_error(S, line, errno, "%s", path);
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (unlink(path) != 0) os_error(S, line, errno, "%s", path);
+        return;
+    }
+    if (!recursive) sabf_raise(S, ERR_IS_A_DIRECTORY, line, "%s is a directory; use recursive=true to remove it", path);
+    Path p;
+    if (!path_set(&p, path)) os_error(S, line, ENAMETOOLONG, "%s", path);
+    remove_tree(S, &p, line);
+}
+
+static const char *const rm_params[] = {NULL, "recursive", "missing_ok"};
+
+// fs.rm(path, recursive=false, missing_ok=false)
+static Value fs_rm(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.rm", argc, 1, 3, line);
+    remove_any(S, path_arg(S, "fs.rm", args[0], line), argc > 1 && is_truthy(args[1]), argc > 2 && is_truthy(args[2]),
+               line);
+    return make_nil();
+}
+
+// fs.move(src, dst): renames, or copies and removes when dst is on another filesystem.
+static Value fs_move(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.move", argc, 2, 2, line);
+    const char *src = path_arg(S, "fs.move", args[0], line), *dst = path_arg(S, "fs.move", args[1], line);
+    Path to;
+    destination(S, &to, src, dst, line);
+    if (rename(src, to.text) == 0) return make_nil();
+    if (errno != EXDEV) os_error(S, line, errno, "Can't move %s to %s", src, to.text);
+    struct stat st;
+    if (lstat(src, &st) != 0) os_error(S, line, errno, "%s", src);
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX];
+        ssize_t n = readlink(src, target, sizeof(target) - 1);
+        if (n < 0) os_error(S, line, errno, "%s", src);
+        target[n] = '\0';
+        if (symlink(target, to.text) != 0) os_error(S, line, errno, "%s", to.text);
+    } else {
+        copy_any(S, src, to.text, true, line);
+    }
+    remove_any(S, src, true, false, line);
+    return make_nil();
+}
+
+static Value fs_symlink(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.symlink", argc, 2, 2, line);
+    const char *target = path_arg(S, "fs.symlink", args[0], line), *link = path_arg(S, "fs.symlink", args[1], line);
+    if (symlink(target, link) != 0) os_error(S, line, errno, "%s", link);
+    return make_nil();
+}
+
+static Value fs_readlink(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.readlink", argc, 1, 1, line);
+    const char *path = path_arg(S, "fs.readlink", args[0], line);
+    char target[PATH_MAX];
+    ssize_t n = readlink(path, target, sizeof(target));
+    if (n < 0) os_error(S, line, errno, "%s", path);
+    return make_string(S, target, (size_t)n);
+}
+
+// ---- metadata ----
+
+// fs.stat(path): size, mode (permission bits), mtime (seconds since 1970, as a float), uid, gid,
+// isfile, isdir and islink. It follows symlinks, apart from islink.
+static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.stat", argc, 1, 1, line);
+    const char *path = path_arg(S, "fs.stat", args[0], line);
+    struct stat st, lst;
+    if (lstat(path, &lst) != 0) os_error(S, line, errno, "%s", path);
+    if (stat(path, &st) != 0) st = lst;  // a dangling symlink describes itself
+    static const char *names[] = {"size", "mode", "mtime", "uid", "gid", "isfile", "isdir", "islink"};
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 8, VAL_NAMESPACE);
+    ns->name = "stat";
+    ns->count = 8;
+    ns->names = names;
+    ns->values[0] = make_int((int64_t)st.st_size);
+    ns->values[1] = make_int((int64_t)(st.st_mode & 07777));
+    ns->values[2] = make_float((double)st.st_mtim.tv_sec + st.st_mtim.tv_nsec / 1e9);
+    ns->values[3] = make_int((int64_t)st.st_uid);
+    ns->values[4] = make_int((int64_t)st.st_gid);
+    ns->values[5] = make_bool(S_ISREG(st.st_mode));
+    ns->values[6] = make_bool(S_ISDIR(st.st_mode));
+    ns->values[7] = make_bool(S_ISLNK(lst.st_mode));
+    return object_value(&ns->obj, VAL_NAMESPACE);
+}
+
+static Value fs_chmod(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.chmod", argc, 2, 2, line);
+    const char *path = path_arg(S, "fs.chmod", args[0], line);
+    if (args[1].type == VAL_NIL) sabf_raise(S, ERR_TYPE, line, "fs.chmod() mode must be an int, like 0o644");
+    if (chmod(path, (mode_t)mode_arg(S, "fs.chmod", args[1], 0, line)) != 0) os_error(S, line, errno, "%s", path);
+    return make_nil();
+}
+
+static const char *const chown_params[] = {NULL, "user", "group"};
+
+// fs.chown(path, user=nil, group=nil): names or numeric ids; nil leaves that one unchanged.
+static Value fs_chown(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.chown", argc, 1, 3, line);
+    const char *path = path_arg(S, "fs.chown", args[0], line);
+    uid_t uid = (uid_t)-1;
+    gid_t gid = (gid_t)-1;
+    for (int i = 1; i < argc; ++i) {
+        Value v = args[i];
+        if (v.type == VAL_NIL) continue;
+        if (v.type == VAL_INT) {
+            if (v.as.i < 0 || v.as.i > 0x7fffffff) sabf_raise(S, ERR_VALUE, line, "fs.chown() ids must be 0 or more");
+            if (i == 1) uid = (uid_t)v.as.i;
+            else gid = (gid_t)v.as.i;
+        } else if (v.type == VAL_STRING) {
+            const char *name = AS_STRING(v)->chars;
+            if (i == 1) {
+                struct passwd *pw = getpwnam(name);
+                if (!pw) sabf_raise(S, ERR_VALUE, line, "Unknown user \"%.100s\"", name);
+                uid = pw->pw_uid;
+            } else {
+                struct group *gr = getgrnam(name);
+                if (!gr) sabf_raise(S, ERR_VALUE, line, "Unknown group \"%.100s\"", name);
+                gid = gr->gr_gid;
+            }
+        } else {
+            sabf_raise(S, ERR_TYPE, line, "fs.chown() %s must be a name or an id, not %s", i == 1 ? "user" : "group",
+                       value_type_to_string(v.type));
+        }
+    }
+    if (chown(path, uid, gid) != 0) os_error(S, line, errno, "%s", path);
+    return make_nil();
+}
+
+// ---- path text (nothing is looked up on disk) ----
+
+// fs.join(a, b, ...): joins with "/"; an absolute part starts over, as in Python.
+static Value fs_join(SabfState *S, int argc, Value *args, int line) {
+    if (argc == 0) sabf_raise(S, ERR_TYPE, line, "fs.join() needs at least one part");
+    scratch_reset(S);
+    for (int i = 0; i < argc; ++i) {
+        if (args[i].type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "fs.join() parts must be strings, not %s", value_type_to_string(args[i].type));
+        ObjString *part = AS_STRING(args[i]);
+        if (part->len > 0 && part->chars[0] == '/') scratch_reset(S);
+        else if (S->scratch_len > 0 && S->scratch[S->scratch_len - 1] != '/') scratch_append(S, "/", 1);
+        scratch_append(S, part->chars, part->len);
+    }
+    return make_string(S, S->scratch, S->scratch_len);
+}
+
+// fs.basename(path): the part after the last "/" ("" for "dir/").
+static Value fs_basename(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.basename", argc, 1, 1, line);
+    if (args[0].type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "fs.basename() path must be a string");
+    ObjString *s = AS_STRING(args[0]);
+    const char *slash = last_slash(s->chars, s->len);
+    const char *start = slash ? slash + 1 : s->chars;
+    return make_string(S, start, (size_t)(s->chars + s->len - start));
+}
+
+// fs.dirname(path): everything before the last "/", without trailing slashes ("/" stays "/").
+static Value fs_dirname(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.dirname", argc, 1, 1, line);
+    if (args[0].type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "fs.dirname() path must be a string");
+    ObjString *s = AS_STRING(args[0]);
+    const char *slash = last_slash(s->chars, s->len);
+    size_t len = slash ? (size_t)(slash - s->chars) + 1 : 0;
+    size_t all_slashes = 0;
+    while (all_slashes < len && s->chars[all_slashes] == '/') all_slashes++;
+    if (all_slashes < len)
+        while (len > 0 && s->chars[len - 1] == '/') len--;
+    return make_string(S, s->chars, len);
+}
+
+// fs.abspath(path): an absolute path with "." and ".." worked out; symlinks aren't resolved.
+static Value fs_abspath(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.abspath", argc, 1, 1, line);
+    const char *path = path_arg(S, "fs.abspath", args[0], line);
+    char cwd[PATH_MAX];
+    if (path[0] != '/' && !getcwd(cwd, sizeof(cwd))) os_error(S, line, errno, "Current directory");
+    scratch_reset(S);
+    if (path[0] != '/') scratch_append(S, cwd, strlen(cwd));
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        const char *end = strchr(p, '/');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n == 0) break;
+        if (n == 1 && p[0] == '.') {
+        } else if (n == 2 && p[0] == '.' && p[1] == '.') {
+            while (S->scratch_len > 0 && S->scratch[S->scratch_len - 1] != '/') S->scratch_len--;
+            if (S->scratch_len > 0) S->scratch_len--;
+        } else {
+            scratch_append(S, "/", 1);
+            scratch_append(S, p, n);
+        }
+        p += n;
+    }
+    if (S->scratch_len == 0) scratch_append(S, "/", 1);
+    return make_string(S, S->scratch, S->scratch_len);
+}
+
+static const char *const mkdir_params[] = {NULL, "mode"};
+
+void define_fs(SabfState *S) {
+    static const BuiltinSpec specs[] = {
+        {"read", fs_read, NULL, 0, false},
+        {"read_bytes", fs_read_bytes, NULL, 0, false},
+        {"lines", fs_lines, NULL, 0, false},
+        {"write", fs_write, write_params, 4, false},
+        {"append", fs_append, NULL, 0, false},
+        {"exists", fs_exists, NULL, 0, false},
+        {"isfile", fs_isfile, NULL, 0, false},
+        {"isdir", fs_isdir, NULL, 0, false},
+        {"listdir", fs_listdir, NULL, 0, false},
+        {"glob", fs_glob, NULL, 0, false},
+        {"mkdir", fs_mkdir, mkdir_params, 2, false},
+        {"copy", fs_copy, copy_params, 3, false},
+        {"move", fs_move, NULL, 0, false},
+        {"rm", fs_rm, rm_params, 3, false},
+        {"symlink", fs_symlink, NULL, 0, false},
+        {"readlink", fs_readlink, NULL, 0, false},
+        {"stat", fs_stat, NULL, 0, false},
+        {"chmod", fs_chmod, NULL, 0, false},
+        {"chown", fs_chown, chown_params, 3, false},
+        {"join", fs_join, NULL, 0, false},
+        {"basename", fs_basename, NULL, 0, false},
+        {"dirname", fs_dirname, NULL, 0, false},
+        {"abspath", fs_abspath, NULL, 0, false},
+    };
+    define_namespace(S, "fs", specs, (int)(sizeof(specs) / sizeof(specs[0])));
+}
