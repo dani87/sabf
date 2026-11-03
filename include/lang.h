@@ -79,6 +79,7 @@ typedef struct {
     const char *const *params;
     int                nparams;
     bool               variadic;  // any number of positional arguments, then keyword-only params
+    bool               unset_undef;  // variadic only: keyword parameters not given are VAL_UNDEF, not nil
 } ObjNative;
 
 // One call's local variables. `parent` is the environment the function was defined in, so
@@ -284,8 +285,8 @@ void  pop(SabfState *S, int n);
 int  global_slot(SabfState *S, const char *name, size_t len);
 void define_global(SabfState *S, const char *name, Value value);
 void define_builtins(SabfState *S);
-void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
-                    bool variadic);
+ObjNative *define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
+                          bool variadic);
 void define_process(SabfState *S);  // process.c: run(), sleep(), env
 void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace

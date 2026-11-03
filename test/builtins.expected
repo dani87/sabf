@@ -1,0 +1,40 @@
+1 9 1 3
+db1 web10
+e b 5
+nil -1
+[3, "b"]
+31 5050 5 41
+1.0 3.5 2
+[1, 2, 3]
+[1, 1, 2, 3, 4, 5, 6, 9] 3
+["db1", "db2", "web2", "web10", "cache"]
+["cache", "web2", "db2", "db1", "web10"]
+["e", "h", "l", "l", "o"] ["a", "b"]
+[6, 2, 9, 5, 1, 4, 1, 3]
+["o", "l", "l", "é", "h"] [3, 2, 1, 0]
+["b", "a"] [98, 97] []
+1 web10
+2 db1
+[[0, "x"], [1, "y"]] [[10, "a"]]
+[[1, "a"], [2, "b"]] [] [[1]]
+{"a": 1, "b": 2}
+web:80
+db:5432
+false true false true
+true false true
+true false
+5 3.5 1 2.5
+2 4 -2 0 7
+2.67 0.12 2.0
+1200.0 20 20
+"a\n'b\"" 1 [1, "x"] nil
+ValueError: min() iterable argument is empty
+TypeError: Cannot specify a default for max() with multiple positional arguments
+TypeError: sum() can't add strings; use "".join(items)
+TypeError: 'int' is not reversible
+ValueError: zip() argument 2 is longer than argument 1
+ValueError: zip() argument 2 is shorter than argument 1
+OverflowError: Cannot convert infinity to int
+TypeError: round() ndigits must be an int, not float
+TypeError: abs() needs a number, not string
+TypeError: enumerate() start must be an int, not float

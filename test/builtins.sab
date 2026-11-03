@@ -1,0 +1,67 @@
+# min max sum sorted reversed enumerate zip any all abs round repr, as in Python
+# (reversed, enumerate and zip return lists instead of iterators)
+xs = [3, 1, 4, 1, 5, 9, 2, 6]
+words = ["web10", "db1", "web2", "cache", "db2"]
+
+# min / max: one iterable or several arguments, key=, default= (nil is a valid default)
+print(min(xs), max(xs), min(3, 1, 2), max(2.5, 1, 3))           # 1 9 1 3
+print(min(words, key=len), max(words, key=len))                 # db1 web10 (the first of equal ones)
+print(min("hello"), max({"b": 1, "a": 2}), min(range(5, 10)))   # e b 5
+print(min([], default=nil), max([], default=-1))                # nil -1
+print(max([[1, "a"], [3, "b"], [3, "c"]], key=lambda p: p[0]))  # [3, "b"]
+
+# sum: ints stay exact, floats are added with compensation, start= for other types
+print(sum(xs), sum(range(101)), sum([], 5), sum(xs, start=10))  # 31 5050 5 41
+print(sum([0.1] * 10), sum([1, 2.5]), sum([true, true, false])) # 1.0 3.5 2
+print(sum([[1], [2, 3]], []))                                   # [1, 2, 3]
+
+# sorted: a new list; key= and reverse= as for list.sort()
+print(sorted(xs), xs[0])                                        # [1, 1, 2, 3, 4, 5, 6, 9] 3
+print(sorted(words, key=len))                                   # ["db1", "db2", "web2", "web10", "cache"]
+print(sorted(words, key=lambda w: w[-1], reverse=true))         # ["cache", "web2", "db2", "db1", "web10"]
+print(sorted("hello"), sorted({"b": 1, "a": 2}))                # ["e", "h", "l", "l", "o"] ["a", "b"]
+
+# reversed: lists, strings, bytes, ranges, dicts
+print(reversed(xs))                                             # [6, 2, 9, 5, 1, 4, 1, 3]
+print(reversed("héllo"), reversed(range(4)))                    # ["o", "l", "l", "é", "h"] [3, 2, 1, 0]
+print(reversed({"a": 1, "b": 2}), reversed(b"ab"), reversed([]))  # ["b", "a"] [98, 97] []
+
+# enumerate and zip
+for i, w in enumerate(words[:2], 1):
+    print(i, w)                                                 # 1 web10, then 2 db1
+print(enumerate("xy"), enumerate(["a"], start=10))              # [[0, "x"], [1, "y"]] [[10, "a"]]
+print(zip([1, 2, 3], "ab"), zip(), zip([1]))                    # [[1, "a"], [2, "b"]] [] [[1]]
+print(dict(zip(["a", "b"], [1, 2])))                            # {"a": 1, "b": 2}
+for name, port in zip(["web", "db"], [80, 5432], strict=true):
+    print(f"{name}:{port}")                                     # web:80, then db:5432
+
+# any / all
+print(any([]), all([]), any([0, "", nil]), any([0, 1]))         # false true false true
+print(all([1, "x"]), all([1, 0]), all(range(1, 5)))             # true false true
+print(any([w.startswith("db") for w in words]), all([len(w) > 3 for w in words]))  # true false
+
+# abs / round (halves go to even; round(2.675, 2) is 2.67 because 2.675 is really 2.67499...)
+print(abs(-5), abs(3.5), abs(true), abs(-2.5))                  # 5 3.5 1 2.5
+print(round(2.5), round(3.5), round(-2.5), round(-0.4), round(7))  # 2 4 -2 0 7
+print(round(2.675, 2), round(0.125, 2), round(2.5, 0))          # 2.67 0.12 2.0
+print(round(1234.5678, -2), round(15, -1), round(25, -1))       # 1200.0 20 20
+
+# repr: the text a value has inside a list
+print(repr("a\n'b\""), repr(1), repr([1, "x"]), repr(nil))      # "a\n'b\"" 1 [1, "x"] nil
+
+# Errors
+def show(f):
+    try:
+        f()
+    except Error as e:
+        print(f"{e.kind.name}: {e}")
+show(lambda: min([]))                                           # ValueError: min() iterable argument is empty
+show(lambda: max(1, 2, default=3))                              # TypeError: Cannot specify a default ...
+show(lambda: sum(["a", "b"], ""))                               # TypeError: sum() can't add strings ...
+show(lambda: reversed(5))                                       # TypeError: 'int' is not reversible
+show(lambda: zip([1], [1, 2], strict=true))                     # ValueError: zip() argument 2 is longer than argument 1
+show(lambda: zip([1, 2], [1], [1], strict=true))                # ValueError: zip() argument 2 is shorter than argument 1
+show(lambda: round(float("inf")))                               # OverflowError: Cannot convert infinity to int
+show(lambda: round(1.5, 1.0))                                   # TypeError: round() ndigits must be an int, not float
+show(lambda: abs("x"))                                          # TypeError: abs() needs a number, not string
+show(lambda: enumerate([1], 1.5))                               # TypeError: enumerate() start must be an int, not float
