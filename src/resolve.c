@@ -155,6 +155,28 @@ static void resolve_name(SabfState *S, Scope *scope, Expr *e) {
     e->as.var.slot = global_slot(S, name, strlen(name));
 }
 
+static void resolve_expr(SabfState *S, Scope *scope, Expr *e);
+
+// A comprehension runs in a scope of its own, as in Python 3, so its loop variables don't leak
+// into (or overwrite) the enclosing function's or the module's. The first iterable is evaluated
+// outside that scope, before it starts.
+static void resolve_comprehension(SabfState *S, Scope *parent, Expr *e) {
+    Scope scope;
+    memset(&scope, 0, sizeof(scope));
+    scope.parent = parent;
+    for (int i = 0; i < e->as.comp.count; ++i) add_assigned(S, &scope, e->as.comp.clauses[i]->target);
+
+    for (int i = 0; i < e->as.comp.count; ++i) {
+        CompClause *c = e->as.comp.clauses[i];
+        resolve_expr(S, i == 0 ? parent : &scope, c->iterable);
+        resolve_expr(S, &scope, c->target);
+        for (int j = 0; j < c->cond_count; ++j) resolve_expr(S, &scope, c->conds[j]);
+    }
+    resolve_expr(S, &scope, e->as.comp.key);
+    resolve_expr(S, &scope, e->as.comp.value);
+    e->as.comp.local_count = scope.locals.count;
+}
+
 static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -215,6 +237,15 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             break;
         case EXPR_ATTR:
             resolve_expr(S, scope, e->as.attr.object);
+            break;
+        case EXPR_LAMBDA: {
+            FuncDecl *decl = e->as.lambda;
+            for (int i = 0; i < decl->param_count - decl->required; ++i) resolve_expr(S, scope, decl->defaults[i]);
+            resolve_function(S, scope, decl);
+            break;
+        }
+        case EXPR_COMP:
+            resolve_comprehension(S, scope, e);
             break;
         default:
             break;  // literals, already-resolved names

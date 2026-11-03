@@ -20,9 +20,9 @@ static const struct {
     {"continue", TOK_CONTINUE}, {"pass", TOK_PASS}, {"global", TOK_GLOBAL},
     {"nonlocal", TOK_NONLOCAL},
     {"try", TOK_TRY}, {"except", TOK_EXCEPT}, {"finally", TOK_FINALLY}, {"raise", TOK_RAISE},
-    {"as", TOK_AS}, {"del", TOK_DEL},
+    {"as", TOK_AS}, {"del", TOK_DEL}, {"lambda", TOK_LAMBDA},
     // reserved so scripts can't use them as names before they're implemented
-    {"with", TOK_RESERVED}, {"lambda", TOK_RESERVED}, {"import", TOK_RESERVED},
+    {"with", TOK_RESERVED}, {"import", TOK_RESERVED},
     {"from", TOK_RESERVED}, {"class", TOK_RESERVED},
     {"is", TOK_RESERVED}, {"assert", TOK_RESERVED}, {"yield", TOK_RESERVED},
     {"async", TOK_RESERVED}, {"await", TOK_RESERVED},

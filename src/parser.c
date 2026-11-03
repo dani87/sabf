@@ -489,6 +489,45 @@ static void SABF_NORETURN no_tuples(Parser *P) {
     sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Tuples aren't supported yet; use a list, like [a, b]");
 }
 
+// `f(x for x in xs)` and `(x for x in xs)` would be generators, which SABF doesn't have yet
+static void no_generator(Parser *P) {
+    if (check(P, TOK_FOR))
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line,
+                   "Generator expressions aren't supported yet; use a list comprehension, like [x for x in xs]");
+}
+
+static Expr *parse_or(Parser *P);
+static Expr *parse_target(Parser *P);
+static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser *));
+static void check_target(Parser *P, Expr *e, int line);
+
+// The `for target in iterable if cond ...` clauses after the first item of a comprehension, up to
+// the closing bracket. As in Python, iterables and conditions can't be bare conditional expressions.
+static Expr *parse_comprehension(Parser *P, Expr *key, Expr *value, int line, TokenType close, const char *what) {
+    Vec clauses = {0};
+    while (check(P, TOK_FOR)) {
+        CompClause *c = arena_alloc(P->S, sizeof(CompClause));
+        int clause_line = P->current.line;
+        advance(P);
+        c->target = parse_expression_list(P, parse_target(P), parse_target);
+        check_target(P, c->target, clause_line);
+        expect(P, TOK_IN, "'in'");
+        c->iterable = parse_or(P);
+        Vec conds = {0};
+        while (match(P, TOK_IF)) vec_push(P, &conds, parse_or(P));
+        c->conds = (Expr **)conds.items;
+        c->cond_count = conds.count;
+        vec_push(P, &clauses, c);
+    }
+    expect(P, close, what);
+    Expr *e = new_expr(P, EXPR_COMP, line);
+    e->as.comp.key = key;
+    e->as.comp.value = value;
+    e->as.comp.clauses = (CompClause **)clauses.items;
+    e->as.comp.count = clauses.count;
+    return e;
+}
+
 // Parses "(arg, ..., name=value, ...)" after the opening parenthesis has been checked. The
 // positional arguments come first in *args, then the keyword values, whose names go in *kwnames.
 // Returns the positional count.
@@ -509,6 +548,7 @@ static int parse_args(Parser *P, Expr ***args, const char ***kwnames, int *kwcou
             sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Positional argument after a keyword argument");
         }
         vec_push(P, &values, parse_expression(P));
+        no_generator(P);
         if (!match(P, TOK_COMMA)) break;
     }
     expect(P, TOK_RPAREN, "')'");
@@ -551,6 +591,7 @@ static Expr *parse_atom(Parser *P) {
             if (check(P, TOK_RPAREN)) no_tuples(P);
             e = parse_expression(P);
             if (check(P, TOK_COMMA)) no_tuples(P);
+            no_generator(P);
             expect(P, TOK_RPAREN, "')'");
             return e;
         case TOK_LBRACKET: {
@@ -558,6 +599,8 @@ static Expr *parse_atom(Parser *P) {
             Vec items = {0};
             while (!check(P, TOK_RBRACKET)) {
                 vec_push(P, &items, parse_expression(P));
+                if (items.count == 1 && check(P, TOK_FOR))
+                    return parse_comprehension(P, NULL, items.items[0], tok.line, TOK_RBRACKET, "']'");
                 if (!match(P, TOK_COMMA)) break;
             }
             expect(P, TOK_RBRACKET, "']'");
@@ -571,8 +614,13 @@ static Expr *parse_atom(Parser *P) {
             Vec keys = {0}, values = {0};
             while (!check(P, TOK_RBRACE)) {
                 vec_push(P, &keys, parse_expression(P));
+                if (check(P, TOK_FOR))
+                    sabf_raise(P->S, ERR_SYNTAX, P->current.line,
+                               "Sets aren't supported; use a list comprehension, like [x for x in xs]");
                 expect(P, TOK_COLON, "':' after dict key");
                 vec_push(P, &values, parse_expression(P));
+                if (keys.count == 1 && check(P, TOK_FOR))
+                    return parse_comprehension(P, keys.items[0], values.items[0], tok.line, TOK_RBRACE, "'}'");
                 if (!match(P, TOK_COMMA)) break;
             }
             expect(P, TOK_RBRACE, "'}'");
@@ -801,9 +849,32 @@ static Expr *parse_ternary(Parser *P) {
     return t;
 }
 
+static Expr *name_expr(Parser *P);
+static Stmt *new_stmt(Parser *P, StmtKind kind, int line);
+static void parse_params(Parser *P, FuncDecl *decl, TokenType end);
+
+// lambda a, b=1: expr. It's a function whose body is `return expr`.
+static Expr *parse_lambda(Parser *P) {
+    Expr *e = new_expr(P, EXPR_LAMBDA, P->current.line);
+    advance(P);
+    FuncDecl *decl = arena_alloc(P->S, sizeof(FuncDecl));
+    memset(decl, 0, sizeof(*decl));
+    decl->line = e->line;
+    decl->name = "<lambda>";
+    parse_params(P, decl, TOK_COLON);
+    expect(P, TOK_COLON, "':'");
+    Stmt *ret = new_stmt(P, STMT_RETURN, e->line);
+    ret->as.expr = parse_expression(P);
+    decl->body.stmts = arena_alloc(P->S, sizeof(Stmt *));
+    decl->body.stmts[0] = ret;
+    decl->body.count = 1;
+    e->as.lambda = decl;
+    return e;
+}
+
 static Expr *parse_expression(Parser *P) {
     enter(P);
-    Expr *e = parse_ternary(P);
+    Expr *e = check(P, TOK_LAMBDA) ? parse_lambda(P) : parse_ternary(P);
     P->depth--;
     return e;
 }
@@ -1039,18 +1110,10 @@ static Stmt *parse_for(Parser *P) {
     return st;
 }
 
-static Stmt *parse_def(Parser *P) {
-    Stmt *st = new_stmt(P, STMT_DEF, P->current.line);
-    advance(P);
-    FuncDecl *decl = arena_alloc(P->S, sizeof(FuncDecl));
-    memset(decl, 0, sizeof(*decl));
-    decl->line = st->line;
-    st->as.def.target = name_expr(P);
-    decl->name = st->as.def.target->as.var.name;
-
-    expect(P, TOK_LPAREN, "'('");
+// Parameters `a, b=default, ...` up to (not including) `end`
+static void parse_params(Parser *P, FuncDecl *decl, TokenType end) {
     Vec params = {0}, defaults = {0};
-    while (!check(P, TOK_RPAREN)) {
+    while (!check(P, end)) {
         int line = P->current.line;
         const char *param = name_expr(P)->as.var.name;
         for (int i = 0; i < params.count; ++i)
@@ -1063,12 +1126,24 @@ static Stmt *parse_def(Parser *P) {
             sabf_raise(P->S, ERR_SYNTAX, line, "Parameter '%s' without a default follows one with a default", param);
         if (!match(P, TOK_COMMA)) break;
     }
-    expect(P, TOK_RPAREN, "')'");
-
     decl->params = (const char **)params.items;
     decl->param_count = params.count;
     decl->required = params.count - defaults.count;
     decl->defaults = (Expr **)defaults.items;
+}
+
+static Stmt *parse_def(Parser *P) {
+    Stmt *st = new_stmt(P, STMT_DEF, P->current.line);
+    advance(P);
+    FuncDecl *decl = arena_alloc(P->S, sizeof(FuncDecl));
+    memset(decl, 0, sizeof(*decl));
+    decl->line = st->line;
+    st->as.def.target = name_expr(P);
+    decl->name = st->as.def.target->as.var.name;
+
+    expect(P, TOK_LPAREN, "'('");
+    parse_params(P, decl, TOK_RPAREN);
+    expect(P, TOK_RPAREN, "')'");
 
     int saved_loops = P->loop_depth;
     P->loop_depth = 0;  // break/continue can't cross a function boundary

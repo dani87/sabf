@@ -1,0 +1,13 @@
+11 3 6
+<function <lambda>>
+42
+["db1", "web2", "web10"]
+a2b4
+12
+[2, 2, 2]
+[0, 1, 2]
+neg pos
+a b
+[stderr]
+TypeError: <lambda>() takes 1 to 2 arguments, got 3 on line 27
+[exit 1]

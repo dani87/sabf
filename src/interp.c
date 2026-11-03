@@ -23,6 +23,8 @@ static Value eval(SabfState *S, Expr *e);
 static void  push_slice_bounds(SabfState *S, Expr *e);
 static Value get_slice(SabfState *S, Value object, const Value *bounds, int line);
 static ExecStatus exec_block(SabfState *S, Block *block);
+static Value make_function(SabfState *S, FuncDecl *decl);
+static Value eval_comprehension(SabfState *S, Expr *e);
 
 static Value int_result(SabfState *S, bool overflow, int64_t value, int line) {
     if (overflow) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
@@ -790,6 +792,12 @@ static Value eval_inner(SabfState *S, Expr *e) {
             return v;
         }
 
+        case EXPR_COMP:
+            return eval_comprehension(S, e);
+
+        case EXPR_LAMBDA:
+            return make_function(S, e->as.lambda);
+
         case EXPR_GLOBAL: {
             Value v = S->globals[e->as.var.slot];
             if (v.type == VAL_UNDEF) sabf_raise(S, ERR_NAME, e->line, "Undefined variable: %s", e->as.var.name);
@@ -1042,73 +1050,125 @@ static void exec_augassign(SabfState *S, Stmt *st) {
     pop(S, 4);
 }
 
-static ExecStatus exec_for(SabfState *S, Stmt *st) {
-    Value iterable = eval(S, st->as.for_.iterable);
-    push(S, iterable);
-    ExecStatus result = EXEC_NORMAL;
+// Walks what a `for` loop or a comprehension iterates over: list items (by index, so items appended
+// during the loop are visited too, as in Python), dict keys, string characters, byte values or a
+// range. The iterable must be rooted for as long as the Iter is used.
+typedef struct {
+    Value    v;
+    int64_t  i, n;
+    uint32_t version;
+} Iter;
 
-    if (iterable.type == VAL_LIST) {
-        // Index-based, like Python: items appended during the loop are visited too
-        for (int i = 0; i < AS_LIST(iterable)->count; ++i) {
-            push(S, AS_LIST(iterable)->items[i]);
-            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
-            pop(S, 1);
-            ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) { result = status; break; }
-            if (status == EXEC_RETURN) { result = status; break; }
+static void iter_start(SabfState *S, Iter *it, Value v, int line) {
+    it->v = v;
+    it->i = 0;
+    if (v.type == VAL_DICT) it->version = AS_DICT(v)->version;
+    else if (v.type == VAL_RANGE) it->n = range_length(AS_RANGE(v));
+    else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES)
+        sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
+}
+
+// Sets *item to the next item and returns true, or returns false at the end. A string's character
+// is a new string, so root it before allocating anything else.
+static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
+    switch (it->v.type) {
+        case VAL_LIST:
+            if (it->i >= AS_LIST(it->v)->count) return false;
+            *item = AS_LIST(it->v)->items[it->i++];
+            return true;
+        case VAL_DICT: {
+            // As in Python, adding or removing keys during the loop is an error
+            ObjDict *d = AS_DICT(it->v);
+            if (d->version != it->version) sabf_raise(S, ERR_RUNTIME, line, "Dict changed size during iteration");
+            while (it->i < d->used && d->entries[it->i].key.type == VAL_UNDEF) it->i++;
+            if (it->i >= d->used) return false;
+            *item = d->entries[it->i++].key;
+            return true;
         }
-    } else if (iterable.type == VAL_DICT) {
-        // Keys in insertion order. As in Python, adding or removing keys during the loop is an error.
-        ObjDict *d = AS_DICT(iterable);
-        uint32_t version = d->version;
-        for (int i = 0; i < d->used; ++i) {
-            if (d->entries[i].key.type == VAL_UNDEF) continue;
-            push(S, d->entries[i].key);
-            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
-            pop(S, 1);
-            ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) { result = status; break; }
-            if (status == EXEC_RETURN) { result = status; break; }
-            if (d->version != version)
-                sabf_raise(S, ERR_RUNTIME, st->line, "Dict changed size during iteration");
-        }
-    } else if (iterable.type == VAL_STRING || iterable.type == VAL_BYTES) {
-        // Characters (each a string), or byte values (ints). Strings can't change, so a pointer is safe.
-        ObjString *str = AS_STRING(iterable);
-        for (size_t i = 0; i < str->len;) {
-            Value item;
-            if (iterable.type == VAL_BYTES) {
-                item = make_int((unsigned char)str->chars[i++]);
-            } else {
-                const char *p = str->chars + i;
-                utf8_next(&p);
-                size_t n = (size_t)(p - (str->chars + i));
-                item = make_text(S, str->chars + i, n, 1);
-                i += n;
+        case VAL_RANGE:
+            if (it->i >= it->n) return false;
+            *item = make_int(AS_RANGE(it->v)->start + it->i++ * AS_RANGE(it->v)->step);
+            return true;
+        default: {  // strings can't change, so the offset in it->i stays valid
+            ObjString *str = AS_STRING(it->v);
+            if ((size_t)it->i >= str->len) return false;
+            const char *p = str->chars + it->i;
+            if (it->v.type == VAL_BYTES) {
+                *item = make_int((unsigned char)*p);
+                it->i++;
+                return true;
             }
-            push(S, item);
-            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
-            pop(S, 1);
-            ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) { result = status; break; }
-            if (status == EXEC_RETURN) { result = status; break; }
+            utf8_next(&p);
+            size_t n = (size_t)(p - (str->chars + it->i));
+            *item = make_text(S, str->chars + it->i, n, 1);
+            it->i += (int64_t)n;
+            return true;
         }
-    } else if (iterable.type == VAL_RANGE) {
-        ObjRange *r = AS_RANGE(iterable);
-        int64_t n = range_length(r);
-        for (int64_t i = 0; i < n; ++i) {
-            assign(S, st->as.for_.target, make_int(r->start + i * r->step), st->line);
-            ExecStatus status = exec_block(S, &st->as.for_.body);
-            if (status == EXEC_BREAK) { result = status; break; }
-            if (status == EXEC_RETURN) { result = status; break; }
-        }
-    } else {
-        sabf_raise(S, ERR_TYPE, st->line, "'%s' is not iterable", value_type_to_string(iterable.type));
     }
+}
 
+static ExecStatus exec_for(SabfState *S, Stmt *st) {
+    push(S, eval(S, st->as.for_.iterable));
+    Iter it;
+    iter_start(S, &it, S->stack[S->sp - 1], st->line);
+    ExecStatus result = EXEC_NORMAL;
+    Value item;
+    while (iter_next(S, &it, &item, st->line)) {
+        push(S, item);
+        assign(S, st->as.for_.target, item, st->line);
+        pop(S, 1);
+        ExecStatus status = exec_block(S, &st->as.for_.body);
+        if (status == EXEC_BREAK || status == EXEC_RETURN) { result = status; break; }
+    }
     pop(S, 1);
     if (result == EXEC_BREAK) return EXEC_NORMAL;
     if (result == EXEC_NORMAL && st->as.for_.else_block) return exec_block(S, st->as.for_.else_block);
+    return result;
+}
+
+// Runs clause k of a comprehension over `iterable` (rooted), adding to the result at stack[result].
+static void comprehension_loop(SabfState *S, Expr *e, int k, Value iterable, int result) {
+    CompClause *c = e->as.comp.clauses[k];
+    Iter it;
+    iter_start(S, &it, iterable, e->line);
+    Value item;
+    while (iter_next(S, &it, &item, e->line)) {
+        push(S, item);
+        assign(S, c->target, item, e->line);
+        pop(S, 1);
+        bool keep = true;
+        for (int j = 0; j < c->cond_count && keep; ++j) keep = is_truthy(eval(S, c->conds[j]));
+        if (!keep) continue;
+        if (k + 1 < e->as.comp.count) {
+            push(S, eval(S, e->as.comp.clauses[k + 1]->iterable));
+            comprehension_loop(S, e, k + 1, S->stack[S->sp - 1], result);
+            pop(S, 1);
+        } else if (e->as.comp.key) {  // the key is evaluated first, as in Python 3.8+
+            push(S, eval(S, e->as.comp.key));
+            push(S, eval(S, e->as.comp.value));
+            dict_set(S, AS_DICT(S->stack[result]), S->stack[S->sp - 2], S->stack[S->sp - 1], e->line);
+            pop(S, 2);
+        } else {
+            push(S, eval(S, e->as.comp.value));
+            list_append(S, AS_LIST(S->stack[result]), S->stack[S->sp - 1]);
+            pop(S, 1);
+        }
+    }
+}
+
+// [v for ...] or {k: v for ...}: the first iterable is evaluated here, the rest runs in a new
+// environment (like a call's) that holds the loop variables.
+static Value eval_comprehension(SabfState *S, Expr *e) {
+    int base = S->sp;
+    push(S, eval(S, e->as.comp.clauses[0]->iterable));
+    if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, e->line, "Maximum recursion depth exceeded");
+    ObjEnv *env = new_env(S, e->as.comp.local_count, S->frame_count ? S->frames[S->frame_count - 1] : NULL);
+    S->frames[S->frame_count++] = env;  // a GC root from here on
+    push(S, e->as.comp.key ? new_dict(S) : new_list(S, 0));
+    comprehension_loop(S, e, 0, S->stack[base], base + 1);
+    S->frame_count--;
+    Value result = S->stack[base + 1];
+    S->sp = base;
     return result;
 }
 
@@ -1156,8 +1216,8 @@ static void exec_del(SabfState *S, Stmt *st) {
     }
 }
 
-static void exec_def(SabfState *S, Stmt *st) {
-    FuncDecl *decl = st->as.def.decl;
+// A function value for `def` or `lambda`: evaluates the defaults and captures the current environment
+static Value make_function(SabfState *S, FuncDecl *decl) {
     int count = decl->param_count - decl->required;
     int base = S->sp;
     for (int i = 0; i < count; ++i) push(S, eval(S, decl->defaults[i]));
@@ -1172,8 +1232,14 @@ static void exec_def(SabfState *S, Stmt *st) {
     Value v;
     v.type = VAL_FUNCTION;
     v.as.obj = &fn->obj;
-    assign(S, st->as.def.target, v, st->line);
     pop(S, count);
+    return v;
+}
+
+static void exec_def(SabfState *S, Stmt *st) {
+    push(S, make_function(S, st->as.def.decl));
+    assign(S, st->as.def.target, S->stack[S->sp - 1], st->line);
+    pop(S, 1);
 }
 
 static bool kind_matches(ObjKind *kind, ObjKind *target) {
