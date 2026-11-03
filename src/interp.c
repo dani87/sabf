@@ -685,6 +685,13 @@ static Value call_value(SabfState *S, Value callee, Value *args, int argc, const
             if (native->params || kwcount > 0)
                 argc = bind_keywords(S, native->name, native->params, native->nparams, native->variadic, args,
                                      argc, kwnames, kwcount, line);
+            if (native->unset_undef) {  // keyword-only parameters not given are VAL_UNDEF, not nil
+                for (int k = 0; k < native->nparams; ++k) {
+                    bool given = false;
+                    for (int j = 0; j < kwcount && !given; ++j) given = strcmp(kwnames[j], native->params[k]) == 0;
+                    if (!given) args[argc + k].type = VAL_UNDEF;
+                }
+            }
             return native->fn(S, argc, args, line);
         }
         case VAL_FUNCTION:
@@ -1634,6 +1641,325 @@ static Value native_range(SabfState *S, int argc, Value *args, int line) {
 }
 
 // sys.exit(), sys.exit(code) or sys.exit("message"): stops the script; not catchable by except.
+// ---- min max sum sorted reversed enumerate zip any all abs round repr ----
+// As in Python, except that the ones Python gives iterators (reversed, enumerate, zip) return lists.
+
+// min() and max(): the smallest or largest of one iterable, or of several arguments, compared by
+// key(item) when a key is given. The first of equal items wins, as in Python. key= and default=
+// are at args[argc] and args[argc + 1]; default is VAL_UNDEF when not given, since nil is a
+// valid default (max(files, default=nil)).
+static Value min_max(SabfState *S, const char *name, int op, int argc, Value *args, int line) {
+    Value key = args[argc], fallback = args[argc + 1];
+    if (key.type == VAL_UNDEF) key = make_nil();
+    if (argc == 0) sabf_raise(S, ERR_TYPE, line, "%s() expected at least 1 argument, got 0", name);
+    if (argc > 1 && fallback.type != VAL_UNDEF)
+        sabf_raise(S, ERR_TYPE, line, "Cannot specify a default for %s() with multiple positional arguments", name);
+    int base = S->sp;
+    if (argc == 1) {
+        push(S, args[0]);
+    } else {
+        push(S, new_list(S, argc));
+        memcpy(AS_LIST(S->stack[base])->items, args, sizeof(Value) * argc);
+        AS_LIST(S->stack[base])->count = argc;
+    }
+    push(S, make_nil());  // base + 1: the best item so far
+    push(S, make_nil());  // base + 2: its key
+    Iter it;
+    iter_start(S, &it, S->stack[base], line);
+    bool found = false;
+    Value item;
+    while (iter_next(S, &it, &item, line)) {
+        S->sp = base + 3;
+        push(S, item);
+        Value k = item;
+        if (key.type != VAL_NIL) {
+            k = call_value(S, key, &S->stack[base + 3], 1, NULL, 0, line);
+            S->sp = base + 4;
+            push(S, k);
+        }
+        if (!found || compare_values(S, op, k, S->stack[base + 2], line)) {
+            S->stack[base + 1] = S->stack[base + 3];
+            S->stack[base + 2] = k;
+            found = true;
+        }
+    }
+    Value best = S->stack[base + 1];
+    S->sp = base;
+    if (found) return best;
+    if (fallback.type != VAL_UNDEF) return fallback;
+    sabf_raise(S, ERR_VALUE, line, "%s() iterable argument is empty", name);
+}
+
+static Value native_min(SabfState *S, int argc, Value *args, int line) {
+    return min_max(S, "min", TOK_LT, argc, args, line);
+}
+
+static Value native_max(SabfState *S, int argc, Value *args, int line) {
+    return min_max(S, "max", TOK_GT, argc, args, line);
+}
+
+// sum(iterable, start=0), with Python's algorithm: ints are added as ints, and floats with
+// Neumaier's compensated summation (so sum([0.1] * 10) is 1.0), until an item of another type
+// turns the rest into plain `+`.
+static Value native_sum(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "sum", argc, 1, 2, line);
+    Value start = argc > 1 && args[1].type != VAL_NIL ? args[1] : make_int(0);
+    if (start.type == VAL_STRING) sabf_raise(S, ERR_TYPE, line, "sum() can't add strings; use \"\".join(items)");
+    if (start.type == VAL_BYTES) sabf_raise(S, ERR_TYPE, line, "sum() can't add bytes; use b\"\".join(items)");
+    int base = S->sp;
+    push(S, args[0]);
+    push(S, start);  // base + 1: the result, when it isn't held in i_result or f_result
+    enum { SUM_INT, SUM_FLOAT, SUM_ANY } mode = start.type == VAL_INT ? SUM_INT : start.type == VAL_FLOAT ? SUM_FLOAT : SUM_ANY;
+    int64_t i_result = start.type == VAL_INT ? start.as.i : 0;
+    double f_result = start.type == VAL_FLOAT ? start.as.f : 0, c = 0;
+    Iter it;
+    iter_start(S, &it, args[0], line);
+    Value item;
+    while (iter_next(S, &it, &item, line)) {
+        bool is_int = item.type == VAL_INT || item.type == VAL_BOOL;
+        if (mode == SUM_INT && is_int) {
+            i_result = int_add(S, i_result, item.as.i, line).as.i;
+            continue;
+        }
+        if (mode == SUM_FLOAT && (item.type == VAL_FLOAT || is_int)) {
+            double x = item.type == VAL_FLOAT ? item.as.f : (double)item.as.i, t = f_result + x;
+            c += fabs(f_result) >= fabs(x) ? (f_result - t) + x : (x - t) + f_result;
+            f_result = t;
+            continue;
+        }
+        if (mode == SUM_INT) S->stack[base + 1] = make_int(i_result);
+        if (mode == SUM_FLOAT) S->stack[base + 1] = make_float(c != 0 && isfinite(c) ? f_result + c : f_result);
+        push(S, item);
+        Value r = eval_binary(S, TOK_PLUS, S->stack[base + 1], item, line);
+        S->stack[base + 1] = r;
+        S->sp = base + 2;
+        if (mode == SUM_INT && r.type == VAL_FLOAT) {  // an int sum meeting a float carries on as floats
+            mode = SUM_FLOAT;
+            f_result = r.as.f;
+            c = 0;
+        } else {
+            mode = SUM_ANY;
+        }
+    }
+    S->sp = base;
+    if (mode == SUM_INT) return make_int(i_result);
+    if (mode == SUM_FLOAT) return make_float(c != 0 && isfinite(c) ? f_result + c : f_result);
+    return S->stack[base + 1];
+}
+
+// sorted(iterable, key=nil, reverse=false): a new sorted list
+static Value native_sorted(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "sorted", argc, 1, 1, line);
+    push(S, iterable_to_list(S, args[0], line));
+    sort_list(S, AS_LIST(S->stack[S->sp - 1]), args[1], is_truthy(args[2]), line);
+    return S->stack[S->sp - 1];
+}
+
+// reversed(seq): a new list, in reverse order, of a list's items, a dict's keys, a string's
+// characters, a bytes value's ints or a range's numbers
+static Value native_reversed(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "reversed", argc, 1, 1, line);
+    ValueType t = args[0].type;
+    if (t != VAL_LIST && t != VAL_DICT && t != VAL_STRING && t != VAL_BYTES && t != VAL_RANGE)
+        sabf_raise(S, ERR_TYPE, line, "'%s' is not reversible", value_type_to_string(t));
+    Value v = iterable_to_list(S, args[0], line);
+    ObjList *lst = AS_LIST(v);
+    for (int i = 0, j = lst->count - 1; i < j; ++i, --j) {
+        Value tmp = lst->items[i];
+        lst->items[i] = lst->items[j];
+        lst->items[j] = tmp;
+    }
+    return v;
+}
+
+// enumerate(iterable, start=0): a list of [index, item] pairs
+static Value native_enumerate(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "enumerate", argc, 1, 2, line);
+    Value start = argc > 1 ? args[1] : make_nil();
+    if (start.type != VAL_NIL && start.type != VAL_INT && start.type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "enumerate() start must be an int, not %s", value_type_to_string(start.type));
+    int64_t i = start.type == VAL_NIL ? 0 : start.as.i;
+    int base = S->sp;
+    push(S, args[0]);
+    push(S, new_list(S, 0));
+    Iter it;
+    iter_start(S, &it, args[0], line);
+    Value item;
+    bool first = true;
+    while (iter_next(S, &it, &item, line)) {
+        if (!first) i = int_add(S, i, 1, line).as.i;
+        first = false;
+        push(S, item);
+        Value pair = new_list(S, 2);
+        AS_LIST(pair)->items[0] = make_int(i);
+        AS_LIST(pair)->items[1] = item;
+        AS_LIST(pair)->count = 2;
+        push(S, pair);
+        list_append(S, AS_LIST(S->stack[base + 1]), pair);
+        S->sp = base + 2;
+    }
+    Value result = S->stack[base + 1];
+    S->sp = base;
+    return result;
+}
+
+// zip(*iterables, strict=false): a list of lists, one per position, as long as the shortest
+// iterable. With strict=true, iterables of different lengths are a ValueError.
+static Value native_zip(SabfState *S, int argc, Value *args, int line) {
+    int base = S->sp;
+    int n = INT_MAX;
+    for (int k = 0; k < argc; ++k) {  // stack[base + k]: each iterable as a list
+        push(S, args[k].type == VAL_LIST ? args[k] : iterable_to_list(S, args[k], line));
+        int count = AS_LIST(S->stack[base + k])->count;
+        if (count < n) n = count;
+    }
+    if (argc == 0) n = 0;
+    if (is_truthy(args[argc])) {
+        int shortest = 0;
+        while (AS_LIST(S->stack[base + shortest])->count != n) shortest++;
+        int k = shortest;
+        if (shortest == 0) {  // which one is longer than the first?
+            k = 1;
+            while (k < argc && AS_LIST(S->stack[base + k])->count == n) k++;
+        }
+        if (k < argc) {
+            char before[32];
+            snprintf(before, sizeof(before), k == 1 ? "argument 1" : "arguments 1-%d", k);
+            sabf_raise(S, ERR_VALUE, line, "zip() argument %d is %s than %s", k + 1,
+                       shortest == 0 ? "longer" : "shorter", before);
+        }
+    }
+    push(S, new_list(S, n));
+    for (int i = 0; i < n; ++i) {
+        Value row = new_list(S, argc);
+        for (int k = 0; k < argc; ++k) AS_LIST(row)->items[k] = AS_LIST(S->stack[base + k])->items[i];
+        AS_LIST(row)->count = argc;
+        ObjList *result = AS_LIST(S->stack[base + argc]);
+        result->items[i] = row;
+        result->count = i + 1;
+    }
+    Value result = S->stack[base + argc];
+    S->sp = base;
+    return result;
+}
+
+static Value any_all(SabfState *S, const char *name, bool want, int argc, Value *args, int line) {
+    expect_argc(S, name, argc, 1, 1, line);
+    Iter it;
+    iter_start(S, &it, args[0], line);
+    Value item;
+    while (iter_next(S, &it, &item, line))
+        if (is_truthy(item) == want) return make_bool(want);
+    return make_bool(!want);
+}
+
+static Value native_any(SabfState *S, int argc, Value *args, int line) {
+    return any_all(S, "any", true, argc, args, line);
+}
+
+static Value native_all(SabfState *S, int argc, Value *args, int line) {
+    return any_all(S, "all", false, argc, args, line);
+}
+
+static Value native_abs(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "abs", argc, 1, 1, line);
+    Value x = args[0];
+    if (x.type == VAL_FLOAT) return make_float(fabs(x.as.f));
+    if (x.type == VAL_INT || x.type == VAL_BOOL) return x.as.i < 0 ? int_sub(S, 0, x.as.i, line) : make_int(x.as.i);
+    sabf_raise(S, ERR_TYPE, line, "abs() needs a number, not %s", value_type_to_string(x.type));
+}
+
+// round(int, ndigits) for ndigits < 0: to a multiple of 10^-ndigits, halves to even
+static Value round_int(SabfState *S, int64_t x, int64_t ndigits, int line) {
+    uint64_t ax = x < 0 ? -(uint64_t)x : (uint64_t)x, result;
+    if (ndigits < -19) return make_int(0);
+    if (ndigits == -19) {  // 10^19 is more than any int64
+        if (ax > 5000000000000000000u) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
+        return make_int(0);
+    }
+    uint64_t p = 1;
+    for (int64_t i = 0; i < -ndigits; ++i) p *= 10;
+    uint64_t q = ax / p, r = ax % p;
+    if (2 * r > p || (2 * r == p && q % 2 == 1)) q++;
+    result = q * p;
+    if (result > (x < 0 ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX))
+        sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
+    return make_int(x < 0 ? (int64_t)(0 - result) : (int64_t)result);
+}
+
+// round(float, ndigits): the decimal value nearest to x with ndigits digits after the point (before
+// it, when negative), halves to even, computed exactly from x's binary value as Python does: so
+// round(2.675, 2) is 2.67, because 2.675 is really 2.67499999999999982236431605997495353221893310546875.
+static Value round_float(SabfState *S, double x, int64_t ndigits, int line) {
+    if (!isfinite(x) || x == 0 || ndigits > 323) return make_float(x);
+    if (ndigits < -308) return make_float(0.0 * x);
+    char buf[720];
+    if (ndigits >= 0) {
+        snprintf(buf, sizeof(buf), "%.*f", (int)ndigits, x);  // printf rounds the exact value, halves to even
+        return make_float(strtod(buf, NULL));
+    }
+    // The integer part's exact digits, rounded at position -ndigits from the right; the fraction
+    // only matters for a tie
+    double ip = trunc(fabs(x));
+    bool has_fraction = fabs(x) != ip;
+    int drop = (int)-ndigits;
+    char *digits = buf + 1;
+    int len = snprintf(digits, sizeof(buf) - 1 - drop, "%.0f", ip);
+    if (len <= drop) {  // pad with leading zeros so at least one digit is kept
+        memmove(digits + (drop + 1 - len), digits, (size_t)len + 1);
+        memset(digits, '0', (size_t)(drop + 1 - len));
+        len = drop + 1;
+    }
+    int keep = len - drop;
+    bool rest = has_fraction;
+    for (int i = keep + 1; i < len && !rest; ++i) rest = digits[i] != '0';
+    char d = digits[keep];
+    bool up = d > '5' || (d == '5' && (rest || (digits[keep - 1] - '0') % 2 == 1));
+    for (int i = keep; i < len; ++i) digits[i] = '0';
+    if (up) {
+        int i = keep - 1;
+        while (i >= 0 && digits[i] == '9') digits[i--] = '0';
+        if (i >= 0) {
+            digits[i]++;
+        } else {
+            digits--;
+            digits[0] = '1';
+        }
+    }
+    double result = strtod(digits, NULL);
+    if (isinf(result)) sabf_raise(S, ERR_OVERFLOW, line, "round() result is too large for a float");
+    return make_float(x < 0 ? -result : result);
+}
+
+// round(number, ndigits=nil): to an int without ndigits, else to the same type. Halves go to the
+// even neighbour, as in Python (round(2.5) is 2).
+static Value native_round(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "round", argc, 1, 2, line);
+    Value x = args[0], nd = argc > 1 ? args[1] : make_nil();
+    if (x.type != VAL_INT && x.type != VAL_BOOL && x.type != VAL_FLOAT)
+        sabf_raise(S, ERR_TYPE, line, "round() needs a number, not %s", value_type_to_string(x.type));
+    if (nd.type != VAL_NIL && nd.type != VAL_INT && nd.type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "round() ndigits must be an int, not %s", value_type_to_string(nd.type));
+    if (x.type != VAL_FLOAT) {
+        if (nd.type == VAL_NIL || nd.as.i >= 0) return make_int(x.as.i);
+        return round_int(S, x.as.i, nd.as.i, line);
+    }
+    if (nd.type != VAL_NIL) return round_float(S, x.as.f, nd.as.i, line);
+    if (isnan(x.as.f)) sabf_raise(S, ERR_VALUE, line, "Cannot convert nan to int");
+    if (isinf(x.as.f)) sabf_raise(S, ERR_OVERFLOW, line, "Cannot convert infinity to int");
+    double r = rint(x.as.f);  // the default rounding mode sends halves to even
+    if (!(r >= -0x1p63 && r < 0x1p63)) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
+    return make_int((int64_t)r);
+}
+
+// repr(x): the text x has inside a list, so strings get quotes and escapes
+static Value native_repr(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "repr", argc, 1, 1, line);
+    scratch_reset(S);
+    format_value(S, args[0], true);
+    return make_string(S, S->scratch, S->scratch_len);
+}
+
 static Value native_exit(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "exit", argc, 0, 1, line);
     S->exit_code = 0;
@@ -1657,6 +1983,7 @@ static Value make_native(SabfState *S, const char *name, NativeFn fn) {
     native->params = NULL;
     native->nparams = 0;
     native->variadic = false;
+    native->unset_undef = false;
     Value v;
     v.type = VAL_NATIVE;
     v.as.obj = &native->obj;
@@ -1683,6 +2010,7 @@ void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, 
         native->params = specs[i].params;
         native->nparams = specs[i].nparams;
         native->variadic = specs[i].variadic;
+        native->unset_undef = false;
     }
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(
         S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)(count + nconstants), VAL_NAMESPACE);
@@ -1702,13 +2030,14 @@ void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, 
 }
 
 // A built-in with keyword parameters (see bind_keywords), or none when params is NULL.
-void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
-                             bool variadic) {
+ObjNative *define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
+                          bool variadic) {
     Value v = make_native(S, name, fn);
     AS_NATIVE(v)->params = params;
     AS_NATIVE(v)->nparams = nparams;
     AS_NATIVE(v)->variadic = variadic;
     define_global(S, name, v);
+    return AS_NATIVE(v);
 }
 
 static void define_kinds(SabfState *S) {
@@ -1762,6 +2091,23 @@ void define_builtins(SabfState *S) {
     define_native(S, "bool", native_bool);
     define_native(S, "list", native_list);
     define_native(S, "dict", native_dict);
+    static const char *const min_params[] = {"key", "default"};
+    static const char *const sorted_params[] = {"key", "reverse"};
+    static const char *const start_params[] = {NULL, "start"};
+    static const char *const zip_params[] = {"strict"};
+    static const char *const round_params[] = {NULL, "ndigits"};
+    define_builtin(S, "min", native_min, min_params, 2, true)->unset_undef = true;
+    define_builtin(S, "max", native_max, min_params, 2, true)->unset_undef = true;
+    define_builtin(S, "sum", native_sum, start_params, 2, false);
+    define_builtin(S, "sorted", native_sorted, sorted_params, 2, true);
+    define_native(S, "reversed", native_reversed);
+    define_builtin(S, "enumerate", native_enumerate, start_params, 2, false);
+    define_builtin(S, "zip", native_zip, zip_params, 1, true);
+    define_native(S, "any", native_any);
+    define_native(S, "all", native_all);
+    define_native(S, "abs", native_abs);
+    define_builtin(S, "round", native_round, round_params, 2, false);
+    define_native(S, "repr", native_repr);
     define_process(S);
     define_fs(S);
     define_json(S);
