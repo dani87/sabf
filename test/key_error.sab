@@ -1,0 +1,3 @@
+# An uncaught KeyError shows the key the way it appears in a dict
+hosts = {"web1": "10.0.0.1"}
+print(hosts["web2"])  # KeyError: "web2" on line 3

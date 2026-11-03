@@ -1,0 +1,43 @@
+# del removes names, list items and slices, and dict keys
+x = 1
+del x
+try:
+    print(x)
+except NameError as e:
+    print(e.message)             # Undefined variable: x
+
+lst = [0, 1, 2, 3, 4, 5]
+del lst[0]
+del lst[-1]
+print(lst)                       # [1, 2, 3, 4]
+del lst[1:3]
+print(lst)                       # [1, 4]
+del lst[:]
+print(lst)                       # []
+
+d = {"a": 1, "b": 2, "c": 3}
+del d["b"], d["c"]
+print(d)                         # {"a": 1}
+
+# In a function, del makes the name local, as in Python
+def f():
+    y = 5
+    del y
+    try:
+        return y
+    except NameError as e:
+        return e.message
+print(f())                       # Local variable 'y' used before it was assigned
+
+try:
+    del d["zzz"]
+except KeyError as e:
+    print(e.message)             # "zzz"
+try:
+    del lst[0]
+except IndexError as e:
+    print(e.message)             # List index out of range: 0 (size: 0)
+try:
+    del never_defined
+except NameError as e:
+    print(e.message)             # Undefined variable: never_defined

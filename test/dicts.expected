@@ -1,0 +1,42 @@
+{"web": 80, "db": 5432}
+5432
+{"web": 8080, "db": 5432, "ssh": 22}
+3 0
+{}
+1.5
+{"hosts": ["a", "b"], "limits": {"cpu": 2, "mem": 1.5}}
+{1: "yes", nil: "none", b"k": "bytes", 2.5: "float"}
+float none bytes
+false
+true
+true true
+false true
+true
+false true
+empty is falsy
+5432 nil 21
+["web", "db", "ssh"]
+[8080, 5432, 22]
+[["web", 8080], ["db", 5432], ["ssh", 22]]
+22 none
+{"web": 8080, "db": 5432}
+8080 53
+{"a": 3, "b": 1, "c": 1}
+3 13
+{"a": 13, "b": 2, "c": 1, "z": 26, "y": 25}
+{} 0
+user root
+port 22
+{"user": "root!", "port": "22!"}
+500 998001 false true
+0 501
+{} {"a": 1, "b": 2} {"x": 1}
+[0, 1, 2] ["k", "v"] []
+KeyError: "missing"
+A list can't be a dict key (use a string, number, bool or nil)
+TypeError
+pop: "nope"
+Cannot order dict and dict
+Dict changed size during iteration
+Dict items must be [key, value] pairs; item 0 isn't one
+{"name": "loop", "self": {...}}

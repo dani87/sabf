@@ -1,0 +1,38 @@
+42 -1.5 10.0 true nil
+[1, "a", b"b"] {"k": "v"}
+true true
+ValueError range(1, 5)
+port 8080
+["tab\there", "quote\"", "new\nline"]
+0 7 1 3 -3
+42 -17 5 1000
+255 255 493 10
+493 31 3 0 0
+35 -9223372036854775808
+0.0 3.0 1.0 2.5
+1.5 -2.0 1000.0 0.5 5.0
+1000.25 inf -inf nan
+inf
+false false false false false false false
+true true true true
+42 true
+["a", 1]
+ValueError: Invalid literal for int() with base 10: "abc"
+ValueError: Invalid literal for int() with base 10: ""
+ValueError: Invalid literal for int() with base 10: "1__0"
+ValueError: Invalid literal for int() with base 10: "_1"
+ValueError: Invalid literal for int() with base 10: "1.5"
+OverflowError: Integer overflow
+OverflowError: Integer overflow
+ValueError: Cannot convert nan to int
+OverflowError: Cannot convert infinity to int
+TypeError: int() can't convert a list
+ValueError: Could not convert string to float: "1.2.3"
+ValueError: Could not convert string to float: "0x10"
+ValueError: Could not convert string to float: "1_"
+ValueError: Could not convert string to float: ""
+TypeError: float() can't convert a nil
+Invalid literal for int() with base 0: "010"
+int() base must be 0 or 2 to 36
+int() with a base needs a string
+Invalid literal for int() with base 8: "9"

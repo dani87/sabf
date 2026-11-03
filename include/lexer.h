@@ -11,7 +11,7 @@
 typedef enum {
     TOK_EOF, TOK_NEWLINE, TOK_INDENT, TOK_DEDENT,
     TOK_IDENTIFIER, TOK_INT, TOK_FLOAT, TOK_STRING, TOK_BYTES,
-    TOK_LPAREN, TOK_RPAREN, TOK_LBRACKET, TOK_RBRACKET, TOK_COMMA, TOK_DOT, TOK_COLON, TOK_ASSIGN,
+    TOK_LPAREN, TOK_RPAREN, TOK_LBRACKET, TOK_RBRACKET, TOK_LBRACE, TOK_RBRACE, TOK_COMMA, TOK_DOT, TOK_COLON, TOK_ASSIGN,
     TOK_PLUS, TOK_MINUS, TOK_STAR, TOK_SLASH, TOK_FLOORDIV, TOK_PERCENT, TOK_POW,
     TOK_AMPERSAND, TOK_PIPE, TOK_CARET, TOK_BITNOT, TOK_SHL, TOK_SHR,
     TOK_EQEQ, TOK_NEQ, TOK_LT, TOK_GT, TOK_LE, TOK_GE,
@@ -19,7 +19,7 @@ typedef enum {
     TOK_AND, TOK_OR, TOK_NOT, TOK_IN, TOK_NIL, TOK_TRUE, TOK_FALSE,
     TOK_DEF, TOK_RETURN, TOK_IF, TOK_ELIF, TOK_ELSE, TOK_WHILE, TOK_FOR,
     TOK_BREAK, TOK_CONTINUE, TOK_PASS, TOK_GLOBAL, TOK_NONLOCAL,
-    TOK_TRY, TOK_EXCEPT, TOK_FINALLY, TOK_RAISE, TOK_AS,
+    TOK_TRY, TOK_EXCEPT, TOK_FINALLY, TOK_RAISE, TOK_AS, TOK_DEL,
     TOK_RESERVED    // keyword set aside for later (with, lambda, import, ...)
 } TokenType;
 
@@ -39,7 +39,7 @@ typedef struct {
     int         indents[INDENT_MAX];  // indentation widths of the open blocks; [0] is 0
     int         indent_top;
     int         pending_dedents;
-    int         paren_depth;          // newlines inside (), [] don't end a statement
+    int         paren_depth;          // newlines inside (), [], {} don't end a statement
     char        paren_chars[DEPTH_MAX];  // open brackets and their lines, for "never closed" errors
     int         paren_lines[DEPTH_MAX];
     bool        at_line_start;
