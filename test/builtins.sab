@@ -21,6 +21,17 @@ print(sorted(words, key=len))                                   # ["db1", "db2",
 print(sorted(words, key=lambda w: w[-1], reverse=true))         # ["cache", "web2", "db2", "db1", "web10"]
 print(sorted("hello"), sorted({"b": 1, "a": 2}))                # ["e", "h", "l", "l", "o"] ["a", "b"]
 
+# Sorting compares with `<`, as in Python: numbers of any kind together, and lists item by item
+print(sorted([2.5, 1, true, -0.5, 0]))                          # [-0.5, 0, 1, true, 2.5] (1 == true; stable)
+print(sorted({"b": 2, "a": 3, "c": 1}.items()))                 # [["a", 3], ["b", 2], ["c", 1]]
+print(sorted([[2, "x"], [1, "z"], [2], [1, "y"], []]))          # [[], [1, "y"], [1, "z"], [2], [2, "x"]]
+print(sorted([[1, 2], [1, 1]], reverse=true), [1, 2] < [1, 3], [1] <= [1], [2] > [1, 9])
+                                                                # [[1, 2], [1, 1]] true true true
+pairs = [["b", 1], ["a", 1], ["c", 0]]
+print(sorted(pairs, key=lambda p: p[1]))                        # [["c", 0], ["b", 1], ["a", 1]] (stable)
+print(sorted(pairs, key=lambda p: p[1], reverse=true))          # [["b", 1], ["a", 1], ["c", 0]] (still stable)
+print(max([["web", 3], ["db", 7]]), min([[1, 2], [1]]))         # ["web", 3] [1]
+
 # reversed: lists, strings, bytes, ranges, dicts
 print(reversed(xs))                                             # [6, 2, 9, 5, 1, 4, 1, 3]
 print(reversed("héllo"), reversed(range(4)))                    # ["o", "l", "l", "é", "h"] [3, 2, 1, 0]
@@ -64,4 +75,6 @@ show(lambda: zip([1, 2], [1], [1], strict=true))                # ValueError: zi
 show(lambda: round(float("inf")))                               # OverflowError: Cannot convert infinity to int
 show(lambda: round(1.5, 1.0))                                   # TypeError: round() ndigits must be an int, not float
 show(lambda: abs("x"))                                          # TypeError: abs() needs a number, not string
+show(lambda: sorted([1, "a"]))                                  # TypeError: Cannot order string and int
+show(lambda: [1, "a"] < [1, 2])                                 # TypeError: Cannot order string and int
 show(lambda: enumerate([1], 1.5))                               # TypeError: enumerate() start must be an int, not float
