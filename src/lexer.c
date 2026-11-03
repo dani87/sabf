@@ -18,8 +18,13 @@ static const struct {
     {"else", TOK_ELSE}, {"while", TOK_WHILE}, {"for", TOK_FOR}, {"break", TOK_BREAK},
     {"continue", TOK_CONTINUE}, {"pass", TOK_PASS}, {"global", TOK_GLOBAL},
     {"nonlocal", TOK_NONLOCAL},
-    {"try", TOK_RESERVED}, {"except", TOK_RESERVED}, {"finally", TOK_RESERVED},
-    {"raise", TOK_RESERVED},
+    {"try", TOK_TRY}, {"except", TOK_EXCEPT}, {"finally", TOK_FINALLY}, {"raise", TOK_RAISE},
+    {"as", TOK_AS},
+    // reserved so scripts can't use them as names before they're implemented
+    {"with", TOK_RESERVED}, {"lambda", TOK_RESERVED}, {"import", TOK_RESERVED},
+    {"from", TOK_RESERVED}, {"class", TOK_RESERVED}, {"del", TOK_RESERVED},
+    {"is", TOK_RESERVED}, {"assert", TOK_RESERVED}, {"yield", TOK_RESERVED},
+    {"async", TOK_RESERVED}, {"await", TOK_RESERVED},
 };
 
 static int is_ident_char(char c) {
@@ -62,7 +67,7 @@ static Token lex_quoted(Lexer *L, TokenType type) {
         if (*L->p == '\n') L->line++;
         L->p++;
     }
-    if (*L->p != '"') sabf_raise(L->S, line, "Unterminated string literal");
+    if (*L->p != '"') sabf_raise(L->S, ERR_SYNTAX, line, "Unterminated string literal");
 
     Token tok = make_token(L, type, start, (int)(L->p - start));
     tok.line = line;
@@ -97,7 +102,7 @@ static bool lex_indentation(Lexer *L, Token *tok) {
         int current = L->indents[L->indent_top];
         if (width > current) {
             if (L->indent_top + 1 == INDENT_MAX)
-                sabf_raise(L->S, L->line, "Too many indentation levels");
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "Too many indentation levels");
             L->indents[++L->indent_top] = width;
             *tok = make_token(L, TOK_INDENT, q, 0);
             L->line_has_tokens = false;
@@ -110,7 +115,7 @@ static bool lex_indentation(Lexer *L, Token *tok) {
                 dedents++;
             }
             if (L->indents[L->indent_top] != width)
-                sabf_raise(L->S, L->line, "Unindent does not match any outer indentation level");
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "Unindent does not match any outer indentation level");
             L->pending_dedents = dedents - 1;
             *tok = make_token(L, TOK_DEDENT, q, 0);
             L->line_has_tokens = false;
@@ -121,7 +126,7 @@ static bool lex_indentation(Lexer *L, Token *tok) {
 }
 
 static void open_bracket(Lexer *L, char c) {
-    if (L->paren_depth == DEPTH_MAX) sabf_raise(L->S, L->line, "Too many nested brackets");
+    if (L->paren_depth == DEPTH_MAX) sabf_raise(L->S, ERR_SYNTAX, L->line, "Too many nested brackets");
     L->paren_chars[L->paren_depth] = c;
     L->paren_lines[L->paren_depth] = L->line;
     L->paren_depth++;
@@ -164,7 +169,7 @@ Token lexer_next(Lexer *L) {
         if (*L->p == '\0') {
             if (L->paren_depth > 0) {
                 int i = L->paren_depth - 1;
-                sabf_raise(L->S, L->paren_lines[i], "'%c' was never closed", L->paren_chars[i]);
+                sabf_raise(L->S, ERR_SYNTAX, L->paren_lines[i], "'%c' was never closed", L->paren_chars[i]);
             }
             if (L->line_has_tokens) {  // last line had no trailing newline
                 tok = make_token(L, TOK_NEWLINE, L->p, 0);
@@ -270,8 +275,8 @@ Token lexer_next(Lexer *L) {
         case ']': type = TOK_RBRACKET; if (L->paren_depth > 0) L->paren_depth--; break;
         default:
             if (isprint((unsigned char)c))
-                sabf_raise(L->S, L->line, "Unexpected character '%c'", c);
-            sabf_raise(L->S, L->line, "Unexpected byte 0x%02x", (unsigned char)c);
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected character '%c'", c);
+            sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected byte 0x%02x", (unsigned char)c);
     }
     L->p++;
     return make_token(L, type, start, 1);

@@ -1,0 +1,13 @@
+caught: IndexError - List index out of range: 10 (size: 3) - line 3
+caught ZeroDivisionError
+bare except caught it
+no such host: web9
+ok recovered
+["start", "cleanup", "start", "handled", "cleanup"]
+[0, 1, 2]
+logging, then re-raising
+outer got: Undefined variable: undefined_function
+now an IndexError
+Maximum recursion depth exceeded
+<function down>
+[TypeError, ValueError] ValueError

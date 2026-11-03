@@ -9,19 +9,27 @@
 #include <string.h>
 #include "ast.h"
 
-void sabf_raise(SabfState *S, int line, const char *fmt, ...) {
-    va_list args;
-    va_start(args, fmt);
-    int n = vsnprintf(S->error, ERROR_MAX, fmt, args);
-    va_end(args);
-    if (line > 0 && n >= 0 && n < ERROR_MAX)
-        snprintf(S->error + n, ERROR_MAX - n, " on line %d", line);
-
+void sabf_rethrow(SabfState *S) {
     if (!S->error_jmp) {  // only possible if sabf_new() itself fails
-        fprintf(stderr, "sabf: %s\n", S->error);
+        fprintf(stderr, "sabf: %s\n", S->err_message);
         abort();
     }
     longjmp(*S->error_jmp, 1);
+}
+
+void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(S->err_message, ERROR_MAX, fmt, args);
+    va_end(args);
+    S->err_kind = S->kinds[kind];  // NULL only while sabf_new() creates the kinds
+    S->err_line = line;
+    sabf_rethrow(S);
+}
+
+void define_global(SabfState *S, const char *name, Value value) {
+    int slot = global_slot(S, name, strlen(name));  // may move S->globals
+    S->globals[slot] = value;
 }
 
 int global_slot(SabfState *S, const char *name, size_t len) {
@@ -33,16 +41,16 @@ int global_slot(SabfState *S, const char *name, size_t len) {
     if (S->global_count == S->global_capacity) {
         int capacity = S->global_capacity ? S->global_capacity * 2 : 32;
         char **names = realloc(S->global_names, sizeof(char *) * capacity);
-        if (!names) sabf_raise(S, S->line, "Out of memory");
+        if (!names) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
         S->global_names = names;
         Value *values = realloc(S->globals, sizeof(Value) * capacity);
-        if (!values) sabf_raise(S, S->line, "Out of memory");
+        if (!values) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
         S->globals = values;
         S->global_capacity = capacity;
     }
 
     char *copy = malloc(len + 1);
-    if (!copy) sabf_raise(S, S->line, "Out of memory");
+    if (!copy) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
     memcpy(copy, name, len);
     copy[len] = '\0';
 
@@ -57,6 +65,9 @@ SabfState *sabf_new(void) {
     S->next_gc = 1024 * 1024;
     S->return_value.type = VAL_NIL;
 
+    S->handling.type = VAL_NIL;
+    S->args.type = VAL_NIL;
+
     jmp_buf on_error;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
@@ -64,6 +75,7 @@ SabfState *sabf_new(void) {
         sabf_free(S);
         return NULL;
     }
+    S->args = new_list(S, 0);
     define_builtins(S);
     S->error_jmp = NULL;
     return S;
@@ -83,19 +95,27 @@ void sabf_set_memory_limit(SabfState *S, size_t bytes) {
     S->memory_limit = bytes;
 }
 
-int sabf_run(SabfState *S, const char *source) {
+// Runs fn(S, arg) with errors caught; returns SABF_OK, SABF_ERROR or SABF_EXIT.
+static int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const void *arg) {
     jmp_buf on_error;
     jmp_buf *outer = S->error_jmp;
     volatile int status = SABF_OK;
 
     S->error_jmp = &on_error;
+    S->exiting = false;
+    S->error[0] = '\0';
     if (setjmp(on_error) == 0) {
-        S->error[0] = '\0';
-        Program *program = parse_program(S, source);
-        resolve_program(S, program);
-        exec_program(S, program);
+        fn(S, arg);
+    } else if (S->exiting) {
+        status = SABF_EXIT;
+        snprintf(S->error, sizeof(S->error), "%s", S->err_message);  // sys.exit("message")
     } else {
         status = SABF_ERROR;
+        const char *kind = S->err_kind ? S->err_kind->name : "Error";
+        if (S->err_line > 0)
+            snprintf(S->error, sizeof(S->error), "%s: %s on line %d", kind, S->err_message, S->err_line);
+        else
+            snprintf(S->error, sizeof(S->error), "%s: %s", kind, S->err_message);
     }
 
     S->error_jmp = outer;
@@ -104,9 +124,58 @@ int sabf_run(SabfState *S, const char *source) {
     S->line = 0;
     S->frame_count = 0;
     S->return_value = make_nil();
+    S->handling = make_nil();
     return status;
+}
+
+static void run_source(SabfState *S, const void *source) {
+    Program *program = parse_program(S, source);
+    resolve_program(S, program);
+    exec_program(S, program);
+}
+
+int sabf_run(SabfState *S, const char *source) {
+    return protected_call(S, run_source, source);
+}
+
+typedef struct {
+    int                argc;
+    const char *const *argv;
+} ArgsList;
+
+static void build_args(SabfState *S, const void *arg) {
+    const ArgsList *a = arg;
+    Value lst = new_list(S, a->argc);
+    push(S, lst);
+    for (int i = 0; i < a->argc; ++i) {
+        push(S, make_string(S, a->argv[i], strlen(a->argv[i])));
+        list_append(S, AS_LIST(lst), S->stack[S->sp - 1]);
+        pop(S, 1);
+    }
+    S->args = lst;
+    // sys.args is a member of the sys namespace; replace it there too
+    int slot = global_slot(S, "sys", 3);
+    if (S->globals[slot].type == VAL_NAMESPACE) {
+        ObjNamespace *ns = AS_NAMESPACE(S->globals[slot]);
+        for (int i = 0; i < ns->count; ++i)
+            if (strcmp(ns->names[i], "args") == 0) ns->values[i] = lst;
+    }
+    pop(S, 1);
+}
+
+int sabf_set_args(SabfState *S, int argc, const char *const *argv) {
+    ArgsList a = {argc, argv};
+    return protected_call(S, build_args, &a);
 }
 
 const char *sabf_error(const SabfState *S) {
     return S->error;
+}
+
+const char *sabf_error_kind(const SabfState *S) {
+    return S->err_kind ? S->err_kind->name : NULL;
+}
+
+int sabf_exit_code(const SabfState *S) {
+    return S->exit_code;
 }

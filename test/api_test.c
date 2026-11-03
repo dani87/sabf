@@ -18,7 +18,8 @@ static void test_separate_states(void) {
     SabfState *a = sabf_new(), *b = sabf_new();
     CHECK(sabf_run(a, "x = 1") == SABF_OK);
     CHECK(sabf_run(b, "y = x") == SABF_ERROR);
-    CHECK(strcmp(sabf_error(b), "Undefined variable: x on line 1") == 0);
+    CHECK(strcmp(sabf_error(b), "NameError: Undefined variable: x on line 1") == 0);
+    CHECK(strcmp(sabf_error_kind(b), "NameError") == 0);
     sabf_free(a);
     sabf_free(b);
 }
@@ -27,7 +28,7 @@ static void test_globals_persist_and_errors_recover(void) {
     SabfState *S = sabf_new();
     CHECK(sabf_run(S, "x = [1, 2]") == SABF_OK);
     CHECK(sabf_run(S, "x.append(1 // 0)") == SABF_ERROR);
-    CHECK(strcmp(sabf_error(S), "Floor division by zero on line 1") == 0);
+    CHECK(strcmp(sabf_error(S), "ZeroDivisionError: Floor division by zero on line 1") == 0);
     CHECK(sabf_run(S, "x.append(3)\ny = len(x) == 3\nz = y and x[2] == 3") == SABF_OK);
     CHECK(sabf_run(S, "w = z + 0") == SABF_OK);  // bools are numbers
     sabf_free(S);
@@ -62,12 +63,30 @@ static void test_functions_outlive_their_run(void) {
     sabf_free(S);
 }
 
+static void test_exit_and_args(void) {
+    SabfState *S = sabf_new();
+    const char *argv[] = {"web1", "restart"};
+    CHECK(sabf_set_args(S, 2, argv) == SABF_OK);
+    CHECK(sabf_run(S, "if sys.args[1] == \"restart\":\n    sys.exit(3)\nboom()") == SABF_EXIT);
+    CHECK(sabf_exit_code(S) == 3);
+    CHECK(strcmp(sabf_error(S), "") == 0);
+
+    // sys.exit runs finally blocks but can't be caught
+    CHECK(sabf_run(S, "done = []\ntry:\n    sys.exit(\"stopping\")\nexcept Error:\n    done.append(1)\n"
+                      "finally:\n    done.append(2)") == SABF_EXIT);
+    CHECK(sabf_exit_code(S) == 1);
+    CHECK(strcmp(sabf_error(S), "stopping") == 0);
+    CHECK(sabf_run(S, "if done != [2]: boom()") == SABF_OK);
+    sabf_free(S);
+}
+
 int main(void) {
     test_separate_states();
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();
     test_memory_limit();
     test_functions_outlive_their_run();
+    test_exit_and_args();
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;

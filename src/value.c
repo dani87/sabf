@@ -110,6 +110,9 @@ const char *value_type_to_string(ValueType type) {
         case VAL_NATIVE:
         case VAL_FUNCTION: return "function";
         case VAL_RANGE:  return "range";
+        case VAL_KIND:   return "error kind";
+        case VAL_ERROR:  return "error";
+        case VAL_NAMESPACE: return "namespace";
         default:         return "unknown";
     }
 }
@@ -157,6 +160,9 @@ int values_equal(Value a, Value b) {
         }
         case VAL_NATIVE:
         case VAL_FUNCTION:
+        case VAL_KIND:
+        case VAL_ERROR:
+        case VAL_NAMESPACE:
             return a.as.obj == b.as.obj;
         case VAL_RANGE: {
             ObjRange *x = AS_RANGE(a), *y = AS_RANGE(b);
@@ -194,7 +200,7 @@ void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
             return;
         }
     }
-    sabf_raise(S, line, "list.remove(x): x not in list");
+    sabf_raise(S, ERR_VALUE, line, "list.remove(x): x not in list");
 }
 
 // Turns a Python-style index (-1 is the last element) into a position, or raises.
@@ -202,7 +208,7 @@ static int checked_index(SabfState *S, ObjList *lst, int64_t index, int line) {
     int64_t original = index;
     if (index < 0) index += lst->count;
     if (index < 0 || index >= lst->count)
-        sabf_raise(S, line, "List index out of range: %" PRId64 " (size: %d)", original, lst->count);
+        sabf_raise(S, ERR_INDEX, line, "List index out of range: %" PRId64 " (size: %d)", original, lst->count);
     return (int)index;
 }
 
@@ -232,12 +238,12 @@ void list_insert(SabfState *S, ObjList *lst, int64_t index, Value item) {
 }
 
 Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line) {
-    if (lst->count == 0) sabf_raise(S, line, "pop from empty list");
+    if (lst->count == 0) sabf_raise(S, ERR_INDEX, line, "pop from empty list");
     // normalize negative index
     int64_t original = index;
     if (index < 0) index += lst->count;
     if (index < 0 || index >= lst->count)
-        sabf_raise(S, line, "pop index out of range: %" PRId64, original);
+        sabf_raise(S, ERR_INDEX, line, "pop index out of range: %" PRId64, original);
     int pos = (int)index;
 
     Value popped = lst->items[pos];
@@ -287,9 +293,9 @@ void list_sort(SabfState *S, ObjList *lst, int line) {
     // Check types up front: the comparator can't raise errors from inside qsort.
     ValueType type = lst->items[0].type;
     for (int i = 1; i < lst->count; ++i)
-        if (lst->items[i].type != type) sabf_raise(S, line, "Cannot sort mixed types");
+        if (lst->items[i].type != type) sabf_raise(S, ERR_TYPE, line, "Cannot sort mixed types");
     if (type != VAL_INT && type != VAL_FLOAT && type != VAL_STRING)
-        sabf_raise(S, line, "sort() only supports int, float, string");
+        sabf_raise(S, ERR_TYPE, line, "sort() only supports int, float, string");
     qsort(lst->items, lst->count, sizeof(Value), cmp_val);
 }
 
@@ -371,6 +377,15 @@ static void print_single_value(Value v, bool is_nested) {
             break;
         case VAL_FUNCTION:
             printf("<function %s>", AS_FUNCTION(v)->decl->name);
+            break;
+        case VAL_KIND:
+            printf("%s", AS_KIND(v)->name);
+            break;
+        case VAL_ERROR:
+            print_single_value(AS_ERROR(v)->message, is_nested);
+            break;
+        case VAL_NAMESPACE:
+            printf("<namespace %s>", AS_NAMESPACE(v)->name);
             break;
         case VAL_RANGE: {
             ObjRange *r = AS_RANGE(v);

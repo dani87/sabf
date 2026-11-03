@@ -1,0 +1,5 @@
+def check(port):
+    if port > 65535:
+        raise ValueError("port out of range")
+print("checking")
+check(70000)

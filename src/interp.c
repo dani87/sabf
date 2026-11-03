@@ -8,6 +8,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "ast.h"
 #include "lexer.h"
@@ -19,7 +20,7 @@ static Value eval(SabfState *S, Expr *e);
 static ExecStatus exec_block(SabfState *S, Block *block);
 
 static Value int_result(SabfState *S, bool overflow, int64_t value, int line) {
-    if (overflow) sabf_raise(S, line, "Integer overflow");
+    if (overflow) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     return make_int(value);
 }
 
@@ -44,7 +45,7 @@ static Value int_mul(SabfState *S, int64_t a, int64_t b, int line) {
 // Floor division and modulo, as in Python: the quotient rounds down and the remainder takes the
 // divisor's sign, so -7 // 2 == -4 and -1 % 24 == 23. b must not be 0.
 static Value int_floordiv(SabfState *S, int64_t a, int64_t b, int line) {
-    if (a == INT64_MIN && b == -1) sabf_raise(S, line, "Integer overflow");
+    if (a == INT64_MIN && b == -1) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     int64_t q = a / b;
     if (a % b != 0 && ((a < 0) != (b < 0))) q--;
     return make_int(q);
@@ -100,19 +101,19 @@ static const char *op_name(int op) {
 }
 
 static void SABF_NORETURN unsupported(SabfState *S, int op, Value l, Value r, int line) {
-    sabf_raise(S, line, "Unsupported '%s' between types %s and %s", op_name(op),
+    sabf_raise(S, ERR_TYPE, line, "Unsupported '%s' between types %s and %s", op_name(op),
                value_type_to_string(l.type), value_type_to_string(r.type));
 }
 
 static Value eval_power(SabfState *S, Value left, Value right, int line) {
     if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
         if (as_float(left) == 0.0 && as_float(right) < 0)
-            sabf_raise(S, line, "Zero cannot be raised to a negative power");
+            sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
         return make_float(pow(as_float(left), as_float(right)));
     }
 
     if (right.as.i < 0) {
-        if (left.as.i == 0) sabf_raise(S, line, "Zero cannot be raised to a negative power");
+        if (left.as.i == 0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
         return make_float(pow((double)left.as.i, (double)right.as.i));
     }
 
@@ -127,13 +128,13 @@ static Value eval_power(SabfState *S, Value left, Value right, int line) {
 }
 
 static Value eval_shift(SabfState *S, int op, int64_t a, int64_t count, int line) {
-    if (count < 0) sabf_raise(S, line, "Negative shift count");
+    if (count < 0) sabf_raise(S, ERR_VALUE, line, "Negative shift count");
     if (op == TOK_SHR) return make_int(a >> (count > 63 ? 63 : count));  // rounds down, like Python
     if (a == 0) return make_int(0);
-    if (count > 63) sabf_raise(S, line, "Integer overflow");
+    if (count > 63) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     if (count == 63) {
         if (a == -1) return make_int(INT64_MIN);
-        sabf_raise(S, line, "Integer overflow");
+        sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     }
     // multiply rather than shift: left-shifting a negative number is undefined in C
     return int_mul(S, a, (int64_t)1 << count, line);
@@ -164,15 +165,15 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
         case TOK_STAR:
             return is_float ? make_float(lf * rf) : int_mul(S, li, ri, line);
         case TOK_SLASH:
-            if (rf == 0.0) sabf_raise(S, line, "Division by zero");
+            if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Division by zero");
             return make_float(lf / rf);
         case TOK_PERCENT:
-            if (rf == 0.0) sabf_raise(S, line, "Modulo by zero");
+            if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Modulo by zero");
             if (!is_float) return make_int(int_mod(li, ri));
             float_divmod(lf, rf, &fd, &fm);
             return make_float(fm);
         case TOK_FLOORDIV:
-            if (rf == 0.0) sabf_raise(S, line, "Floor division by zero");
+            if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Floor division by zero");
             if (!is_float) return int_floordiv(S, li, ri, line);
             float_divmod(lf, rf, &fd, &fm);
             return make_float(fd);
@@ -180,10 +181,10 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return eval_power(S, left, right, line);
         case TOK_SHL:
         case TOK_SHR:
-            if (is_float) sabf_raise(S, line, "Bitwise shift not supported on floats");
+            if (is_float) sabf_raise(S, ERR_TYPE, line, "Bitwise shift not supported on floats");
             return eval_shift(S, op, li, ri, line);
         default:  // & | ^
-            if (is_float) sabf_raise(S, line, "Bitwise operations not supported on floats");
+            if (is_float) sabf_raise(S, ERR_TYPE, line, "Bitwise operations not supported on floats");
             if (op == TOK_AMPERSAND) return make_int(li & ri);
             if (op == TOK_PIPE)      return make_int(li | ri);
             return make_int(li ^ ri);
@@ -193,14 +194,14 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
 static Value eval_unary(SabfState *S, int op, Value v, int line) {
     if (op == TOK_NOT) return make_bool(!is_truthy(v));
     if (!is_number(v))
-        sabf_raise(S, line, "Unsupported unary '%s' for type %s",
+        sabf_raise(S, ERR_TYPE, line, "Unsupported unary '%s' for type %s",
                    op == TOK_MINUS ? "-" : op == TOK_PLUS ? "+" : "~", value_type_to_string(v.type));
     if (op == TOK_PLUS) return v;
     if (op == TOK_MINUS) {
         if (v.type == VAL_FLOAT) return make_float(-v.as.f);
         return int_sub(S, 0, v.as.i, line);
     }
-    if (v.type == VAL_FLOAT) sabf_raise(S, line, "Bitwise operations not supported on floats");
+    if (v.type == VAL_FLOAT) sabf_raise(S, ERR_TYPE, line, "Bitwise operations not supported on floats");
     return make_int(~v.as.i);
 }
 
@@ -225,7 +226,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         ObjString *hay = AS_STRING(container), *needle = AS_STRING(item);
         return sabf_memmem(hay->chars, hay->len, needle->chars, needle->len) != NULL;
     }
-    sabf_raise(S, line, "Unsupported containment operation");
+    sabf_raise(S, ERR_TYPE, line, "Unsupported containment operation");
 }
 
 // Evaluates `left op right` for == != < > <= >= in, and "not in" (TOK_NOT).
@@ -254,7 +255,7 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         c = memcmp(a->chars, b->chars, n);
         if (c == 0) c = (a->len > b->len) - (a->len < b->len);
     } else {
-        sabf_raise(S, line, "Cannot order %s and %s",
+        sabf_raise(S, ERR_TYPE, line, "Cannot order %s and %s",
                    value_type_to_string(left.type), value_type_to_string(right.type));
     }
 
@@ -269,21 +270,54 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
 static void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line) {
     if (argc < min || argc > max) {
         if (min == max)
-            sabf_raise(S, line, "%s() takes %d argument(s), got %d", name, min, argc);
-        sabf_raise(S, line, "%s() takes %d to %d arguments, got %d", name, min, max, argc);
+            sabf_raise(S, ERR_TYPE, line, "%s() takes %d argument(s), got %d", name, min, argc);
+        sabf_raise(S, ERR_TYPE, line, "%s() takes %d to %d arguments, got %d", name, min, max, argc);
     }
 }
 
 static int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
-    if (v.type != VAL_INT) sabf_raise(S, line, "%s() index must be int", name);
+    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
     return v.as.i;
+}
+
+static Value call_value(SabfState *S, Value callee, Value *args, int argc, int line);
+
+// x.name for namespaces (sys.args), errors (e.message, e.line, e.kind) and error kinds (k.name).
+static Value get_attribute(SabfState *S, Value object, const char *name, int line) {
+    if (object.type == VAL_NAMESPACE) {
+        ObjNamespace *ns = AS_NAMESPACE(object);
+        for (int i = 0; i < ns->count; ++i)
+            if (strcmp(ns->names[i], name) == 0) return ns->values[i];
+        sabf_raise(S, ERR_ATTRIBUTE, line, "%s has no member '%s'", ns->name, name);
+    }
+    if (object.type == VAL_ERROR) {
+        ObjError *err = AS_ERROR(object);
+        if (strcmp(name, "message") == 0) return err->message;
+        if (strcmp(name, "line") == 0) return make_int(err->line);
+        if (strcmp(name, "kind") == 0) {
+            Value v;
+            v.type = VAL_KIND;
+            v.as.obj = &err->kind->obj;
+            return v;
+        }
+    }
+    if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
+        const char *kind_name = AS_KIND(object)->name;
+        return make_string(S, kind_name, strlen(kind_name));
+    }
+    sabf_raise(S, ERR_ATTRIBUTE, line, "'%s' has no attribute '%s'",
+               value_type_to_string(object.type), name);
 }
 
 // target and args are rooted by the caller.
 static Value call_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          int line) {
+    if (target.type == VAL_NAMESPACE) {
+        Value member = get_attribute(S, target, name, line);
+        return call_value(S, member, args, argc, line);
+    }
     if (target.type != VAL_LIST)
-        sabf_raise(S, line, "Unknown method '%s' for type %s", name,
+        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
     ObjList *lst = AS_LIST(target);
 
@@ -309,7 +343,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         expect_argc(S, name, argc, 0, 0, line);
         return list_copy(S, lst);
     } else {
-        sabf_raise(S, line, "Unknown list method '%s'", name);
+        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown list method '%s'", name);
     }
     return make_nil();
 }
@@ -322,8 +356,8 @@ static Value *eval_args(SabfState *S, Expr **args, int argc) {
 }
 
 static Value eval_list_index(SabfState *S, Value object, Value index, int line) {
-    if (object.type != VAL_LIST) sabf_raise(S, line, "Indexing only supported on lists");
-    if (index.type != VAL_INT) sabf_raise(S, line, "List index must be an integer");
+    if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Indexing only supported on lists");
+    if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
     return list_get(S, AS_LIST(object), index.as.i, line);
 }
 
@@ -339,11 +373,11 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     FuncDecl *decl = fn->decl;
     if (argc < decl->required || argc > decl->param_count) {
         if (decl->required == decl->param_count)
-            sabf_raise(S, line, "%s() takes %d argument(s), got %d", decl->name, decl->param_count, argc);
-        sabf_raise(S, line, "%s() takes %d to %d arguments, got %d", decl->name, decl->required,
+            sabf_raise(S, ERR_TYPE, line, "%s() takes %d argument(s), got %d", decl->name, decl->param_count, argc);
+        sabf_raise(S, ERR_TYPE, line, "%s() takes %d to %d arguments, got %d", decl->name, decl->required,
                    decl->param_count, argc);
     }
-    if (S->frame_count == FRAMES_MAX) sabf_raise(S, line, "Maximum recursion depth exceeded");
+    if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
 
     ObjEnv *env = new_env(S, decl->local_count, fn->closure);
     for (int i = 0; i < decl->param_count; ++i)
@@ -358,6 +392,40 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     Value result = status == EXEC_RETURN ? S->return_value : make_nil();
     S->return_value = make_nil();
     return result;
+}
+
+// Makes an error value. The message is copied, so it may point anywhere.
+static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t len, int line) {
+    push(S, make_string(S, message, len));
+    ObjError *err = (ObjError *)alloc_obj(S, sizeof(ObjError), VAL_ERROR);
+    err->kind = kind;
+    err->message = S->stack[S->sp - 1];
+    err->line = line;
+    pop(S, 1);
+    Value v;
+    v.type = VAL_ERROR;
+    v.as.obj = &err->obj;
+    return v;
+}
+
+// callee and args are rooted by the caller.
+static Value call_value(SabfState *S, Value callee, Value *args, int argc, int line) {
+    switch (callee.type) {
+        case VAL_NATIVE:
+            return AS_NATIVE(callee)->fn(S, argc, args, line);
+        case VAL_FUNCTION:
+            return call_function(S, AS_FUNCTION(callee), args, argc, line);
+        case VAL_KIND: {  // ValueError("message") makes an error to raise
+            ObjKind *kind = AS_KIND(callee);
+            expect_argc(S, kind->name, argc, 0, 1, line);
+            if (argc == 0 || args[0].type == VAL_NIL) return make_error(S, kind, "", 0, line);
+            if (args[0].type != VAL_STRING)
+                sabf_raise(S, ERR_TYPE, line, "%s() message must be a string", kind->name);
+            return make_error(S, kind, AS_STRING(args[0])->chars, AS_STRING(args[0])->len, line);
+        }
+        default:
+            sabf_raise(S, ERR_TYPE, line, "'%s' is not callable", value_type_to_string(callee.type));
+    }
 }
 
 static Value eval_inner(SabfState *S, Expr *e) {
@@ -385,19 +453,19 @@ static Value eval_inner(SabfState *S, Expr *e) {
 
         case EXPR_GLOBAL: {
             Value v = S->globals[e->as.var.slot];
-            if (v.type == VAL_UNDEF) sabf_raise(S, e->line, "Undefined variable: %s", e->as.var.name);
+            if (v.type == VAL_UNDEF) sabf_raise(S, ERR_NAME, e->line, "Undefined variable: %s", e->as.var.name);
             return v;
         }
 
         case EXPR_LOCAL: {
             Value v = local_env(S, e)->slots[e->as.var.index];
             if (v.type == VAL_UNDEF)
-                sabf_raise(S, e->line, "Local variable '%s' used before it was assigned", e->as.var.name);
+                sabf_raise(S, ERR_NAME, e->line, "Local variable '%s' used before it was assigned", e->as.var.name);
             return v;
         }
 
         case EXPR_VAR:
-            sabf_raise(S, e->line, "Internal error: unresolved name '%s'", e->as.var.name);
+            sabf_raise(S, ERR_ERROR, e->line, "Internal error: unresolved name '%s'", e->as.var.name);
 
         case EXPR_UNARY:
             return eval_unary(S, e->as.unary.op, eval(S, e->as.unary.operand), e->line);
@@ -448,13 +516,13 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_SLICE: {
             Value object = eval(S, e->as.slice.object);
             push(S, object);
-            if (object.type != VAL_LIST) sabf_raise(S, e->line, "Indexing only supported on lists");
+            if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, e->line, "Indexing only supported on lists");
             Value start = make_int(0);
             Value end = make_int(AS_LIST(object)->count);
             if (e->as.slice.start) start = eval(S, e->as.slice.start);
             if (e->as.slice.end) end = eval(S, e->as.slice.end);
             if (start.type != VAL_INT || end.type != VAL_INT)
-                sabf_raise(S, e->line, "Slice bounds must be integers");
+                sabf_raise(S, ERR_TYPE, e->line, "Slice bounds must be integers");
             Value result = list_slice(S, AS_LIST(object), start.as.i, end.as.i);
             pop(S, 1);
             return result;
@@ -470,15 +538,17 @@ static Value eval_inner(SabfState *S, Expr *e) {
         }
 
         case EXPR_CALL: {
-            Value callee = eval(S, e->as.call.callee);
-            push(S, callee);
-            if (callee.type != VAL_NATIVE && callee.type != VAL_FUNCTION)
-                sabf_raise(S, e->line, "'%s' is not callable", value_type_to_string(callee.type));
+            push(S, eval(S, e->as.call.callee));
             Value *args = eval_args(S, e->as.call.args, e->as.call.argc);
-            Value result = callee.type == VAL_NATIVE
-                ? AS_NATIVE(callee)->fn(S, e->as.call.argc, args, e->line)
-                : call_function(S, AS_FUNCTION(callee), args, e->as.call.argc, e->line);
+            Value result = call_value(S, args[-1], args, e->as.call.argc, e->line);
             pop(S, e->as.call.argc + 1);
+            return result;
+        }
+
+        case EXPR_ATTR: {
+            push(S, eval(S, e->as.attr.object));
+            Value result = get_attribute(S, S->stack[S->sp - 1], e->as.attr.name, e->line);
+            pop(S, 1);
             return result;
         }
     }
@@ -486,7 +556,7 @@ static Value eval_inner(SabfState *S, Expr *e) {
 }
 
 static Value eval(SabfState *S, Expr *e) {
-    if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, e->line, "Maximum recursion depth exceeded");
+    if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, e->line, "Maximum recursion depth exceeded");
     Value v = eval_inner(S, e);
     S->depth--;
     return v;
@@ -505,8 +575,8 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
             push(S, eval(S, target->as.index.object));
             Value index = eval(S, target->as.index.index);
             Value object = S->stack[S->sp - 1];
-            if (object.type != VAL_LIST) sabf_raise(S, line, "Indexing only supported on lists");
-            if (index.type != VAL_INT) sabf_raise(S, line, "List index must be an integer");
+            if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Indexing only supported on lists");
+            if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
             list_set(S, AS_LIST(object), index.as.i, value, line);
             pop(S, 1);
         }
@@ -559,7 +629,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
             if (status == EXEC_RETURN) { result = status; break; }
         }
     } else {
-        sabf_raise(S, st->line, "'%s' is not iterable", value_type_to_string(iterable.type));
+        sabf_raise(S, ERR_TYPE, st->line, "'%s' is not iterable", value_type_to_string(iterable.type));
     }
 
     pop(S, 1);
@@ -584,6 +654,107 @@ static void exec_def(SabfState *S, Stmt *st) {
     v.as.obj = &fn->obj;
     assign(S, st->as.def.target, v, st->line);
     pop(S, count);
+}
+
+static bool kind_matches(ObjKind *kind, ObjKind *target) {
+    for (; kind; kind = kind->parent)
+        if (kind == target) return true;
+    return false;
+}
+
+// Runs a block with errors caught. Returns true if one was raised (it's recorded in S->err_*),
+// after putting the evaluator back the way it was when the block started.
+static bool protected_block(SabfState *S, Block *block, ExecStatus *status) {
+    jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
+    volatile int sp = S->sp, depth = S->depth, frames = S->frame_count, line = S->line;
+
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) == 0) {
+        *status = exec_block(S, block);
+        S->error_jmp = outer;
+        return false;
+    }
+    S->error_jmp = outer;
+    S->sp = sp;
+    S->depth = depth;
+    S->frame_count = frames;
+    S->line = line;
+    return true;
+}
+
+static ExecStatus exec_try(SabfState *S, Stmt *st) {
+    ExecStatus status = EXEC_NORMAL;
+    bool pending = protected_block(S, &st->as.try_.body, &status);
+
+    if (pending && !S->exiting) {  // sys.exit() isn't an error: no except clause catches it
+        for (int i = 0; i < st->as.try_.handler_count; ++i) {
+            ExceptClause *h = &st->as.try_.handlers[i];
+            if (h->kind) {
+                Value kind = eval(S, h->kind);
+                if (kind.type != VAL_KIND)
+                    sabf_raise(S, ERR_TYPE, h->line, "except needs an error kind, such as ValueError");
+                if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
+            }
+
+            Value err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+            push(S, err);
+            if (h->target) assign(S, h->target, err, h->line);
+            Value outer_handling = S->handling;
+            S->handling = err;
+            status = EXEC_NORMAL;
+            pending = protected_block(S, &h->body, &status);  // an error here replaces the old one
+            S->handling = outer_handling;
+            pop(S, 1);
+            break;
+        }
+    }
+
+    if (st->as.try_.finally_block) {
+        // Keep the pending error (or exit) aside while finally runs its own code.
+        ObjKind *kind = S->err_kind;
+        char message[ERROR_MAX];
+        memcpy(message, S->err_message, ERROR_MAX);
+        int line = S->err_line;
+        bool exiting = S->exiting;
+        S->exiting = false;
+
+        ExecStatus finally_status = exec_block(S, st->as.try_.finally_block);
+        if (finally_status != EXEC_NORMAL) return finally_status;  // as in Python, this drops the error
+
+        S->err_kind = kind;
+        memcpy(S->err_message, message, ERROR_MAX);
+        S->err_line = line;
+        S->exiting = exiting;
+    }
+
+    if (pending) sabf_rethrow(S);
+    return status;
+}
+
+static void SABF_NORETURN exec_raise(SabfState *S, Stmt *st) {
+    Value v;
+    int line = st->line;
+    if (!st->as.expr) {  // bare raise: re-raise the error being handled, keeping its line
+        if (S->handling.type != VAL_ERROR)
+            sabf_raise(S, ERR_ERROR, line, "'raise' with no error is only allowed inside 'except'");
+        v = S->handling;
+        line = AS_ERROR(v)->line;
+    } else {
+        v = eval(S, st->as.expr);
+    }
+
+    if (v.type == VAL_KIND) {
+        S->err_kind = AS_KIND(v);
+        S->err_message[0] = '\0';
+    } else if (v.type == VAL_ERROR) {
+        S->err_kind = AS_ERROR(v)->kind;
+        snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(AS_ERROR(v)->message)->chars);
+    } else {
+        sabf_raise(S, ERR_TYPE, line, "raise needs an error, such as raise ValueError(\"...\")");
+    }
+    S->err_line = line;
+    sabf_rethrow(S);
 }
 
 static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
@@ -633,6 +804,12 @@ static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
             S->return_value = st->as.expr ? eval(S, st->as.expr) : make_nil();
             return EXEC_RETURN;
 
+        case STMT_TRY:
+            return exec_try(S, st);
+
+        case STMT_RAISE:
+            exec_raise(S, st);
+
         case STMT_BREAK:    return EXEC_BREAK;
         case STMT_CONTINUE: return EXEC_CONTINUE;
         default:            return EXEC_NORMAL;  // pass, global, nonlocal
@@ -666,41 +843,97 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->len);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
     if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
-    sabf_raise(S, line, "len() only supports strings, bytes, lists and ranges");
+    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists and ranges");
 }
 
 // range(stop), range(start, stop) or range(start, stop, step), computed lazily
 static Value native_range(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "range", argc, 1, 3, line);
     for (int i = 0; i < argc; ++i)
-        if (args[i].type != VAL_INT) sabf_raise(S, line, "range() arguments must be integers");
+        if (args[i].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "range() arguments must be integers");
     ObjRange *r = (ObjRange *)alloc_obj(S, sizeof(ObjRange), VAL_RANGE);
     r->start = argc == 1 ? 0 : args[0].as.i;
     r->stop = argc == 1 ? args[0].as.i : args[1].as.i;
     r->step = argc == 3 ? args[2].as.i : 1;
-    if (r->step == 0) sabf_raise(S, line, "range() step must not be zero");
+    if (r->step == 0) sabf_raise(S, ERR_VALUE, line, "range() step must not be zero");
     // keep every length and element offset within int64
     uint64_t span = r->start < r->stop ? (uint64_t)r->stop - (uint64_t)r->start
                                        : (uint64_t)r->start - (uint64_t)r->stop;
-    if (span > INT64_MAX) sabf_raise(S, line, "range() is too large");
+    if (span > INT64_MAX) sabf_raise(S, ERR_OVERFLOW, line, "range() is too large");
     Value v;
     v.type = VAL_RANGE;
     v.as.obj = &r->obj;
     return v;
 }
 
-static void define_native(SabfState *S, const char *name, NativeFn fn) {
+// sys.exit(), sys.exit(code) or sys.exit("message"): stops the script; not catchable by except.
+static Value native_exit(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "exit", argc, 0, 1, line);
+    S->exit_code = 0;
+    S->err_message[0] = '\0';
+    if (argc == 1 && args[0].type == VAL_INT) {
+        S->exit_code = (int)args[0].as.i;
+    } else if (argc == 1 && args[0].type == VAL_STRING) {
+        S->exit_code = 1;
+        snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(args[0])->chars);
+    } else if (argc == 1 && args[0].type != VAL_NIL) {
+        sabf_raise(S, ERR_TYPE, line, "exit() takes an int or a string");
+    }
+    S->exiting = true;
+    sabf_rethrow(S);
+}
+
+static Value make_native(SabfState *S, const char *name, NativeFn fn) {
     ObjNative *native = (ObjNative *)alloc_obj(S, sizeof(ObjNative), VAL_NATIVE);
     native->name = name;
     native->fn = fn;
     Value v;
     v.type = VAL_NATIVE;
     v.as.obj = &native->obj;
-    int slot = global_slot(S, name, strlen(name));  // may move S->globals
-    S->globals[slot] = v;
+    return v;
+}
+
+static void define_native(SabfState *S, const char *name, NativeFn fn) {
+    define_global(S, name, make_native(S, name, fn));
+}
+
+static void define_kinds(SabfState *S) {
+    static const char *const names[ERR_COUNT] = {
+        "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
+        "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "SyntaxError",
+    };
+    for (int i = 0; i < ERR_COUNT; ++i) {
+        ObjKind *kind = (ObjKind *)alloc_obj(S, sizeof(ObjKind), VAL_KIND);
+        kind->name = names[i];
+        kind->parent = i == ERR_ERROR ? NULL : S->kinds[ERR_ERROR];
+        S->kinds[i] = kind;  // rooted from here on
+        Value v;
+        v.type = VAL_KIND;
+        v.as.obj = &kind->obj;
+        define_global(S, names[i], v);
+    }
+}
+
+static void define_sys(SabfState *S) {
+    static const char *const names[] = {"args", "exit"};
+    push(S, make_native(S, "exit", native_exit));
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 2,
+                                                 VAL_NAMESPACE);
+    ns->name = "sys";
+    ns->count = 2;
+    ns->names = (const char **)names;
+    ns->values[0] = S->args;
+    ns->values[1] = S->stack[S->sp - 1];
+    pop(S, 1);
+    Value v;
+    v.type = VAL_NAMESPACE;
+    v.as.obj = &ns->obj;
+    define_global(S, "sys", v);
 }
 
 void define_builtins(SabfState *S) {
+    define_kinds(S);
+    define_sys(S);
     define_native(S, "print", native_print);
     define_native(S, "len", native_len);
     define_native(S, "range", native_range);

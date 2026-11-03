@@ -1,0 +1,6 @@
+print(sys.args)       # [] (the test runner passes no arguments)
+try:
+    sys.exit(3)
+finally:
+    print("cleanup runs")
+print("never printed")

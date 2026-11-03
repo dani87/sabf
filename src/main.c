@@ -31,7 +31,7 @@ static char *read_file(const char *filename) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s file.sab\n", argv[0]);
+        fprintf(stderr, "Usage: %s file.sab [args...]\n", argv[0]);
         return 1;
     }
     char *code = read_file(argv[1]);
@@ -41,10 +41,19 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Out of memory\n");
         return 1;
     }
-    int status = sabf_run(S, code);
-    if (status != SABF_OK) fprintf(stderr, "%s\n", sabf_error(S));
+    int status = sabf_set_args(S, argc - 2, (const char *const *)argv + 2);
+    if (status == SABF_OK) status = sabf_run(S, code);
+
+    int exit_code = 0;
+    if (status == SABF_ERROR) {
+        fprintf(stderr, "%s\n", sabf_error(S));
+        exit_code = 1;
+    } else if (status == SABF_EXIT) {
+        if (sabf_error(S)[0]) fprintf(stderr, "%s\n", sabf_error(S));  // sys.exit("message")
+        exit_code = sabf_exit_code(S);
+    }
 
     sabf_free(S);
     free(code);
-    return status == SABF_OK ? 0 : 1;
+    return exit_code;
 }
