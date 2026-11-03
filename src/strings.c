@@ -820,10 +820,28 @@ static const struct {
     {"decode", m_decode, 0, 2, FOR_BYTES},        {"hex", m_hex, 0, 0, FOR_BYTES},
 };
 
-Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc, int line) {
+// The methods that take keyword arguments, as in Python; the others take none.
+static const struct {
+    const char *name;
+    const char *params[2];
+} keyword_methods[] = {
+    {"split", {"sep", "maxsplit"}},       {"rsplit", {"sep", "maxsplit"}}, {"splitlines", {"keepends", NULL}},
+    {"encode", {"encoding", "errors"}}, {"decode", {"encoding", "errors"}},
+};
+
+// Keyword values follow the positional args, at the top of the stack. The stack may grow (see
+// bind_keywords), so callers restore S->sp.
+Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                         const char *const *kwnames, int kwcount, int line) {
     bool bytes = target.type == VAL_BYTES;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
         if (strcmp(methods[i].name, name) != 0 || !(methods[i].types & (bytes ? FOR_BYTES : FOR_STR))) continue;
+        if (kwcount > 0) {
+            const char *const *params = NULL;
+            for (size_t k = 0; k < sizeof(keyword_methods) / sizeof(keyword_methods[0]); ++k)
+                if (strcmp(keyword_methods[k].name, name) == 0) params = keyword_methods[k].params;
+            argc = bind_keywords(S, name, params, params ? 2 : 0, false, args, argc, kwnames, kwcount, line);
+        }
         expect_argc(S, name, argc, methods[i].min, methods[i].max, line);
         Call c = {S, target, AS_STRING(target), bytes, name, args, argc, line};
         return methods[i].fn(&c);

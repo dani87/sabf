@@ -358,29 +358,6 @@ void list_clear(ObjList *lst) {
     lst->count = 0;
 }
 
-static int cmp_val(const void *ap, const void *bp) {
-    const Value *a = ap, *b = bp;
-    switch (a->type) {
-        case VAL_INT:
-            return (a->as.i < b->as.i ? -1 : a->as.i > b->as.i ? 1 : 0);
-        case VAL_FLOAT:
-            return (FLOAT_EQ(a->as.f, b->as.f) ? 0 : a->as.f < b->as.f ? -1 : 1);
-        default:  // VAL_STRING, checked by list_sort
-            return strcmp(AS_STRING(*a)->chars, AS_STRING(*b)->chars);
-    }
-}
-
-void list_sort(SabfState *S, ObjList *lst, int line) {
-    if (lst->count < 2) return;
-    // Check types up front: the comparator can't raise errors from inside qsort.
-    ValueType type = lst->items[0].type;
-    for (int i = 1; i < lst->count; ++i)
-        if (lst->items[i].type != type) sabf_raise(S, ERR_TYPE, line, "Cannot sort mixed types");
-    if (type != VAL_INT && type != VAL_FLOAT && type != VAL_STRING)
-        sabf_raise(S, ERR_TYPE, line, "sort() only supports int, float, string");
-    qsort(lst->items, lst->count, sizeof(Value), cmp_val);
-}
-
 // lst must be rooted: allocating the copy may run the collector.
 Value list_copy(SabfState *S, ObjList *lst) {
     Value v = new_list(S, lst->count);
@@ -570,16 +547,6 @@ Value value_to_string(SabfState *S, Value v) {
     scratch_reset(S);
     format_value(S, v, false);
     return make_string(S, S->scratch, S->scratch_len);
-}
-
-void print_values(SabfState *S, int argc, Value *args) {
-    scratch_reset(S);
-    for (int i = 0; i < argc; ++i) {
-        if (i) append_cstr(S, " ");
-        format_value(S, args[i], false);
-    }
-    append_cstr(S, "\n");
-    fwrite(S->scratch, 1, S->scratch_len, stdout);
 }
 
 // A new list of the items `for` would visit: list items, range numbers, dict keys, characters.

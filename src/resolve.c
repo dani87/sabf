@@ -189,11 +189,12 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             break;
         case EXPR_CALL:
             resolve_expr(S, scope, e->as.call.callee);
-            for (int i = 0; i < e->as.call.argc; ++i) resolve_expr(S, scope, e->as.call.args[i]);
+            for (int i = 0; i < e->as.call.argc + e->as.call.kwcount; ++i) resolve_expr(S, scope, e->as.call.args[i]);
             break;
         case EXPR_METHOD:
             resolve_expr(S, scope, e->as.method.object);
-            for (int i = 0; i < e->as.method.argc; ++i) resolve_expr(S, scope, e->as.method.args[i]);
+            for (int i = 0; i < e->as.method.argc + e->as.method.kwcount; ++i)
+                resolve_expr(S, scope, e->as.method.args[i]);
             break;
         case EXPR_ATTR:
             resolve_expr(S, scope, e->as.attr.object);

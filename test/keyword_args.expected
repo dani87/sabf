@@ -1,0 +1,47 @@
+root@web1:22 (timeout 10)
+deploy@web1:22 (timeout 10)
+root@web1:2222 (timeout 3)
+admin@db1:22 (timeout 10)
+root@web2:80 (timeout 1)
+ops@web3:8022 (timeout 10)
+eval 1
+eval 3
+eval 2
+[1, 2, 3]
+[true, 5, false]
+[10, 7, 4, 1, 0]
+a, b, c
+no newline - continued
+xy!
+
+a
+255 15
+["a", "b,c"]
+["a", "b  c"]
+["x\n", "y\n"]
+b"h?llo"
+h�
+[["a", 1], ["d", 1], ["b", 2], ["c", 2]]
+[["b", 2], ["c", 2], ["a", 1], ["d", 1]]
+["Bob", "Carol", "alice", "dave"]
+["alice", "Bob", "Carol", "dave"]
+[3, 2, 1]
+["a", "bb", "ccc"]
+[]
+TypeError: connect() got an unexpected keyword argument 'password'
+TypeError: connect() got multiple values for argument 'host'
+TypeError: connect() missing required argument 'host'
+TypeError: three() takes 3 argument(s), got 4
+TypeError: print() got an unexpected keyword argument 'file'
+TypeError: len() takes no keyword arguments
+TypeError: int() got multiple values for argument 'base'
+TypeError: int() got an unexpected keyword argument 'x'
+TypeError: print() sep must be a string, not int
+TypeError: append() takes no keyword arguments
+TypeError: get() takes no keyword arguments
+TypeError: strip() takes no keyword arguments
+TypeError: ValueError() takes no keyword arguments
+TypeError: sort() takes 0 argument(s), got 1
+TypeError: Cannot sort mixed types
+ValueError: List changed size during sort()
+[3, 1, 2, 0, 0, 0]

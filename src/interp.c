@@ -292,7 +292,42 @@ int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
     return v.as.i;
 }
 
-static Value call_value(SabfState *S, Value callee, Value *args, int argc, int line);
+#define KEYWORDS_MAX 8  // keyword parameters of one built-in
+
+// Moves the keyword arguments of a call to a built-in into the slots of their parameters.
+// args[0..argc) are the positional arguments and args[argc..argc+kwcount) the keyword values,
+// which must be at the top of the stack. names[k] is the parameter in slot k (NULL for one
+// that can only be given by position), or in slot argc + k for a `variadic` built-in, whose
+// parameters are all keyword-only (print(*values, sep, end)). Slots not given hold nil. The
+// stack may grow, so callers restore S->sp afterwards. Returns the new argc; for a variadic
+// built-in it's the positional count, and the n keyword slots follow.
+int bind_keywords(SabfState *S, const char *fname, const char *const *names, int n, bool variadic,
+                  Value *args, int argc, const char *const *kwnames, int kwcount, int line) {
+    Value values[KEYWORDS_MAX];
+    int slots[KEYWORDS_MAX];
+    int total = variadic ? argc + n : argc;
+    for (int j = 0; j < kwcount; ++j) {
+        int k = 0;
+        while (k < n && !(names[k] && strcmp(names[k], kwnames[j]) == 0)) k++;
+        if (k == n) {
+            if (n == 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", fname);
+            sabf_raise(S, ERR_TYPE, line, "%s() got an unexpected keyword argument '%s'", fname, kwnames[j]);
+        }
+        if (!variadic && k < argc)
+            sabf_raise(S, ERR_TYPE, line, "%s() got multiple values for argument '%s'", fname, kwnames[j]);
+        // The names differ (the parser checks), so j < n <= KEYWORDS_MAX here.
+        values[j] = args[argc + j];
+        slots[j] = variadic ? argc + k : k;
+        if (slots[j] + 1 > total) total = slots[j] + 1;
+    }
+    S->sp = (int)(args - S->stack) + argc;
+    while (S->sp < (int)(args - S->stack) + total) push(S, make_nil());
+    for (int j = 0; j < kwcount; ++j) args[slots[j]] = values[j];
+    return variadic ? argc : total;
+}
+
+static Value call_value(SabfState *S, Value callee, Value *args, int argc, const char *const *kwnames,
+                        int kwcount, int line);
 
 // x.name for namespaces (sys.args), errors (e.message, e.line, e.kind) and error kinds (k.name).
 static Value get_attribute(SabfState *S, Value object, const char *name, int line) {
@@ -373,6 +408,66 @@ static Value dict_list(SabfState *S, ObjDict *d, int what) {
 }
 
 // target and args are rooted by the caller.
+// sort(): keys are all ints, all floats or all strings (checked before sorting).
+static int compare_keys(Value a, Value b) {
+    switch (a.type) {
+        case VAL_INT:   return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
+        case VAL_FLOAT: return FLOAT_EQ(a.as.f, b.as.f) ? 0 : a.as.f < b.as.f ? -1 : 1;
+        default:        return strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars);
+    }
+}
+
+// lst.sort(key=nil, reverse=false). Stable, like Python's, also when reversed. key(item) is called
+// once per item, on a copy of the list, so a key function that changes the list can't break the
+// sort. lst and key must be rooted.
+static void sort_list(SabfState *S, ObjList *lst, Value key, bool reverse, int line) {
+    int n = lst->count;
+    if (n == 0) return;
+    int base = S->sp;
+    push(S, list_copy(S, lst));
+    ObjList *items = AS_LIST(S->stack[base]);
+    ObjList *keys = items;
+    if (key.type != VAL_NIL) {
+        push(S, new_list(S, n));
+        keys = AS_LIST(S->stack[base + 1]);
+        for (int i = 0; i < n; ++i) {
+            push(S, items->items[i]);
+            Value k = call_value(S, key, &S->stack[S->sp - 1], 1, NULL, 0, line);
+            S->sp = base + 2;
+            keys->items[i] = k;
+            keys->count = i + 1;
+        }
+    }
+    ValueType type = keys->items[0].type;
+    for (int i = 1; i < n; ++i)
+        if (keys->items[i].type != type) sabf_raise(S, ERR_TYPE, line, "Cannot sort mixed types");
+    if (type != VAL_INT && type != VAL_FLOAT && type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "sort() only supports int, float, string");
+
+    // Bottom-up merge sort of item positions; order holds them, then scratch space.
+    push(S, new_list(S, 2 * n));
+    Value *order = AS_LIST(S->stack[S->sp - 1])->items, *from = order, *to = order + n;
+    for (int i = 0; i < n; ++i) from[i] = make_int(i);
+    for (int width = 1; width < n; width *= 2) {
+        for (int lo = 0; lo < n; lo += 2 * width) {
+            int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int a = lo, b = mid, out = lo;
+            while (a < mid && b < hi) {
+                int c = compare_keys(keys->items[from[b].as.i], keys->items[from[a].as.i]);
+                to[out++] = (reverse ? c > 0 : c < 0) ? from[b++] : from[a++];
+            }
+            while (a < mid) to[out++] = from[a++];
+            while (b < hi) to[out++] = from[b++];
+        }
+        Value *t = from;
+        from = to;
+        to = t;
+    }
+    if (lst->count != n) sabf_raise(S, ERR_VALUE, line, "List changed size during sort()");
+    for (int i = 0; i < n; ++i) lst->items[i] = items->items[from[i].as.i];
+    S->sp = base;
+}
+
 static Value call_dict_method(SabfState *S, ObjDict *d, const char *name, Value *args, int argc,
                               int line) {
     Value v;
@@ -419,15 +514,25 @@ static Value call_dict_method(SabfState *S, ObjDict *d, const char *name, Value 
 }
 
 // target and args are rooted by the caller.
+// Keyword values follow the positional args, as for call_value.
 static Value call_method(SabfState *S, Value target, const char *name, Value *args, int argc,
-                         int line) {
+                         const char *const *kwnames, int kwcount, int line) {
     if (target.type == VAL_NAMESPACE) {
         Value member = get_attribute(S, target, name, line);
-        return call_value(S, member, args, argc, line);
+        return call_value(S, member, args, argc, kwnames, kwcount, line);
     }
-    if (target.type == VAL_DICT) return call_dict_method(S, AS_DICT(target), name, args, argc, line);
     if (target.type == VAL_STRING || target.type == VAL_BYTES)
-        return call_string_method(S, target, name, args, argc, line);
+        return call_string_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
+        static const char *const names[] = {"key", "reverse"};
+        bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
+        expect_argc(S, name, argc, 0, 0, line);
+        sort_list(S, AS_LIST(target), args[0], is_truthy(args[1]), line);
+        return make_nil();
+    }
+    if (kwcount > 0 && (target.type == VAL_DICT || target.type == VAL_LIST))
+        sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+    if (target.type == VAL_DICT) return call_dict_method(S, AS_DICT(target), name, args, argc, line);
     if (target.type != VAL_LIST)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
@@ -448,9 +553,6 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     } else if (strcmp(name, "clear") == 0) {
         expect_argc(S, name, argc, 0, 0, line);
         list_clear(lst);
-    } else if (strcmp(name, "sort") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        list_sort(S, lst, line);
     } else if (strcmp(name, "copy") == 0) {
         expect_argc(S, name, argc, 0, 0, line);
         return list_copy(S, lst);
@@ -506,10 +608,11 @@ static ObjEnv *local_env(SabfState *S, Expr *e) {
     return env;
 }
 
-// fn and args are rooted by the caller.
-static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc, int line) {
+// fn and args are rooted by the caller. Keyword values follow the positional args.
+static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc, const char *const *kwnames,
+                           int kwcount, int line) {
     FuncDecl *decl = fn->decl;
-    if (argc < decl->required || argc > decl->param_count) {
+    if (argc > decl->param_count || (kwcount == 0 && argc < decl->required)) {
         if (decl->required == decl->param_count)
             sabf_raise(S, ERR_TYPE, line, "%s() takes %d argument(s), got %d", decl->name, decl->param_count, argc);
         sabf_raise(S, ERR_TYPE, line, "%s() takes %d to %d arguments, got %d", decl->name, decl->required,
@@ -517,9 +620,23 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     }
     if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
 
-    ObjEnv *env = new_env(S, decl->local_count, fn->closure);
-    for (int i = 0; i < decl->param_count; ++i)
-        env->slots[i] = i < argc ? args[i] : fn->defaults[i - decl->required];
+    ObjEnv *env = new_env(S, decl->local_count, fn->closure);  // its slots start as VAL_UNDEF
+    for (int i = 0; i < argc; ++i) env->slots[i] = args[i];
+    for (int j = 0; j < kwcount; ++j) {
+        int k = 0;
+        while (k < decl->param_count && strcmp(decl->params[k], kwnames[j]) != 0) k++;
+        if (k == decl->param_count)
+            sabf_raise(S, ERR_TYPE, line, "%s() got an unexpected keyword argument '%s'", decl->name, kwnames[j]);
+        if (k < argc)
+            sabf_raise(S, ERR_TYPE, line, "%s() got multiple values for argument '%s'", decl->name, kwnames[j]);
+        env->slots[k] = args[argc + j];
+    }
+    for (int i = argc; i < decl->param_count; ++i) {
+        if (env->slots[i].type != VAL_UNDEF) continue;
+        if (i < decl->required)
+            sabf_raise(S, ERR_TYPE, line, "%s() missing required argument '%s'", decl->name, decl->params[i]);
+        env->slots[i] = fn->defaults[i - decl->required];
+    }
 
     int saved_line = S->line;
     S->frames[S->frame_count++] = env;
@@ -546,15 +663,24 @@ static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t
     return v;
 }
 
-// callee and args are rooted by the caller.
-static Value call_value(SabfState *S, Value callee, Value *args, int argc, int line) {
+// callee and args are rooted by the caller: args[0..argc) are the positional arguments and
+// args[argc..argc+kwcount) the values of the keyword arguments named in kwnames, at the top of
+// the stack. A call to a built-in may leave more on the stack, so callers restore S->sp.
+static Value call_value(SabfState *S, Value callee, Value *args, int argc, const char *const *kwnames,
+                        int kwcount, int line) {
     switch (callee.type) {
-        case VAL_NATIVE:
-            return AS_NATIVE(callee)->fn(S, argc, args, line);
+        case VAL_NATIVE: {
+            ObjNative *native = AS_NATIVE(callee);
+            if (native->params || kwcount > 0)
+                argc = bind_keywords(S, native->name, native->params, native->nparams, native->variadic, args,
+                                     argc, kwnames, kwcount, line);
+            return native->fn(S, argc, args, line);
+        }
         case VAL_FUNCTION:
-            return call_function(S, AS_FUNCTION(callee), args, argc, line);
+            return call_function(S, AS_FUNCTION(callee), args, argc, kwnames, kwcount, line);
         case VAL_KIND: {  // ValueError("message") makes an error to raise
             ObjKind *kind = AS_KIND(callee);
+            if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", kind->name);
             expect_argc(S, kind->name, argc, 0, 1, line);
             if (argc == 0 || args[0].type == VAL_NIL) return make_error(S, kind, "", 0, line);
             push(S, value_to_string(S, args[0]));  // ValueError(42) has the message "42"
@@ -731,19 +857,22 @@ static Value eval_inner(SabfState *S, Expr *e) {
         }
 
         case EXPR_METHOD: {
+            int base = S->sp;
             push(S, eval(S, e->as.method.object));
-            Value *args = eval_args(S, e->as.method.args, e->as.method.argc);
+            Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
             Value result = call_method(S, args[-1], e->as.method.name, args, e->as.method.argc,
-                                       e->line);
-            pop(S, e->as.method.argc + 1);
+                                       e->as.method.kwnames, e->as.method.kwcount, e->line);
+            S->sp = base;
             return result;
         }
 
         case EXPR_CALL: {
+            int base = S->sp;
             push(S, eval(S, e->as.call.callee));
-            Value *args = eval_args(S, e->as.call.args, e->as.call.argc);
-            Value result = call_value(S, args[-1], args, e->as.call.argc, e->line);
-            pop(S, e->as.call.argc + 1);
+            Value *args = eval_args(S, e->as.call.args, e->as.call.argc + e->as.call.kwcount);
+            Value result = call_value(S, args[-1], args, e->as.call.argc, e->as.call.kwnames,
+                                      e->as.call.kwcount, e->line);
+            S->sp = base;
             return result;
         }
 
@@ -1133,9 +1262,23 @@ void exec_program(SabfState *S, Program *program) {
 
 // ---- built-in functions ----
 
+// print(*values, sep=" ", end="\n"): the keyword slots follow the values.
 static Value native_print(SabfState *S, int argc, Value *args, int line) {
-    (void)line;
-    print_values(S, argc, args);
+    for (int k = 0; k < 2; ++k) {
+        Value v = args[argc + k];
+        if (v.type != VAL_NIL && v.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "print() %s must be a string, not %s", k ? "end" : "sep",
+                       value_type_to_string(v.type));
+    }
+    ObjString *sep = args[argc].type == VAL_STRING ? AS_STRING(args[argc]) : NULL;
+    ObjString *end = args[argc + 1].type == VAL_STRING ? AS_STRING(args[argc + 1]) : NULL;
+    scratch_reset(S);
+    for (int i = 0; i < argc; ++i) {
+        if (i > 0) scratch_append(S, sep ? sep->chars : " ", sep ? sep->len : 1);
+        format_value(S, args[i], false);
+    }
+    scratch_append(S, end ? end->chars : "\n", end ? end->len : 1);
+    fwrite(S->scratch, 1, S->scratch_len, stdout);
     return make_nil();
 }
 
@@ -1352,6 +1495,9 @@ static Value make_native(SabfState *S, const char *name, NativeFn fn) {
     ObjNative *native = (ObjNative *)alloc_obj(S, sizeof(ObjNative), VAL_NATIVE);
     native->name = name;
     native->fn = fn;
+    native->params = NULL;
+    native->nparams = 0;
+    native->variadic = false;
     Value v;
     v.type = VAL_NATIVE;
     v.as.obj = &native->obj;
@@ -1360,6 +1506,16 @@ static Value make_native(SabfState *S, const char *name, NativeFn fn) {
 
 static void define_native(SabfState *S, const char *name, NativeFn fn) {
     define_global(S, name, make_native(S, name, fn));
+}
+
+// A built-in with keyword parameters (see bind_keywords).
+static void define_native_kw(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
+                             bool variadic) {
+    Value v = make_native(S, name, fn);
+    AS_NATIVE(v)->params = params;
+    AS_NATIVE(v)->nparams = nparams;
+    AS_NATIVE(v)->variadic = variadic;
+    define_global(S, name, v);
 }
 
 static void define_kinds(SabfState *S) {
@@ -1399,11 +1555,13 @@ static void define_sys(SabfState *S) {
 void define_builtins(SabfState *S) {
     define_kinds(S);
     define_sys(S);
-    define_native(S, "print", native_print);
+    static const char *const print_params[] = {"sep", "end"};
+    static const char *const int_params[] = {NULL, "base"};  // int(x, base=10): x is positional-only
+    define_native_kw(S, "print", native_print, print_params, 2, true);
     define_native(S, "len", native_len);
     define_native(S, "range", native_range);
     define_native(S, "str", native_str);
-    define_native(S, "int", native_int);
+    define_native_kw(S, "int", native_int, int_params, 2, false);
     define_native(S, "float", native_float);
     define_native(S, "bool", native_bool);
     define_native(S, "list", native_list);

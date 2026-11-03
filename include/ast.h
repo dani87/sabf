@@ -59,8 +59,10 @@ struct Expr {
                                                                          // TOK_NOT means "not in"
         struct { Expr *object, *index; } index;
         struct { Expr *object, *start, *end; } slice;                    // start/end may be NULL
-        struct { Expr *callee; Expr **args; int argc; } call;
-        struct { Expr *object; const char *name; Expr **args; int argc; } method;
+        // args holds argc positional arguments, then the values of kwcount keyword arguments,
+        // whose names are in kwnames.
+        struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount; } call;
+        struct { Expr *object; const char *name; Expr **args; int argc; const char **kwnames; int kwcount; } method;
         struct { Expr *object; const char *name; } attr;
     } as;
 };
