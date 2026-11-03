@@ -42,6 +42,6 @@ TypeError: get() takes no keyword arguments
 TypeError: strip() takes no keyword arguments
 TypeError: ValueError() takes no keyword arguments
 TypeError: sort() takes 0 argument(s), got 1
-TypeError: Cannot sort mixed types
+TypeError: Cannot order string and int
 ValueError: List changed size during sort()
 [3, 1, 2, 0, 0, 0]

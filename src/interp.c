@@ -270,6 +270,17 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         size_t n = a->len < b->len ? a->len : b->len;
         c = memcmp(a->chars, b->chars, n);
         if (c == 0) c = (a->len > b->len) - (a->len < b->len);
+    } else if (left.type == VAL_LIST && right.type == VAL_LIST) {
+        // As in Python: by the first items that differ, else the shorter list comes first
+        ObjList *a = AS_LIST(left), *b = AS_LIST(right);
+        for (int i = 0; i < a->count && i < b->count; ++i) {
+            if (values_equal(a->items[i], b->items[i])) continue;
+            if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
+            int result = compare_values(S, op, a->items[i], b->items[i], line);
+            S->depth--;
+            return result;
+        }
+        c = (a->count > b->count) - (a->count < b->count);
     } else {
         sabf_raise(S, ERR_TYPE, line, "Cannot order %s and %s",
                    value_type_to_string(left.type), value_type_to_string(right.type));
@@ -415,19 +426,24 @@ static Value dict_list(SabfState *S, ObjDict *d, int what) {
     return result;
 }
 
-// target and args are rooted by the caller.
-// sort(): keys are all ints, all floats or all strings (checked before sorting).
-static int compare_keys(Value a, Value b) {
-    switch (a.type) {
-        case VAL_INT:   return a.as.i < b.as.i ? -1 : a.as.i > b.as.i;
-        case VAL_FLOAT: return FLOAT_EQ(a.as.f, b.as.f) ? 0 : a.as.f < b.as.f ? -1 : 1;
-        default:        return strcmp(AS_STRING(a)->chars, AS_STRING(b)->chars);
+// a < b for sort(), with the common cases first
+static bool key_less(SabfState *S, Value a, Value b, int line) {
+    if (a.type == VAL_INT && b.type == VAL_INT) return a.as.i < b.as.i;
+    if (a.type == VAL_FLOAT && b.type == VAL_FLOAT) return a.as.f < b.as.f;
+    if (a.type == VAL_STRING && b.type == VAL_STRING) {
+        ObjString *x = AS_STRING(a), *y = AS_STRING(b);
+        int c = memcmp(x->chars, y->chars, x->len < y->len ? x->len : y->len);
+        return c < 0 || (c == 0 && x->len < y->len);
     }
+    return compare_values(S, TOK_LT, a, b, line);
 }
 
-// lst.sort(key=nil, reverse=false). Stable, like Python's, also when reversed. key(item) is called
-// once per item, on a copy of the list, so a key function that changes the list can't break the
-// sort. lst and key must be rooted.
+// target and args are rooted by the caller.
+// lst.sort(key=nil, reverse=false). Stable, like Python's, also when reversed. Keys are compared with
+// `<` only, as in Python, so anything `<` can order sorts: numbers of any kind together, strings,
+// bytes, lists. key(item) is called once per item, on a copy of the list, so a key function that
+// changes the list can't break the sort, and the list is unchanged if a comparison fails. lst and key
+// must be rooted.
 static void sort_list(SabfState *S, ObjList *lst, Value key, bool reverse, int line) {
     int n = lst->count;
     if (n == 0) return;
@@ -446,12 +462,6 @@ static void sort_list(SabfState *S, ObjList *lst, Value key, bool reverse, int l
             keys->count = i + 1;
         }
     }
-    ValueType type = keys->items[0].type;
-    for (int i = 1; i < n; ++i)
-        if (keys->items[i].type != type) sabf_raise(S, ERR_TYPE, line, "Cannot sort mixed types");
-    if (type != VAL_INT && type != VAL_FLOAT && type != VAL_STRING)
-        sabf_raise(S, ERR_TYPE, line, "sort() only supports int, float, string");
-
     // Bottom-up merge sort of item positions; order holds them, then scratch space.
     push(S, new_list(S, 2 * n));
     Value *order = AS_LIST(S->stack[S->sp - 1])->items, *from = order, *to = order + n;
@@ -461,8 +471,11 @@ static void sort_list(SabfState *S, ObjList *lst, Value key, bool reverse, int l
             int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
             int a = lo, b = mid, out = lo;
             while (a < mid && b < hi) {
-                int c = compare_keys(keys->items[from[b].as.i], keys->items[from[a].as.i]);
-                to[out++] = (reverse ? c > 0 : c < 0) ? from[b++] : from[a++];
+                // Take from the right run only when its key comes strictly first, which keeps equal keys
+                // in their original order both ways
+                Value ka = keys->items[from[a].as.i], kb = keys->items[from[b].as.i];
+                bool right_first = reverse ? key_less(S, ka, kb, line) : key_less(S, kb, ka, line);
+                to[out++] = right_first ? from[b++] : from[a++];
             }
             while (a < mid) to[out++] = from[a++];
             while (b < hi) to[out++] = from[b++];
