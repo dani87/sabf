@@ -64,6 +64,17 @@ const char *fs_path_arg(SabfState *S, const char *fname, Value v, int line) {
     return s->chars;
 }
 
+// Starts the audit record of a change to files, with the arguments it was given.
+static void begin_change(SabfState *S, const char *action, const Value *args, int nargs, int line) {
+    audit_begin(S, action, line);
+    for (int i = 0; i < nargs; ++i) audit_arg_value(S, args[i]);
+}
+
+static Value change_done(SabfState *S) {
+    audit_end(S, AUDIT_NO_CODE);
+    return make_nil();
+}
+
 static int mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
     if (v.type == VAL_NIL) return fallback;
     if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int, like 0o644", fname);
@@ -116,6 +127,7 @@ static const char *base_name(const char *path) {
 
 // Reads a whole file into a bytes buffer pushed onto the stack; *used is how much is filled.
 ObjString *fs_read_file(SabfState *S, const char *path, size_t *used, int line) {
+    guard_read(S, path, true, line);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) os_error(S, line, errno, "%s", path);
     struct stat st;
@@ -295,17 +307,24 @@ static Value fs_write(SabfState *S, int argc, Value *args, int line) {
     ObjString *data = data_arg(S, "fs.write", args[1], line);
     bool atomic = argc < 3 || args[2].type == VAL_NIL || is_truthy(args[2]);
     int mode = mode_arg(S, "fs.write", argc > 3 ? args[3] : make_nil(), -1, line);
+    begin_change(S, "fs.write", args, 1, line);  // the path, not the data
+    guard_write(S, path, true, line);
+    if (dry_run_skip(S)) return make_nil();
     if (atomic) fs_write_atomic(S, path, data, mode, line);
     else write_plain(S, path, data, mode, false, line);
-    return make_nil();
+    return change_done(S);
 }
 
 // fs.append(path, data): adds to the end, creating the file if needed.
 static Value fs_append(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.append", argc, 2, 2, line);
-    write_plain(S, fs_path_arg(S, "fs.append", args[0], line), data_arg(S, "fs.append", args[1], line), -1, true,
-                line);
-    return make_nil();
+    const char *path = fs_path_arg(S, "fs.append", args[0], line);
+    ObjString *data = data_arg(S, "fs.append", args[1], line);
+    begin_change(S, "fs.append", args, 1, line);
+    guard_write(S, path, true, line);
+    if (dry_run_skip(S)) return make_nil();
+    write_plain(S, path, data, -1, true, line);
+    return change_done(S);
 }
 
 // ---- questions about paths ----
@@ -313,19 +332,25 @@ static Value fs_append(SabfState *S, int argc, Value *args, int line) {
 static Value fs_exists(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.exists", argc, 1, 1, line);
     struct stat st;
-    return make_bool(stat(fs_path_arg(S, "fs.exists", args[0], line), &st) == 0);
+    const char *path = fs_path_arg(S, "fs.exists", args[0], line);
+    guard_read(S, path, true, line);
+    return make_bool(stat(path, &st) == 0);
 }
 
 static Value fs_isfile(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.isfile", argc, 1, 1, line);
     struct stat st;
-    return make_bool(stat(fs_path_arg(S, "fs.isfile", args[0], line), &st) == 0 && S_ISREG(st.st_mode));
+    const char *path = fs_path_arg(S, "fs.isfile", args[0], line);
+    guard_read(S, path, true, line);
+    return make_bool(stat(path, &st) == 0 && S_ISREG(st.st_mode));
 }
 
 static Value fs_isdir(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.isdir", argc, 1, 1, line);
     struct stat st;
-    return make_bool(stat(fs_path_arg(S, "fs.isdir", args[0], line), &st) == 0 && S_ISDIR(st.st_mode));
+    const char *path = fs_path_arg(S, "fs.isdir", args[0], line);
+    guard_read(S, path, true, line);
+    return make_bool(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
 // ---- listing ----
@@ -380,7 +405,9 @@ static bool push_dir_names(SabfState *S, const char *path, bool quiet, int line)
 // fs.listdir(path="."): the names in a directory, sorted.
 static Value fs_listdir(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.listdir", argc, 0, 1, line);
-    push_dir_names(S, argc == 1 ? fs_path_arg(S, "fs.listdir", args[0], line) : ".", false, line);
+    const char *path = argc == 1 ? fs_path_arg(S, "fs.listdir", args[0], line) : ".";
+    guard_read(S, path, true, line);
+    push_dir_names(S, path, false, line);
     Value result = S->stack[S->sp - 1];
     pop(S, 1);
     return result;
@@ -545,10 +572,24 @@ static void glob_walk(Glob *g, const char *comp) {
     pop(g->S, 1);
 }
 
+// Checks the directory a pattern is matched in (the part before the first wildcard) may be read.
+static void guard_glob(SabfState *S, const char *pattern, int line) {
+    if (!S->guard.restricted) return;
+    char dir[PATH_MAX];
+    size_t n = strcspn(pattern, "*?[\\"), cut = 0;
+    for (size_t i = 0; i < n; ++i)
+        if (pattern[i] == '/') cut = i + 1;
+    if (cut >= sizeof(dir)) os_error(S, line, ENAMETOOLONG, "%s", pattern);
+    memcpy(dir, pattern, cut);
+    dir[cut] = '\0';
+    guard_read(S, cut ? dir : ".", true, line);
+}
+
 // fs.glob(pattern): the matching paths, sorted. * and ? don't match a leading dot, as in the shell.
 static Value fs_glob(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.glob", argc, 1, 1, line);
     Glob g = {S, line, fs_path_arg(S, "fs.glob", args[0], line), {"", 0}, NULL};
+    guard_glob(S, g.pattern, line);
     if (g.pattern[0] == '/') path_set(&g.path, "/");
     push(S, new_list(S, 0));
     g.out = AS_LIST(S->stack[S->sp - 1]);
@@ -567,6 +608,9 @@ static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.mkdir", argc, 1, 2, line);
     const char *path = fs_path_arg(S, "fs.mkdir", args[0], line);
     mode_t mode = (mode_t)mode_arg(S, "fs.mkdir", argc > 1 ? args[1] : make_nil(), 0777, line);
+    begin_change(S, "fs.mkdir", args, argc, line);
+    guard_write(S, path, true, line);
+    if (dry_run_skip(S)) return make_nil();
     Path p;
     if (!path_set(&p, path)) os_error(S, line, ENAMETOOLONG, "%s", path);
     for (size_t i = 1; i <= p.len; ++i) {
@@ -582,7 +626,7 @@ static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
         }
         p.text[i] = saved;
     }
-    return make_nil();
+    return change_done(S);
 }
 
 // Copies one regular file, with its permission bits.
@@ -680,9 +724,13 @@ static const char *const copy_params[] = {NULL, NULL, "recursive"};
 // fs.copy(src, dst, recursive=false): copies a file (or a tree), keeping permission bits.
 static Value fs_copy(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.copy", argc, 2, 3, line);
-    copy_any(S, fs_path_arg(S, "fs.copy", args[0], line), fs_path_arg(S, "fs.copy", args[1], line),
-             argc > 2 && is_truthy(args[2]), line);
-    return make_nil();
+    const char *src = fs_path_arg(S, "fs.copy", args[0], line), *dst = fs_path_arg(S, "fs.copy", args[1], line);
+    begin_change(S, "fs.copy", args, argc, line);
+    guard_read(S, src, true, line);
+    guard_write(S, dst, true, line);
+    if (dry_run_skip(S)) return make_nil();
+    copy_any(S, src, dst, argc > 2 && is_truthy(args[2]), line);
+    return change_done(S);
 }
 
 static void remove_tree(SabfState *S, Path *p, int line) {
@@ -733,18 +781,25 @@ static const char *const rm_params[] = {NULL, "recursive", "missing_ok"};
 // fs.rm(path, recursive=false, missing_ok=false)
 static Value fs_rm(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.rm", argc, 1, 3, line);
-    remove_any(S, fs_path_arg(S, "fs.rm", args[0], line), argc > 1 && is_truthy(args[1]), argc > 2 && is_truthy(args[2]),
-               line);
-    return make_nil();
+    const char *path = fs_path_arg(S, "fs.rm", args[0], line);
+    begin_change(S, "fs.rm", args, argc, line);
+    guard_write(S, path, false, line);
+    if (dry_run_skip(S)) return make_nil();
+    remove_any(S, path, argc > 1 && is_truthy(args[1]), argc > 2 && is_truthy(args[2]), line);
+    return change_done(S);
 }
 
 // fs.move(src, dst): renames, or copies and removes when dst is on another filesystem.
 static Value fs_move(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.move", argc, 2, 2, line);
     const char *src = fs_path_arg(S, "fs.move", args[0], line), *dst = fs_path_arg(S, "fs.move", args[1], line);
+    begin_change(S, "fs.move", args, argc, line);
+    guard_write(S, src, false, line);
+    guard_write(S, dst, true, line);
+    if (dry_run_skip(S)) return make_nil();
     Path to;
     destination(S, &to, src, dst, line);
-    if (rename(src, to.text) == 0) return make_nil();
+    if (rename(src, to.text) == 0) return change_done(S);
     if (errno != EXDEV) os_error(S, line, errno, "Can't move %s to %s", src, to.text);
     struct stat st;
     if (lstat(src, &st) != 0) os_error(S, line, errno, "%s", src);
@@ -758,19 +813,23 @@ static Value fs_move(SabfState *S, int argc, Value *args, int line) {
         copy_any(S, src, to.text, true, line);
     }
     remove_any(S, src, true, false, line);
-    return make_nil();
+    return change_done(S);
 }
 
 static Value fs_symlink(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.symlink", argc, 2, 2, line);
     const char *target = fs_path_arg(S, "fs.symlink", args[0], line), *link = fs_path_arg(S, "fs.symlink", args[1], line);
+    begin_change(S, "fs.symlink", args, argc, line);
+    guard_write(S, link, false, line);
+    if (dry_run_skip(S)) return make_nil();
     if (symlink(target, link) != 0) os_error(S, line, errno, "%s", link);
-    return make_nil();
+    return change_done(S);
 }
 
 static Value fs_readlink(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.readlink", argc, 1, 1, line);
     const char *path = fs_path_arg(S, "fs.readlink", args[0], line);
+    guard_read(S, path, false, line);
     char target[PATH_MAX];
     ssize_t n = readlink(path, target, sizeof(target));
     if (n < 0) os_error(S, line, errno, "%s", path);
@@ -784,6 +843,7 @@ static Value fs_readlink(SabfState *S, int argc, Value *args, int line) {
 static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.stat", argc, 1, 1, line);
     const char *path = fs_path_arg(S, "fs.stat", args[0], line);
+    guard_read(S, path, true, line);
     struct stat st, lst;
     if (lstat(path, &lst) != 0) os_error(S, line, errno, "%s", path);
     if (stat(path, &st) != 0) st = lst;  // a dangling symlink describes itself
@@ -807,8 +867,12 @@ static Value fs_chmod(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.chmod", argc, 2, 2, line);
     const char *path = fs_path_arg(S, "fs.chmod", args[0], line);
     if (args[1].type == VAL_NIL) sabf_raise(S, ERR_TYPE, line, "fs.chmod() mode must be an int, like 0o644");
-    if (chmod(path, (mode_t)mode_arg(S, "fs.chmod", args[1], 0, line)) != 0) os_error(S, line, errno, "%s", path);
-    return make_nil();
+    mode_t mode = (mode_t)mode_arg(S, "fs.chmod", args[1], 0, line);
+    begin_change(S, "fs.chmod", args, argc, line);
+    guard_write(S, path, true, line);
+    if (dry_run_skip(S)) return make_nil();
+    if (chmod(path, mode) != 0) os_error(S, line, errno, "%s", path);
+    return change_done(S);
 }
 
 static const char *const chown_params[] = {NULL, "user", "group"};
@@ -842,8 +906,11 @@ static Value fs_chown(SabfState *S, int argc, Value *args, int line) {
                        value_type_to_string(v.type));
         }
     }
+    begin_change(S, "fs.chown", args, argc, line);
+    guard_write(S, path, true, line);
+    if (dry_run_skip(S)) return make_nil();
     if (chown(path, uid, gid) != 0) os_error(S, line, errno, "%s", path);
-    return make_nil();
+    return change_done(S);
 }
 
 // ---- path text (nothing is looked up on disk) ----

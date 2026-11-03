@@ -537,7 +537,13 @@ static Value json_write(SabfState *S, int argc, Value *args, int line) {
     encode_value(S, "json.write", args[1], indent, argc > 3 && is_truthy(args[3]), line);
     scratch_append(S, "\n", 1);
     push(S, make_string(S, S->scratch, S->scratch_len));
-    fs_write_atomic(S, path, AS_STRING(S->stack[S->sp - 1]), -1, line);
+    audit_begin(S, "json.write", line);
+    audit_arg_value(S, args[0]);
+    guard_write(S, path, true, line);
+    if (!dry_run_skip(S)) {
+        fs_write_atomic(S, path, AS_STRING(S->stack[S->sp - 1]), -1, line);
+        audit_end(S, AUDIT_NO_CODE);
+    }
     pop(S, 1);
     return make_nil();
 }

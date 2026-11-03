@@ -1,0 +1,17 @@
+# flags: --audit=-
+# --audit=PATH appends one JSON line per command and file change (here "-": stderr).
+
+run("true")
+run("sh", "-c", "exit 3", check=false)
+try:
+    run("false")
+except CommandError:
+    pass                                       # recorded with its exit code
+try:
+    fs.rm("/nonexistent/sabf-audit-test")      # recorded with the error
+except FileNotFoundError:
+    pass
+fs.mkdir("/tmp/sabf-audit-test")
+fs.write("/tmp/sabf-audit-test/a.txt", "secret data isn't logged, only the path")
+fs.rm("/tmp/sabf-audit-test", recursive=true)
+print(fs.read("README.md")[:4])               # reads aren't recorded

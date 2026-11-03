@@ -1,0 +1,46 @@
+# flags: --allow-read=test --allow-run=echo --allow-env=HOME
+# --allow-*: once any is given, only what's allowed is permitted; the rest raises NotAllowedError.
+
+print(len(fs.read("test/sandbox.sab")) > 0)   # true: inside test/
+print(fs.exists("test/nothing-here"))         # false: asking is reading, and that's allowed here
+for path in ["README.md", "test/../README.md", "/etc/hostname"]:
+    try:
+        fs.read(path)
+    except NotAllowedError as e:
+        print(e)
+# Not allowed to read README.md (see --allow-read)
+# Not allowed to read test/../README.md (see --allow-read)
+# Not allowed to read /etc/hostname (see --allow-read)
+
+# nothing may be written, not even inside test/ (that's --allow-write)
+try:
+    fs.write("test/sandbox.tmp", "x")
+except NotAllowedError as e:
+    print(e)                                  # Not allowed to write test/sandbox.tmp (see --allow-write)
+
+# commands: echo by name or by its path; nothing else
+print(run("echo", "hi").out.strip())          # hi
+try:
+    run("ls")
+except NotAllowedError as e:
+    print(e)                                  # Not allowed to run "ls" (see --allow-run)
+# a different PATH can't swap echo for another program: it's looked up there, and isn't found
+try:
+    run("echo", env={"PATH": "/nonexistent"})
+except CommandError as e:
+    print(e)                                  # Command not found: "echo"
+
+# the env dict, which commands inherit, holds only the allowed variables
+print(list(env.keys()) == ["HOME"] or len(env) == 0)  # true
+
+# NotAllowedError isn't an OSError, so `except OSError` doesn't hide it
+print(NotAllowedError.name)                   # NotAllowedError
+try:
+    fs.listdir("/")
+except OSError:
+    print("wrong")
+except Error as e:
+    print(e.kind.name)                        # NotAllowedError
+
+# uncaught, it stops the script
+fs.rm("/tmp/sabf-sandbox-test")

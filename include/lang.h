@@ -30,6 +30,7 @@ typedef enum {
 typedef enum {
     ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
     ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_COMMAND, ERR_TIMEOUT,
+    ERR_NOT_ALLOWED,  // a permission the state wasn't given (guard.c)
     ERR_OS, ERR_FILE_NOT_FOUND, ERR_PERMISSION, ERR_FILE_EXISTS, ERR_IS_A_DIRECTORY, ERR_NOT_A_DIRECTORY,  // OSError and its children
     ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
@@ -190,6 +191,24 @@ typedef struct {
 
 typedef struct ArenaBlock ArenaBlock;
 
+// What a script may do (guard.c): permissions, --dry-run and the audit log.
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_KINDS };
+typedef struct {
+    bool    restricted;           // only what's allowed below is permitted
+    bool    all[GUARD_KINDS];     // allowed without a list
+    char   *items[GUARD_KINDS];   // allowed commands, paths or names: resolved, NUL-separated
+    size_t  items_len[GUARD_KINDS];
+    bool    dry_run;              // commands and file changes are recorded instead of done
+    int     audit_fd;             // where records go: -1 for nowhere
+    bool    audit_owned;          // audit_fd was opened by sabf_set_audit() and is closed with the state
+    char   *script;               // the script's name in records
+    char   *record;               // the record being built (RECORD_MAX bytes), NULL until needed
+    size_t  record_len;
+    bool    pending;              // an operation has begun and its record isn't written yet
+    int     nargs;
+    double  started;
+} Guard;
+
 struct SabfState {
     // Garbage-collected heap
     Obj    *objects;
@@ -236,6 +255,7 @@ struct SabfState {
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
     int      re_cache_next;
     int      re_check_slot;   // while resolving: the global slot of `re` if literal patterns are checked
+    Guard    guard;
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
@@ -280,6 +300,28 @@ struct Expr;
 void  re_check_call(SabfState *S, const struct Expr *e, int re_slot);    // re.f("literal") in the resolver
 // Calls a function value with args already on the stack; callers restore S->sp afterwards.
 Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line);
+// guard.c: permissions, dry-run and audit records. An operation that changes something calls
+// audit_begin(), audit_arg*() for what it acts on, the permission checks, then skips itself if
+// dry_run_skip() says so, and calls audit_end() once done. An error in between is recorded by
+// sabf_rethrow().
+void guard_read(SabfState *S, const char *path, bool follow, int line);
+void guard_write(SabfState *S, const char *path, bool follow, int line);
+// Checks run() may start argv0, found with the child's PATH and cwd. Returns 0 when commands aren't
+// restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
+// to the program, which the child then runs (so changing PATH can't swap it for another).
+int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
+void audit_begin(SabfState *S, const char *action, int line);
+void audit_arg(SabfState *S, const char *text, size_t len);
+void audit_arg_value(SabfState *S, Value v);
+bool dry_run_skip(SabfState *S);
+void audit_end(SabfState *S, int code);   // code: the exit code of a command, or AUDIT_NO_CODE
+void audit_failed(SabfState *S);          // the pending operation failed with the error in S
+void guard_free(SabfState *S);
+// api.c, process.c helpers for it
+int  protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const void *arg);
+void set_sys_member(SabfState *S, const char *name, Value v);
+void env_load(SabfState *S, const char *name);   // one variable into env, or all of them (NULL)
+#define AUDIT_NO_CODE (-100000)
 // fs.c helpers shared with json.c
 const char *fs_path_arg(SabfState *S, const char *fname, Value v, int line);
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
