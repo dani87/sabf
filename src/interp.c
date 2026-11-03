@@ -14,6 +14,7 @@
 #include <string.h>
 #include "ast.h"
 #include "lexer.h"
+#include "unicode.h"
 #include "utils.h"
 
 typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
@@ -152,6 +153,14 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
         if (left.type == VAL_LIST && right.type == VAL_LIST)
             return list_concat(S, AS_LIST(left), AS_LIST(right));
     }
+    if (op == TOK_STAR) {  // "-" * 40, 3 * [0]
+        bool seq_left = left.type == VAL_STRING || left.type == VAL_BYTES || left.type == VAL_LIST;
+        bool seq_right = right.type == VAL_STRING || right.type == VAL_BYTES || right.type == VAL_LIST;
+        bool int_left = left.type == VAL_INT || left.type == VAL_BOOL;
+        bool int_right = right.type == VAL_INT || right.type == VAL_BOOL;
+        if (seq_left && int_right) return repeat_value(S, left, right.as.i, line);
+        if (int_left && seq_right) return repeat_value(S, right, left.as.i, line);
+    }
     if (!is_number(left) || !is_number(right)) unsupported(S, op, left, right, line);
 
     bool is_float = left.type == VAL_FLOAT || right.type == VAL_FLOAT;
@@ -228,12 +237,8 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         Value ignored;
         return dict_get(S, AS_DICT(container), item, &ignored);
     }
-    if ((container.type == VAL_STRING && item.type == VAL_STRING) ||
-        (container.type == VAL_BYTES && item.type == VAL_BYTES)) {
-        ObjString *hay = AS_STRING(container), *needle = AS_STRING(item);
-        return sabf_memmem(hay->chars, hay->len, needle->chars, needle->len) != NULL;
-    }
-    sabf_raise(S, ERR_TYPE, line, "Unsupported containment operation");
+    if (container.type == VAL_STRING || container.type == VAL_BYTES) return string_contains(S, item, container, line);
+    sabf_raise(S, ERR_TYPE, line, "A %s doesn't support 'in'", value_type_to_string(container.type));
 }
 
 // Evaluates `left op right` for == != < > <= >= in, and "not in" (TOK_NOT).
@@ -274,7 +279,7 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
     }
 }
 
-static void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line) {
+void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line) {
     if (argc < min || argc > max) {
         if (min == max)
             sabf_raise(S, ERR_TYPE, line, "%s() takes %d argument(s), got %d", name, min, argc);
@@ -282,7 +287,7 @@ static void expect_argc(SabfState *S, const char *name, int argc, int min, int m
     }
 }
 
-static int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
+int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
     if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
     return v.as.i;
 }
@@ -421,6 +426,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         return call_value(S, member, args, argc, line);
     }
     if (target.type == VAL_DICT) return call_dict_method(S, AS_DICT(target), name, args, argc, line);
+    if (target.type == VAL_STRING || target.type == VAL_BYTES)
+        return call_string_method(S, target, name, args, argc, line);
     if (target.type != VAL_LIST)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
@@ -465,6 +472,11 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
     if (object.type == VAL_LIST) {
         if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
         return list_get(S, AS_LIST(object), index.as.i, line);
+    }
+    if (object.type == VAL_STRING || object.type == VAL_BYTES) {
+        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s index must be an integer",
+                                              object.type == VAL_STRING ? "String" : "Bytes");
+        return string_index(S, object, index.as.i, line);
     }
     if (object.type == VAL_DICT) {
         check_key(S, index, line);
@@ -556,6 +568,51 @@ static Value call_value(SabfState *S, Value callee, Value *args, int argc, int l
     }
 }
 
+// f"..." : each field is formatted and kept on the stack, then everything is joined in one go.
+static Value eval_fstring(SabfState *S, Expr *e) {
+    int base = S->sp;
+    size_t len = 0, length = 0;
+    for (int i = 0; i < e->as.fstr.count; ++i) {
+        FPart *part = &e->as.fstr.parts[i];
+        if (!part->value) {
+            len += part->len;
+            length += part->length;
+            continue;
+        }
+        push(S, eval(S, part->value));
+        Value v = S->stack[S->sp - 1];
+        if (part->conversion == 'r') {
+            scratch_reset(S);
+            format_value(S, v, true);
+            v = make_string(S, S->scratch, S->scratch_len);
+        } else if (part->conversion == 's' || !part->spec) {
+            v = value_to_string(S, v);
+        }
+        S->stack[S->sp - 1] = v;
+        if (part->spec) S->stack[S->sp - 1] = v = format_with_spec(S, v, part->spec, part->value->line);
+        len += AS_STRING(v)->len;
+        length += AS_STRING(v)->length;
+    }
+
+    ObjString *out = new_string(S, VAL_STRING, len, length);
+    char *q = out->chars;
+    int field = base;
+    for (int i = 0; i < e->as.fstr.count; ++i) {
+        FPart *part = &e->as.fstr.parts[i];
+        const char *text = part->text;
+        size_t n = part->len;
+        if (part->value) {
+            ObjString *s = AS_STRING(S->stack[field++]);
+            text = s->chars;
+            n = s->len;
+        }
+        memcpy(q, text, n);
+        q += n;
+    }
+    pop(S, S->sp - base);
+    return string_value(out);
+}
+
 static Value eval_inner(SabfState *S, Expr *e) {
     switch (e->kind) {
         case EXPR_INT:   return make_int(e->as.i);
@@ -563,7 +620,9 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_BOOL:  return make_bool(e->as.i);
         case EXPR_NIL:   return make_nil();
         case EXPR_STRING:
-            return make_string(S, e->as.str.chars, e->as.str.len);
+            return make_text(S, e->as.str.chars, e->as.str.len, e->as.str.length);
+        case EXPR_FSTRING:
+            return eval_fstring(S, e);
         case EXPR_BYTES:
             return make_bytes(S, (const unsigned char *)e->as.str.chars, e->as.str.len);
 
@@ -657,14 +716,16 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_SLICE: {
             Value object = eval(S, e->as.slice.object);
             push(S, object);
-            if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, e->line, "Indexing only supported on lists");
+            if (object.type != VAL_LIST && object.type != VAL_STRING && object.type != VAL_BYTES)
+                sabf_raise(S, ERR_TYPE, e->line, "A %s can't be sliced", value_type_to_string(object.type));
             Value start = make_int(0);
-            Value end = make_int(AS_LIST(object)->count);
+            Value end = make_int(INT64_MAX);  // clamped to the length
             if (e->as.slice.start) start = eval(S, e->as.slice.start);
             if (e->as.slice.end) end = eval(S, e->as.slice.end);
             if (start.type != VAL_INT || end.type != VAL_INT)
                 sabf_raise(S, ERR_TYPE, e->line, "Slice bounds must be integers");
-            Value result = list_slice(S, AS_LIST(object), start.as.i, end.as.i);
+            Value result = object.type == VAL_LIST ? list_slice(S, AS_LIST(object), start.as.i, end.as.i)
+                                                   : string_slice(S, object, start.as.i, end.as.i);
             pop(S, 1);
             return result;
         }
@@ -788,6 +849,27 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
             if (status == EXEC_RETURN) { result = status; break; }
             if (d->version != version)
                 sabf_raise(S, ERR_RUNTIME, st->line, "Dict changed size during iteration");
+        }
+    } else if (iterable.type == VAL_STRING || iterable.type == VAL_BYTES) {
+        // Characters (each a string), or byte values (ints). Strings can't change, so a pointer is safe.
+        ObjString *str = AS_STRING(iterable);
+        for (size_t i = 0; i < str->len;) {
+            Value item;
+            if (iterable.type == VAL_BYTES) {
+                item = make_int((unsigned char)str->chars[i++]);
+            } else {
+                const char *p = str->chars + i;
+                utf8_next(&p);
+                size_t n = (size_t)(p - (str->chars + i));
+                item = make_text(S, str->chars + i, n, 1);
+                i += n;
+            }
+            push(S, item);
+            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
+            pop(S, 1);
+            ExecStatus status = exec_block(S, &st->as.for_.body);
+            if (status == EXEC_BREAK) break;
+            if (status == EXEC_RETURN) { result = status; break; }
         }
     } else if (iterable.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(iterable);
@@ -1060,7 +1142,7 @@ static Value native_print(SabfState *S, int argc, Value *args, int line) {
 static Value native_len(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "len", argc, 1, 1, line);
     Value arg = args[0];
-    if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->len);
+    if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->length);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
     if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
     if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
@@ -1112,22 +1194,13 @@ static bool equals_ignore_case(const char *a, const char *b, size_t n) {
     return true;
 }
 
-// Trims surrounding whitespace from a string value's text.
-static void trimmed(Value text, const char **start, const char **end) {
-    const char *p = AS_STRING(text)->chars, *q = p + AS_STRING(text)->len;
-    while (p < q && isspace((unsigned char)*p)) p++;
-    while (q > p && isspace((unsigned char)q[-1])) q--;
-    *start = p;
-    *end = q;
-}
-
 // int("42"), int(" -0x1f ", 16), int("0o755", 0): Python's rules, including _ between digits.
 // Base 0 reads the prefix like a literal, so a decimal can't have leading zeros.
 static Value int_from_text(SabfState *S, Value text, int base, int line) {
     char what[64];
     snprintf(what, sizeof(what), "Invalid literal for int() with base %d", base);
-    const char *p, *end;
-    trimmed(text, &p, &end);
+    number_text(S, text);  // trimmed, with digits from any script as ASCII
+    const char *p = S->scratch, *end = p + S->scratch_len;
 
     bool negative = false;
     if (p < end && (*p == '+' || *p == '-')) negative = *p++ == '-';
@@ -1194,8 +1267,8 @@ static Value native_int(SabfState *S, int argc, Value *args, int line) {
 // float("1.5"), float(" 1e-3 "), float("inf"), float("-nan"), float("1_000.5")
 static Value float_from_text(SabfState *S, Value text, int line) {
     const char *what = "Could not convert string to float";
-    const char *p, *end;
-    trimmed(text, &p, &end);
+    number_text(S, text);  // trimmed, with digits from any script as ASCII
+    char *p = S->scratch, *end = p + S->scratch_len;
 
     const char *word = p;
     if (word < end && (*word == '+' || *word == '-')) word++;
@@ -1204,19 +1277,23 @@ static Value float_from_text(SabfState *S, Value text, int line) {
     if ((n == 3 || n == 8) && equals_ignore_case(word, "infinity", n)) return make_float(sign * INFINITY);
     if (n == 3 && equals_ignore_case(word, "nan", 3)) return make_float(NAN);
 
-    scratch_reset(S);
-    for (const char *q = p; q < end; ++q) {
-        if (*q == '_') {
-            bool between = q > p && isdigit((unsigned char)q[-1]) && q + 1 < end && isdigit((unsigned char)q[1]);
+    // drop the underscores (only allowed between digits), in place
+    char *w = p, prev = 0;
+    for (char *q = p; q < end; ++q) {
+        char c = *q;
+        if (c == '_') {
+            bool between = isdigit((unsigned char)prev) && q + 1 < end && isdigit((unsigned char)q[1]);
             if (!between) invalid_text(S, what, text, line);
-            continue;
+        } else {
+            if (!strchr("0123456789.eE+-", c)) invalid_text(S, what, text, line);
+            *w++ = c;
         }
-        if (!strchr("0123456789.eE+-", *q)) invalid_text(S, what, text, line);
-        scratch_append(S, q, 1);
+        prev = c;
     }
+    *w = '\0';
     char *stop;
-    double d = S->scratch_len ? strtod(S->scratch, &stop) : 0.0;
-    if (S->scratch_len == 0 || stop != S->scratch + S->scratch_len) invalid_text(S, what, text, line);
+    double d = w > p ? strtod(p, &stop) : 0.0;
+    if (w == p || stop != w) invalid_text(S, what, text, line);
     return make_float(d);
 }
 

@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <string.h>
 #include "lexer.h"
+#include "unicode.h"
 
 static const struct {
     const char *word;
@@ -45,6 +46,9 @@ static Token make_token(Lexer *L, TokenType type, const char *start, int length)
     tok.start  = start;
     tok.length = length;
     tok.line   = L->line;
+    tok.raw    = false;
+    tok.triple = false;
+    tok.quote  = 0;
     L->line_has_tokens = true;
     return tok;
 }
@@ -58,20 +62,174 @@ static TokenType identifier_type(const char *start, int length) {
     return TOK_IDENTIFIER;
 }
 
-// L->p is on the opening quote. The token covers the raw contents; the parser decodes escapes.
-static Token lex_quoted(Lexer *L, TokenType type) {
-    int line = L->line;
-    const char *start = ++L->p;
-    while (*L->p && *L->p != '"') {
-        if (*L->p == '\\' && L->p[1]) L->p++;
-        if (*L->p == '\n') L->line++;
+// ---- strings ----
+
+#define FSTRING_NESTING_MAX 20
+
+static void scan_field(Lexer *L, char quote, bool triple, FField *out, int nesting);
+
+static bool at_close(const Lexer *L, char quote, bool triple) {
+    return *L->p == quote && (!triple || (L->p[1] == quote && L->p[2] == quote));
+}
+
+static void SABF_NORETURN unterminated(Lexer *L, bool triple, int line) {
+    sabf_raise(L->S, ERR_SYNTAX, line, triple ? "Unterminated triple-quoted string" : "Unterminated string literal");
+}
+
+// Reads a string prefix of 1-2 letters (b, r, f, br, rb, fr, rf, in any case). Returns false if
+// [start, start + n) isn't one.
+static bool string_prefix(const char *start, int n, bool *bytes, bool *raw, bool *fstring) {
+    *bytes = *raw = *fstring = false;
+    if (n < 1 || n > 2) return false;
+    for (int i = 0; i < n; ++i) {
+        char c = (char)tolower((unsigned char)start[i]);
+        bool *flag = c == 'b' ? bytes : c == 'r' ? raw : c == 'f' ? fstring : NULL;
+        if (!flag || *flag) return false;
+        *flag = true;
+    }
+    return !(*bytes && *fstring);
+}
+
+// L->p is just past the opening quote(s); leaves it on the closing quote. Fields of an f-string are
+// scanned too, so a quote inside {...} doesn't end the string.
+static void scan_string_body(Lexer *L, char quote, bool triple, bool fstring, bool raw, int line, int nesting) {
+    for (;;) {
+        char c = *L->p;
+        if (c == '\0') unterminated(L, triple, line);
+        if (at_close(L, quote, triple)) return;
+        if (c == '\n') {
+            if (!triple) unterminated(L, triple, line);
+            L->line++;
+        } else if (c == '\\') {
+            if (raw && fstring && (L->p[1] == '{' || L->p[1] == '}')) {  // rf"\{x}": a backslash, then a field
+                L->p++;
+                continue;
+            }
+            L->p++;
+            if (*L->p == '\0') unterminated(L, triple, line);
+            if (*L->p == '\n') L->line++;
+        } else if (fstring && c == '{') {
+            if (L->p[1] == '{') {
+                L->p++;
+            } else {
+                FField field;
+                L->p++;
+                scan_field(L, quote, triple, &field, nesting + 1);
+                continue;
+            }
+        } else if (fstring && c == '}') {
+            if (L->p[1] != '}')
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "A single '}' isn't allowed in an f-string; write '}}'");
+            L->p++;
+        }
         L->p++;
     }
-    if (*L->p != '"') sabf_raise(L->S, ERR_SYNTAX, line, "Unterminated string literal");
+}
 
-    Token tok = make_token(L, type, start, (int)(L->p - start));
+// Skips a string inside an f-string field. L->p is on its opening quote; prefix letters before it
+// (within the field) decide whether it is an f-string itself.
+static void skip_nested_string(Lexer *L, const FField *field, int nesting) {
+    const char *q = L->p;
+    int n = 0;
+    while (q - n > field->expr && isalpha((unsigned char)q[-n - 1])) n++;
+    bool bytes = false, raw = false, fstring = false;
+    if (q - n == field->expr || !is_ident_char(q[-n - 1])) string_prefix(q - n, n, &bytes, &raw, &fstring);
+
+    char quote = *L->p;
+    bool triple = L->p[1] == quote && L->p[2] == quote;
+    L->p += triple ? 3 : 1;
+    scan_string_body(L, quote, triple, fstring, raw, L->line, nesting);
+    L->p += triple ? 3 : 1;
+}
+
+static void scan_field(Lexer *L, char quote, bool triple, FField *out, int nesting) {
+    if (nesting > FSTRING_NESTING_MAX) sabf_raise(L->S, ERR_SYNTAX, L->line, "f-strings nested too deeply");
+    out->line = L->line;
+    out->expr = L->p;
+    out->conversion = 0;
+    out->spec = out->spec_end = NULL;
+    char open[DEPTH_MAX];  // brackets opened in the expression
+    int depth = 0;
+    for (;;) {
+        char c = *L->p;
+        if (c == '\0') sabf_raise(L->S, ERR_SYNTAX, out->line, "f-string field is missing its '}'");
+        if (c == '\\') sabf_raise(L->S, ERR_SYNTAX, L->line, "f-string fields can't contain a backslash");
+        if (c == '#') sabf_raise(L->S, ERR_SYNTAX, L->line, "f-string fields can't contain a comment");
+        if (c == '\'' || c == '"') {
+            skip_nested_string(L, out, nesting);
+            continue;
+        }
+        if (depth == 0 && (c == '}' || c == ':' || (c == '!' && L->p[1] != '='))) break;
+        if (c == '(' || c == '[' || c == '{') {
+            if (depth == DEPTH_MAX) sabf_raise(L->S, ERR_SYNTAX, L->line, "Too many nested brackets");
+            open[depth++] = c;
+        } else if (c == ')' || c == ']' || c == '}') {
+            char want = c == ')' ? '(' : c == ']' ? '[' : '{';
+            if (depth == 0) sabf_raise(L->S, ERR_SYNTAX, L->line, "Unmatched '%c' in f-string field", c);
+            if (open[depth - 1] != want)
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "'%c' doesn't match '%c' in f-string field", c, open[depth - 1]);
+            depth--;
+        } else if (c == '\n') {
+            L->line++;
+        }
+        L->p++;
+    }
+
+    out->expr_end = L->p;
+    if (*L->p == '!') {
+        char conv = L->p[1];
+        if (conv == 'a')
+            sabf_raise(L->S, ERR_SYNTAX, L->line, "f-string conversion '!a' isn't supported; use '!r'");
+        if (conv != 'r' && conv != 's')
+            sabf_raise(L->S, ERR_SYNTAX, L->line, "f-string conversion must be '!r' or '!s'");
+        out->conversion = conv;
+        L->p += 2;
+        if (*L->p != ':' && *L->p != '}')
+            sabf_raise(L->S, ERR_SYNTAX, L->line, "Expected ':' or '}' after '!%c' in f-string", conv);
+    }
+    if (*L->p == ':') {
+        out->spec = ++L->p;
+        for (;;) {
+            char c = *L->p;
+            if (c == '}') break;
+            if (c == '{')
+                sabf_raise(L->S, ERR_SYNTAX, L->line, "Nested fields in f-string format specs aren't supported");
+            if (c == '\0' || (c == '\n' && !triple) || at_close(L, quote, triple))
+                sabf_raise(L->S, ERR_SYNTAX, out->line, "f-string field is missing its '}'");
+            if (c == '\n') L->line++;
+            L->p++;
+        }
+        out->spec_end = L->p;
+    }
+    L->p++;  // the closing '}'
+    out->end = L->p;
+}
+
+void lex_fstring_field(Lexer *L, char quote, bool triple, FField *out) {
+    scan_field(L, quote, triple, out, 0);
+}
+
+// L->p is on the prefix (if any), which is `prefix_len` letters long. The token covers the raw
+// contents; the parser decodes escapes and splits f-strings into fields.
+static Token lex_string(Lexer *L, int prefix_len) {
+    bool bytes = false, raw = false, fstring = false;
+    string_prefix(L->p, prefix_len, &bytes, &raw, &fstring);
+    L->p += prefix_len;
+
+    int line = L->line;
+    char quote = *L->p;
+    bool triple = L->p[1] == quote && L->p[2] == quote;
+    L->p += triple ? 3 : 1;
+    const char *start = L->p;
+    scan_string_body(L, quote, triple, fstring, raw, line, 0);
+
+    if (L->p - start > INT32_MAX / 2) sabf_raise(L->S, ERR_SYNTAX, line, "String literal too long");
+    Token tok = make_token(L, bytes ? TOK_BYTES : fstring ? TOK_FSTRING : TOK_STRING, start, (int)(L->p - start));
     tok.line = line;
-    L->p++;  // skip closing "
+    tok.raw = raw;
+    tok.triple = triple;
+    tok.quote = quote;
+    L->p += triple ? 3 : 1;
     return tok;
 }
 
@@ -153,7 +311,7 @@ Token lexer_next(Lexer *L) {
         }
 
         if (*L->p == '\n') {
-            if (L->paren_depth > 0) {  // implicit line joining inside brackets
+            if (L->paren_depth > 0 || L->field) {  // implicit line joining inside brackets
                 L->p++;
                 L->line++;
                 continue;
@@ -192,11 +350,14 @@ Token lexer_next(Lexer *L) {
     const char *start = L->p;
     char c = *L->p;
 
-    if (c == 'b' && L->p[1] == '"') {
-        L->p++;  // skip b
-        return lex_quoted(L, TOK_BYTES);
+    if (c == '"' || c == '\'') return lex_string(L, 0);
+    if (isalpha((unsigned char)c)) {
+        int n = 1;
+        while (n < 3 && isalpha((unsigned char)L->p[n])) n++;
+        bool bytes, raw, fstring;
+        if (n <= 2 && (L->p[n] == '"' || L->p[n] == '\'') && string_prefix(L->p, n, &bytes, &raw, &fstring))
+            return lex_string(L, n);
     }
-    if (c == '"') return lex_quoted(L, TOK_STRING);
 
     if (isdigit((unsigned char)c)) {
         TokenType type = TOK_INT;
@@ -275,10 +436,15 @@ Token lexer_next(Lexer *L) {
         case ')': type = TOK_RPAREN;   if (L->paren_depth > 0) L->paren_depth--; break;
         case ']': type = TOK_RBRACKET; if (L->paren_depth > 0) L->paren_depth--; break;
         case '}': type = TOK_RBRACE;   if (L->paren_depth > 0) L->paren_depth--; break;
-        default:
+        default: {
             if (isprint((unsigned char)c))
                 sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected character '%c'", c);
+            uint32_t cp;
+            const unsigned char *u = (const unsigned char *)L->p;
+            int n = utf8_check(u, u + strlen(L->p), &cp);
+            if (n > 1) sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected character '%.*s' (U+%04X)", n, L->p, (unsigned)cp);
             sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected byte 0x%02x", (unsigned char)c);
+        }
     }
     L->p++;
     return make_token(L, type, start, 1);

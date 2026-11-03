@@ -24,6 +24,7 @@ static inline int float_eq(double a, double b) {
 // Portable memmem (glibc only declares it with _GNU_SOURCE, musl does by default).
 static inline void *sabf_memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
     if (!needlelen) return (void*)haystack; // trivially match empty needle
+    if (needlelen > haystacklen) return NULL;
 
     const char *last = (const char *)haystack + haystacklen - needlelen;
     for (const char *p = (const char *)haystack; p <= last; ++p) {

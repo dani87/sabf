@@ -1,0 +1,2 @@
+# Bytes literals are ASCII; use \x escapes for other bytes
+data = b"café"  # SyntaxError

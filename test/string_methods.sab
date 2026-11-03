@@ -1,0 +1,47 @@
+# split / rsplit / splitlines / join
+print("  a  b\tc\n".split())                  # ["a", "b", "c"]
+print("a,b,,c".split(","), "a,b,c".split(",", 1))  # ["a", "b", "", "c"] ["a", "b,c"]
+print("a,b,c".rsplit(",", 1), "a b  c ".rsplit(nil, 1))  # ["a,b", "c"] ["a b", "c"]
+print("".split(), "".split(","))              # [] [""]
+print("one\ntwo\r\nthree\r".splitlines())     # ["one", "two", "three"]
+print("one\ntwo\n".splitlines(true))          # ["one\n", "two\n"]
+print(", ".join(["web", "db"]), "".join([]) == "")  # web, db true
+print("-".join("abc"), b"/".join([b"usr", b"bin"]))  # a-b-c b"usr/bin"
+
+# strip and friends: whitespace by default, or any of the given characters
+print("[" + "  hi \n".strip() + "]")          # [hi]
+print("xxhixy".strip("xy"), "--a--".lstrip("-"), "--a--".rstrip("-"))  # hi a-- --a
+print("[" + "　wide ".strip() + "]")  # [wide]
+
+# replace / find / index / count
+print("a.b.c".replace(".", "/"), "a.b.c".replace(".", "", 1))  # a/b/c ab.c
+print("abc".replace("", "|"))                 # |a|b|c|
+print("héllo".find("l"), "héllo".rfind("l"), "héllo".find("x"))  # 2 3 -1
+print("abcabc".find("c", 3), "abcabc".find("c", -2), "abcabc".find("a", 1, 3))  # 5 5 -1
+print("abcabc".index("b"), "abcabc".rindex("b"))  # 1 4
+print("aaaa".count("aa"), "banana".count("a", 2), "abc".count(""))  # 2 2 4
+
+# startswith / endswith take a string or a list of them, and optional start/end
+print("hello".startswith("he"), "hello".endswith(["x", "lo"]))  # true true
+print("hello".startswith("ll", 2), "hello".endswith("ll", 0, 4))  # true true
+
+# case and character checks (Unicode, as in Python)
+print("Straße".upper(), "ΟΔΥΣΣΕΥΣ".lower(), "İ".lower() == "i̇")  # STRASSE οδυσσευς true
+print("ABC".isupper(), "AbC".isupper(), "abc 1".islower(), "123".isupper())  # true false true false
+print("٣4".isdigit(), "añb".isalpha(), "a1".isalnum(), " \t".isspace(), "".isalpha())  # true true true true false
+print(b"ABC".lower(), b"Ab".isalpha(), b"\xc3\xa9".isalpha())  # b"abc" true false
+
+# prefixes, partition
+print("www.example.com".removeprefix("www."), "app.log".removesuffix(".log"))  # example.com app
+print("key=a=b".partition("="), "key=a=b".rpartition("="))  # ["key", "=", "a=b"] ["key=a", "=", "b"]
+print("novalue".partition("="))               # ["novalue", "", ""]
+
+# padding
+print("[" + "ab".ljust(5) + "][" + "ab".rjust(5, ".") + "][" + "ab".center(6, "*") + "]")  # [ab   ][...ab][**ab**]
+print("42".zfill(5), "-42".zfill(5), "toolong".ljust(3))  # 00042 -0042 toolong
+
+# encode / decode / hex
+print("héllo".encode(), "héllo".encode("latin-1"), "héllo".encode("ascii", "replace"))  # b"h\xc3\xa9llo" b"h\xe9llo" b"h?llo"
+print(b"h\xc3\xa9llo".decode(), b"\xe9t\xe9".decode("latin-1"))  # héllo été
+print(b"ok\xff\xe2\x82!".decode("utf-8", "replace"), b"ok\xff!".decode("utf-8", "ignore"))  # ok��! ok!
+print(b"\x00\x7f\xff".hex())                  # 007fff

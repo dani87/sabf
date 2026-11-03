@@ -14,6 +14,7 @@ typedef enum {
     EXPR_INT, EXPR_FLOAT, EXPR_STRING, EXPR_BYTES, EXPR_BOOL, EXPR_NIL,
     EXPR_LIST,      // [a, b, ...]; also an unpacking target (a, b = ...) and its values
     EXPR_DICT,      // {k: v, ...}
+    EXPR_FSTRING,   // f"...": literal text and formatted fields
     EXPR_VAR,       // a name, before resolve.c turns it into EXPR_GLOBAL or EXPR_LOCAL
     EXPR_GLOBAL,    // global variable, by slot
     EXPR_LOCAL,     // function variable: `depth` environments up, at `index`
@@ -31,13 +32,24 @@ typedef enum {
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
 
+// A piece of an f-string: literal text (value is NULL), or a field: f"{value!conversion:spec}"
+typedef struct {
+    const char       *text;
+    size_t            len;
+    size_t            length;      // characters in text
+    Expr             *value;
+    char              conversion;  // 'r', 's' or 0
+    const FormatSpec *spec;        // NULL if there is none (or it's empty)
+} FPart;
+
 struct Expr {
     ExprKind kind;
     int      line;
     union {
         int64_t i;
         double  f;
-        struct { const char *chars; size_t len; } str;                   // STRING, BYTES (decoded)
+        struct { const char *chars; size_t len, length; } str;           // STRING, BYTES (decoded)
+        struct { FPart *parts; int count; } fstr;
         struct { Expr **items; int count; } list;
         struct { Expr **keys; Expr **values; int count; } dict;
         struct { const char *name; int slot; int depth; int index; } var; // VAR, GLOBAL, LOCAL

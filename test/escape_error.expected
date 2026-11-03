@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Invalid escape '\d'; write '\\d' for a backslash, or use a raw string r"..." on line 2
+[exit 1]

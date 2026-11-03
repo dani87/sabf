@@ -48,9 +48,12 @@ typedef struct Value {
 } Value;
 
 // Strings and bytes share one layout. chars is always NUL-terminated; len excludes the NUL.
+// A string's chars are always valid UTF-8 (make_string() replaces invalid bytes with U+FFFD),
+// and length is its number of characters (code points). For bytes, length == len.
 typedef struct {
     Obj    obj;
     size_t len;
+    size_t length;
     char   chars[];
 } ObjString;
 
@@ -236,7 +239,11 @@ Value make_bool(int boolean);
 Value make_nil(void);
 Value make_string(SabfState *S, const char *s, size_t len);
 Value make_bytes(SabfState *S, const unsigned char *data, size_t len);
+Value make_text(SabfState *S, const char *s, size_t len, size_t length);  // s is valid UTF-8 of `length` chars
+ObjString *new_string(SabfState *S, ValueType type, size_t len, size_t length);  // chars left to fill in
+Value string_value(ObjString *str);
 Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b);
+Value repeat_value(SabfState *S, Value v, int64_t count, int line);  // "-" * 40, [0] * 8; v must be rooted
 Value new_list(SabfState *S, int capacity);
 Value list_concat(SabfState *S, ObjList *a, ObjList *b);
 ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent);
@@ -249,6 +256,7 @@ int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
 void  scratch_reset(SabfState *S);
 void  scratch_append(SabfState *S, const char *s, size_t len);
+char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch
 void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
 Value value_to_string(SabfState *S, Value v);           // str(v); v must be rooted
 void  print_values(SabfState *S, int argc, Value *args);
@@ -265,6 +273,35 @@ void  list_clear(ObjList *lst);
 void  list_sort(SabfState *S, ObjList *lst, int line);
 Value list_copy(SabfState *S, ObjList *lst);
 void  list_delete(ObjList *lst, int64_t start, int64_t end);  // del lst[start:end]
+
+// strings.c: string and bytes methods, indexing, f-string formatting, encode/decode.
+// Targets and arguments must be rooted.
+typedef struct FormatSpec {
+    uint32_t fill;       // a character
+    char     align;      // '<' '>' '^' '=' or 0 for the type's default
+    char     sign;       // '+' '-' ' ' or 0
+    bool     alternate;  // '#': 0x / 0o / 0b prefixes, keep the point in 'g'
+    bool     zero;       // '0' before the width
+    char     grouping;   // ',' or '_' or 0
+    char     type;       // s d b o x X e E f F g G % or 0
+    bool     fill_given;
+    int      width;      // 0 if not given
+    int      precision;  // -1 if not given
+} FormatSpec;
+
+#define FORMAT_NUMBER_MAX 100000  // largest width or precision in a format spec
+
+const char *parse_format_spec(const char *spec, size_t len, FormatSpec *out);  // NULL or an error
+Value format_with_spec(SabfState *S, Value v, const FormatSpec *spec, int line);
+Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc, int line);
+Value string_index(SabfState *S, Value str, int64_t index, int line);
+Value string_slice(SabfState *S, Value str, int64_t start, int64_t end);
+bool  string_contains(SabfState *S, Value item, Value container, int line);
+void  number_text(SabfState *S, Value text);  // int()/float(): trimmed text, digits as ASCII, into scratch
+
+// helpers shared by the built-ins (interp.c)
+void    expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line);
+int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line);
 
 // dict.c. Functions that add keys may allocate, so the dict, key and value must be rooted.
 void  seed_hash(SabfState *S);

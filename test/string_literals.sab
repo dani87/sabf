@@ -1,0 +1,20 @@
+# Single or double quotes, triple quotes for text over several lines
+print('single "inside"', "double 'inside'")   # single "inside" double 'inside'
+text = """first
+  second "quoted"
+third"""
+print(text.splitlines())                      # ["first", "  second \"quoted\"", "third"]
+print('''it's''', len("""a
+b"""))                                          # it's 3
+
+# Escapes: \n \t \r \0 \\ \' \" \xNN \uNNNN \UNNNNNNNN, and backslash-newline
+print("tab:\t|", "quote:\"", 'apos:\'', "slash:\\")  # tab:	| quote:" apos:' slash:\
+print("\x41\u00e9\U0001F600", len("\0"), "a\
+b")                                             # Aé😀 1 ab
+
+# Raw strings keep backslashes (handy for regexes and Windows paths)
+print(r"C:\new\table", r"\d+\.\d+", R'\n')   # C:\new\table \d+\.\d+ \n
+print(len(r"\n"), r"say \"hi\"")             # 2 say \"hi\"
+
+# Bytes: ASCII plus \x escapes; br / rb for raw bytes
+print(b'A\x00\xff', B"x", br"\x00", Rb'\n')  # b"A\x00\xff" b"x" b"\\x00" b"\\n"

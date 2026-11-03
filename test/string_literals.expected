@@ -1,0 +1,8 @@
+single "inside" double 'inside'
+["first", "  second \"quoted\"", "third"]
+it's 3
+tab:	| quote:" apos:' slash:\
+Aé😀 1 ab
+C:\new\table \d+\.\d+ \n
+2 say \"hi\"
+b"A\x00\xff" b"x" b"\\x00" b"\\n"

@@ -1,0 +1,36 @@
+# Strings are UTF-8 text, indexed and sliced by character
+s = "héllo wörld"
+print(len(s), len(b"h\xc3\xa9"))  # 11 3
+print(s[1], s[-1], s[0])          # é d h
+print(s[2:7])                     # llo w
+print(s[-5:], s[:5])              # wörld héllo
+print(s[20:], s[3:1] == "")       #  true
+print("😀 ok"[0], len("😀"))      # 😀 1
+
+# Iterating gives characters; unpacking and list() work too
+out = ""
+for ch in "añb":
+    out = ch + "." + out
+print(out)                        # b.ñ.a.
+first, second = "xy"
+print(second, first)              # y x
+print(list("añ"))                 # ["a", "ñ"]
+
+# Bytes: an index is an int, a slice is bytes, iterating gives ints
+b = b"\x00AZ\xff"
+print(b[1], b[-1], b[1:3])        # 65 255 b"AZ"
+total = 0
+for x in b:
+    total += x
+print(total, list(b"hi"))         # 410 [104, 105]
+print(65 in b"AB", 67 in b"AB")   # true false
+
+# Repetition, concatenation, containment, comparison
+print("-" * 10, 3 * "ab", "x" * 0 == "", "x" * -1 == "")  # ---------- ababab true true
+print(b"\x01" * 3, [0] * 4, 2 * [1, 2])  # b"\x01\x01\x01" [0, 0, 0, 0] [1, 2, 1, 2]
+line = "="
+line *= 5
+print(line + "|")                 # =====|
+print("ö" in "wörld", "z" in "wörld", "" in "x")  # true false true
+print("é" > "z", "abc" < "abd", "a" < "ab")       # true true true
+print(str(b"a\x00") + "!")        # b"a\x00"!

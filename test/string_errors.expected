@@ -1,0 +1,21 @@
+IndexError String index out of range: 3 (length: 3)
+TypeError String index must be an integer
+TypeError A string doesn't support item assignment
+ValueError Empty separator
+ValueError Substring not found
+TypeError join() needs string items, but item 1 is an int
+ValueError 'ascii' codec can't encode character 'ï' at position 2
+ValueError 'utf-8' codec can't decode byte 0xff at position 2
+ValueError Unknown encoding "ebcdic" (use "utf-8", "ascii" or "latin-1")
+TypeError center() fill must be exactly one character
+TypeError Can't look for an int in a string
+ValueError A byte must be in range(0, 256)
+ValueError Format code 'd' can't be used with a string
+ValueError A precision can't be used when formatting an int
+ValueError Can't use ',' with format code 'x'
+TypeError Unsupported '*' between types string and float
+AttributeError Unknown string method 'shout'
+42 7 1.5
+[stderr]
+ValueError: Invalid literal for int() with base 10: "x٤" on line 50
+[exit 1]

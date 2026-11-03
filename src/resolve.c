@@ -156,6 +156,10 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
         case EXPR_LIST:
             for (int i = 0; i < e->as.list.count; ++i) resolve_expr(S, scope, e->as.list.items[i]);
             break;
+        case EXPR_FSTRING:
+            for (int i = 0; i < e->as.fstr.count; ++i)
+                if (e->as.fstr.parts[i].value) resolve_expr(S, scope, e->as.fstr.parts[i].value);
+            break;
         case EXPR_DICT:
             for (int i = 0; i < e->as.dict.count; ++i) {
                 resolve_expr(S, scope, e->as.dict.keys[i]);
