@@ -7,7 +7,7 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 ## Features
 
 - **Dynamic typing**: Supports `int` (64-bit, overflow is an error), `float`, `string`, `bytes`, `list`, `dict` (insertion-ordered), `bool` and `nil`, with `str()`, `int()`, `float()`, `bool()`, `list()` and `dict()` conversions.
-- **Python-like syntax**: Indented blocks, `if`/`while`/`for`, functions with Python's scoping rules, unpacking (`for name, port in ports.items():`), `del`, and Python's operator precedence and floor division.
+- **Python-like syntax**: Indented blocks, `if`/`while`/`for`, functions with Python's scoping rules and keyword arguments (`connect(host, port=2222)`, `names.sort(key=len, reverse=true)`), unpacking (`for name, port in ports.items():`), `del`, and Python's operator precedence and floor division.
 - **Unicode strings**: Strings are UTF-8 text, indexed, sliced and looped over by character, with Python's string methods (`split`, `strip`, `replace`, `find`, `startswith`, `upper`/`lower` with full Unicode case mapping, `encode`/`decode`, padding and more), f-strings with format specs (`f"{name:<12}{load:>6.1%}"`), raw and triple-quoted strings, and `"-" * 40`.
 - **Errors you can handle**: `try`/`except`/`finally` with Python-style error kinds (`except KeyError as e:`), and uncaught errors that name their kind and line.
 - **Parse first, then run**: A script with a syntax error doesn't run at all, so a typo on line 50 can't leave a half-finished job behind.

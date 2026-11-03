@@ -66,10 +66,15 @@ typedef struct {
 
 typedef Value (*NativeFn)(SabfState *S, int argc, Value *args, int line);
 
+// A built-in function. `params` names the parameters that can be passed by keyword (see
+// bind_keywords); it's NULL for built-ins that take no keyword arguments.
 typedef struct {
-    Obj         obj;
-    const char *name;
-    NativeFn    fn;
+    Obj                obj;
+    const char        *name;
+    NativeFn           fn;
+    const char *const *params;
+    int                nparams;
+    bool               variadic;  // any number of positional arguments, then keyword-only params
 } ObjNative;
 
 // One call's local variables. `parent` is the environment the function was defined in, so
@@ -259,7 +264,6 @@ void  scratch_append(SabfState *S, const char *s, size_t len);
 char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch
 void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
 Value value_to_string(SabfState *S, Value v);           // str(v); v must be rooted
-void  print_values(SabfState *S, int argc, Value *args);
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
@@ -270,7 +274,6 @@ Value list_get(SabfState *S, ObjList *lst, int64_t index, int line);
 void  list_set(SabfState *S, ObjList *lst, int64_t index, Value value, int line);
 Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end);
 void  list_clear(ObjList *lst);
-void  list_sort(SabfState *S, ObjList *lst, int line);
 Value list_copy(SabfState *S, ObjList *lst);
 void  list_delete(ObjList *lst, int64_t start, int64_t end);  // del lst[start:end]
 
@@ -293,7 +296,8 @@ typedef struct FormatSpec {
 
 const char *parse_format_spec(const char *spec, size_t len, FormatSpec *out);  // NULL or an error
 Value format_with_spec(SabfState *S, Value v, const FormatSpec *spec, int line);
-Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc, int line);
+Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                         const char *const *kwnames, int kwcount, int line);
 Value string_index(SabfState *S, Value str, int64_t index, int line);
 Value string_slice(SabfState *S, Value str, int64_t start, int64_t end);
 bool  string_contains(SabfState *S, Value item, Value container, int line);
@@ -302,6 +306,8 @@ void  number_text(SabfState *S, Value text);  // int()/float(): trimmed text, di
 // helpers shared by the built-ins (interp.c)
 void    expect_argc(SabfState *S, const char *name, int argc, int min, int max, int line);
 int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line);
+int     bind_keywords(SabfState *S, const char *fname, const char *const *names, int n, bool variadic,
+                      Value *args, int argc, const char *const *kwnames, int kwcount, int line);
 
 // dict.c. Functions that add keys may allocate, so the dict, key and value must be rooted.
 void  seed_hash(SabfState *S);

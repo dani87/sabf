@@ -388,18 +388,33 @@ static void SABF_NORETURN no_tuples(Parser *P) {
     sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Tuples aren't supported yet; use a list, like [a, b]");
 }
 
-// Parses "(arg, ...)" after the opening parenthesis has been checked. Returns the argument
-// count and stores the array in *out.
-static int parse_args(Parser *P, Expr ***out) {
+// Parses "(arg, ..., name=value, ...)" after the opening parenthesis has been checked. The
+// positional arguments come first in *args, then the keyword values, whose names go in *kwnames.
+// Returns the positional count.
+static int parse_args(Parser *P, Expr ***args, const char ***kwnames, int *kwcount) {
     expect(P, TOK_LPAREN, "'('");
-    Vec args = {0};
+    Vec values = {0}, names = {0};
     while (!check(P, TOK_RPAREN)) {
-        vec_push(P, &args, parse_expression(P));
+        if (check(P, TOK_IDENTIFIER) && P->next.type == TOK_ASSIGN) {
+            Token name = P->current;
+            const char *text = copy_text(P, name.start, name.length);
+            for (int i = 0; i < names.count; ++i)
+                if (strcmp(names.items[i], text) == 0)
+                    sabf_raise(P->S, ERR_SYNTAX, name.line, "Keyword argument '%s' repeated", text);
+            advance(P);
+            advance(P);
+            vec_push(P, &names, (void *)text);
+        } else if (names.count > 0) {
+            sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Positional argument after a keyword argument");
+        }
+        vec_push(P, &values, parse_expression(P));
         if (!match(P, TOK_COMMA)) break;
     }
     expect(P, TOK_RPAREN, "')'");
-    *out = (Expr **)args.items;
-    return args.count;
+    *args = (Expr **)values.items;
+    *kwnames = (const char **)names.items;
+    *kwcount = names.count;
+    return values.count - names.count;
 }
 
 static Expr *parse_atom(Parser *P) {
@@ -503,7 +518,8 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
                 e = new_expr(P, EXPR_METHOD, name_line);
                 e->as.method.object = left;
                 e->as.method.name = name;
-                e->as.method.argc = parse_args(P, &e->as.method.args);
+                e->as.method.argc = parse_args(P, &e->as.method.args, &e->as.method.kwnames,
+                                                &e->as.method.kwcount);
             } else {                     // x.name
                 e = new_expr(P, EXPR_ATTR, name_line);
                 e->as.attr.object = left;
@@ -513,7 +529,7 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
         } else if (check(P, TOK_LPAREN)) {
             Expr *e = new_expr(P, EXPR_CALL, line);
             e->as.call.callee = left;
-            e->as.call.argc = parse_args(P, &e->as.call.args);
+            e->as.call.argc = parse_args(P, &e->as.call.args, &e->as.call.kwnames, &e->as.call.kwcount);
             left = e;
         } else {
             return left;

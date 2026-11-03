@@ -1,0 +1,140 @@
+# Keyword arguments: f(a, name=value), as in Python.
+
+def connect(host, port=22, user="root", timeout=10):
+    return f"{user}@{host}:{port} (timeout {timeout})"
+
+print(connect("web1"))                          # root@web1:22 (timeout 10)
+print(connect("web1", user="deploy"))           # deploy@web1:22 (timeout 10)
+print(connect("web1", timeout=3, port=2222))    # root@web1:2222 (timeout 3)
+print(connect(host="db1", user="admin"))        # admin@db1:22 (timeout 10)
+print(connect("web2", 80, timeout=1,))          # trailing comma: root@web2:80 (timeout 1)
+print(connect(
+    "web3",
+    user="ops",
+    port=8022,
+))                                              # ops@web3:8022 (timeout 10)
+
+# Arguments are evaluated left to right, as written.
+def trace(x):
+    print("eval", x)
+    return x
+def three(a, b, c):
+    return [a, b, c]
+print(three(trace(1), c=trace(3), b=trace(2)))  # eval 1, eval 3, eval 2, then [1, 2, 3]
+
+# == in an argument is a comparison, not a keyword.
+x = 5
+print(three(x == 5, x, c=x != 5))               # [true, 5, false]
+
+def countdown(n, step=1):
+    if n <= 0:
+        return [0]
+    return [n] + countdown(n - step, step=step)
+print(countdown(10, step=3))                    # [10, 7, 4, 1, 0]
+
+# Built-ins
+print("a", "b", "c", sep=", ")                  # a, b, c
+print("no newline", end="")
+print(" - continued")                           # no newline - continued
+print("x", "y", sep="", end="!\n")              # xy!
+print(sep="-")                                  # empty line
+print("a", sep=nil, end=nil)                    # nil means the default: a
+print(int("ff", base=16), int("0o17", base=0))  # 255 15
+print("a,b,c".split(sep=",", maxsplit=1))       # ["a", "b,c"]
+print("a b  c".split(maxsplit=1))               # ["a", "b  c"]
+print("x\ny\n".splitlines(keepends=true))       # ["x\n", "y\n"]
+print("héllo".encode(encoding="ascii", errors="replace"))  # b"h?llo"
+print(b"h\xe9".decode(errors="replace"))        # h�
+
+# sort(key=..., reverse=...): stable, like Python's.
+def second(pair):
+    return pair[1]
+pairs = [["b", 2], ["a", 1], ["c", 2], ["d", 1]]
+pairs.sort(key=second)
+print(pairs)                                    # [["a", 1], ["d", 1], ["b", 2], ["c", 2]]
+pairs.sort(key=second, reverse=true)
+print(pairs)                                    # [["b", 2], ["c", 2], ["a", 1], ["d", 1]] (ties keep order)
+names = ["Bob", "alice", "Carol", "dave"]
+names.sort()
+print(names)                                    # ["Bob", "Carol", "alice", "dave"]
+def lower(s):
+    return s.lower()
+names.sort(key=lower)
+print(names)                                    # ["alice", "Bob", "Carol", "dave"]
+nums = [3, 1, 2]
+nums.sort(reverse=true)
+print(nums)                                     # [3, 2, 1]
+words = ["ccc", "a", "bb"]
+words.sort(key=len)
+print(words)                                    # ["a", "bb", "ccc"]
+empty = []
+empty.sort(key=len)
+print(empty)                                    # []
+
+# Errors
+def check(f):
+    try:
+        f()
+    except TypeError as e:
+        print("TypeError:", e)
+    except ValueError as e:
+        print("ValueError:", e)
+
+def unexpected():
+    connect("h", password="x")
+def twice():
+    connect("h", host="g")
+def missing():
+    connect(port=1)
+def too_many():
+    three(1, 2, 3, 4)
+def native_unknown():
+    print("x", file="y")
+def native_none():
+    len([1], x=1)
+def int_twice():
+    int("5", 10, base=10)
+def int_x():
+    int(x="5")
+def bad_sep():
+    print("a", sep=1)
+def method_none():
+    [1].append(x=1)
+def dict_none():
+    {}.get(key="a")
+def string_none():
+    "abc".strip(chars="a")
+def kind_none():
+    ValueError(message="x")
+def sort_positional():
+    [2, 1].sort(len)
+def mixed(x):
+    if x == 1:
+        return 1
+    return "one"
+def sort_mixed_keys():
+    [1, 2].sort(key=mixed)
+grows = [3, 1, 2]
+def grow(x):
+    grows.append(0)
+    return x
+def sort_changes_list():
+    grows.sort(key=grow)
+
+check(unexpected)       # connect() got an unexpected keyword argument 'password'
+check(twice)            # connect() got multiple values for argument 'host'
+check(missing)          # connect() missing required argument 'host'
+check(too_many)         # three() takes 3 argument(s), got 4
+check(native_unknown)   # print() got an unexpected keyword argument 'file'
+check(native_none)      # len() takes no keyword arguments
+check(int_twice)        # int() got multiple values for argument 'base'
+check(int_x)            # int() got an unexpected keyword argument 'x'
+check(bad_sep)          # print() sep must be a string, not int
+check(method_none)      # append() takes no keyword arguments
+check(dict_none)        # get() takes no keyword arguments
+check(string_none)      # strip() takes no keyword arguments
+check(kind_none)        # ValueError() takes no keyword arguments
+check(sort_positional)  # sort() takes 0 argument(s), got 1 (key and reverse are keyword-only)
+check(sort_mixed_keys)  # Cannot sort mixed types
+check(sort_changes_list)  # List changed size during sort()
+print(grows)            # [3, 1, 2, 0, 0, 0]: unchanged order, the appends stay
