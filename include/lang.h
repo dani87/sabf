@@ -23,7 +23,7 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -166,11 +166,22 @@ typedef struct {
     size_t caps[];
 } ObjMatch;
 
+// A point in time (time.c): seconds since 1970-01-01T00:00:00Z plus nanoseconds, shown in `zone`
+// (a zone file's data, owned by the state), or at the fixed offset `fixed` when zone is NULL (0 is UTC).
+typedef struct Zone Zone;
+typedef struct {
+    Obj      obj;
+    int64_t  sec;
+    int32_t  nsec;
+    int32_t  fixed;
+    Zone    *zone;
+} ObjTime;
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
-                        (v).type == VAL_ENV)
+                        (v).type == VAL_TIME || (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
@@ -182,6 +193,7 @@ typedef struct {
 #define AS_DICT(v)     ((ObjDict *)(v).as.obj)
 #define AS_PATTERN(v)  ((ObjPattern *)(v).as.obj)
 #define AS_MATCH(v)    ((ObjMatch *)(v).as.obj)
+#define AS_TIME(v)     ((ObjTime *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -255,7 +267,10 @@ struct SabfState {
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
     int      re_cache_next;
-    int      re_check_slot;   // while resolving: the global slot of `re` if literal patterns are checked
+    int      re_check_slot;
+    Zone    *zones;           // time zones loaded so far (time.c), freed by sabf_free()
+    Zone    *local_zone;      // NULL for UTC
+    bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
 
     // Text being built by format_value() for print, str() and error messages
@@ -297,6 +312,19 @@ Value call_re_method(SabfState *S, Value target, const char *name, Value *args, 
                      const char *const *kwnames, int kwcount, int line);
 Value re_match_index(SabfState *S, Value match, Value index, int line);  // m[g]; both rooted
 void  format_regex(SabfState *S, Value v);                               // appends to S->scratch
+// time.c: the time namespace and Time values
+void  define_time(SabfState *S);
+void  time_free(SabfState *S);
+Value time_from_unix(SabfState *S, int64_t sec, int64_t nsec, int line);  // in the local zone
+void  civil_from_days(int64_t days, int *year, int *month, int *day);
+bool  time_attribute(SabfState *S, Value v, const char *name, Value *out);
+Value call_time_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                       const char *const *kwnames, int kwcount, int line);
+bool  time_binary(SabfState *S, int op, Value a, Value b, Value *out, int line);  // a, b rooted
+int   time_compare(Value a, Value b);                                            // -1, 0, 1
+void  format_time(SabfState *S, Value v);                                        // ISO 8601, to S->scratch
+void  time_strftime(SabfState *S, Value v, const char *fmt, size_t len, int line);  // to S->scratch
+const char *time_format_error(const char *fmt, size_t len);  // NULL if fmt is a valid strftime format
 struct Expr;
 void  re_check_call(SabfState *S, const struct Expr *e, int re_slot);    // re.f("literal") in the resolver
 // Calls a function value with args already on the stack; callers restore S->sp afterwards.

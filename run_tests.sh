@@ -3,12 +3,16 @@
 # Runs every test/*.sab and compares its output with test/<name>.expected.
 # The expected output is stdout, then "[stderr]" + stderr if any, then "[exit N]" if non-zero.
 # A first line "# flags: ..." gives sabf options for that test. In stderr, the parts of audit records
-# that change from run to run (time, pid, uid, ms) are replaced with fixed values.
+# that change from run to run (time, pid, uid, ms) are replaced with fixed values. Tests run with
+# TZ=Europe/Berlin and the zone files in test/zoneinfo.
 #
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
 
 cd "$(dirname "$0")" || exit 1
+
+# Time zones come from test/zoneinfo, and the local zone is Berlin, so tests don't depend on the machine
+export TZDIR=test/zoneinfo TZ=Europe/Berlin
 
 update=0
 [ "$1" = "--update" ] && update=1

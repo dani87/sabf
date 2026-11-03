@@ -184,6 +184,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_DICT:   return "dict";
         case VAL_PATTERN: return "pattern";
         case VAL_MATCH:  return "match";
+        case VAL_TIME:   return "time";
         default:         return "unknown";
     }
 }
@@ -239,6 +240,8 @@ int values_equal(Value a, Value b) {
         case VAL_NAMESPACE:
         case VAL_MATCH:
             return a.as.obj == b.as.obj;
+        case VAL_TIME:  // the same instant, whatever the zone
+            return time_compare(a, b) == 0;
         case VAL_PATTERN:  // same text and flags, as in Python
             return values_equal(AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
                    AS_PATTERN(a)->source.type == AS_PATTERN(b)->source.type &&
@@ -563,6 +566,9 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
         case VAL_PATTERN:
         case VAL_MATCH:
             format_regex(S, v);
+            return;
+        case VAL_TIME:
+            format_time(S, v);
             return;
         case VAL_NAMESPACE:
             append_cstr(S, "<namespace ");

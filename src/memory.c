@@ -138,6 +138,9 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_MATCH:
             sabf_realloc(S, obj, sizeof(ObjMatch) + sizeof(size_t) * (size_t)((ObjMatch *)obj)->ncap, 0);
             break;
+        case VAL_TIME:
+            sabf_realloc(S, obj, sizeof(ObjTime), 0);
+            break;
         default:
             break;
     }

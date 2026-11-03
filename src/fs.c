@@ -838,7 +838,7 @@ static Value fs_readlink(SabfState *S, int argc, Value *args, int line) {
 
 // ---- metadata ----
 
-// fs.stat(path): size, mode (permission bits), mtime (seconds since 1970, as a float), uid, gid,
+// fs.stat(path): size, mode (permission bits), mtime (a Time in the local zone), uid, gid,
 // isfile, isdir and islink. It follows symlinks, apart from islink.
 static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.stat", argc, 1, 1, line);
@@ -848,18 +848,21 @@ static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     if (lstat(path, &lst) != 0) os_error(S, line, errno, "%s", path);
     if (stat(path, &st) != 0) st = lst;  // a dangling symlink describes itself
     static const char *names[] = {"size", "mode", "mtime", "uid", "gid", "isfile", "isdir", "islink"};
+    Value mtime = time_from_unix(S, (int64_t)st.st_mtim.tv_sec, st.st_mtim.tv_nsec, line);
+    push(S, mtime);
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 8, VAL_NAMESPACE);
     ns->name = "stat";
     ns->count = 8;
     ns->names = names;
     ns->values[0] = make_int((int64_t)st.st_size);
     ns->values[1] = make_int((int64_t)(st.st_mode & 07777));
-    ns->values[2] = make_float((double)st.st_mtim.tv_sec + st.st_mtim.tv_nsec / 1e9);
+    ns->values[2] = mtime;
     ns->values[3] = make_int((int64_t)st.st_uid);
     ns->values[4] = make_int((int64_t)st.st_gid);
     ns->values[5] = make_bool(S_ISREG(st.st_mode));
     ns->values[6] = make_bool(S_ISDIR(st.st_mode));
     ns->values[7] = make_bool(S_ISLNK(lst.st_mode));
+    pop(S, 1);
     return object_value(&ns->obj, VAL_NAMESPACE);
 }
 

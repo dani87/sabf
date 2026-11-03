@@ -300,14 +300,20 @@ static Expr *parse_fstring(Parser *P) {
             part->value = parse_field_expression(P, f.expr, expr_end, f.line);
             part->conversion = f.conversion;
             if (f.spec && f.spec_end > f.spec) {
+                size_t n = (size_t)(f.spec_end - f.spec);
+                char *text = arena_alloc(P->S, n + 1);
+                memcpy(text, f.spec, n);
+                text[n] = 0;
+                part->spec_text = text;
+                part->spec_len = n;
                 FormatSpec *spec = arena_alloc(P->S, sizeof(FormatSpec));
-                const char *error = parse_format_spec(f.spec, (size_t)(f.spec_end - f.spec), spec);
-                if (error)
-                    sabf_raise(P->S, ERR_SYNTAX, L.line, "Invalid format spec '%.*s': %s", (int)(f.spec_end - f.spec),
-                               f.spec, error);
-                part->spec = spec;
+                const char *error = parse_format_spec(f.spec, n, spec);
+                if (error && memchr(text, '%', n) && !time_format_error(text, n)) part->time_only = true;
+                else if (error)
+                    sabf_raise(P->S, ERR_SYNTAX, L.line, "Invalid format spec '%.*s': %s", (int)n, f.spec, error);
+                else part->spec = spec;
             }
-            if (debug && !part->conversion && !part->spec) part->conversion = 'r';
+            if (debug && !part->conversion && !part->spec_text) part->conversion = 'r';
             vec_push(P, &parts, part);
 
             literal_start = len;
