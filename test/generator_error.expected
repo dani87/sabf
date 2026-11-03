@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Generator expressions aren't supported yet; use a list comprehension, like [x for x in xs] on line 3
+[exit 1]

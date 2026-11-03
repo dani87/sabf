@@ -27,10 +27,21 @@ typedef enum {
     EXPR_SLICE,     // x[a:b:c], each part optional
     EXPR_CALL,      // f(args)
     EXPR_METHOD,    // x.name(args)
-    EXPR_ATTR       // x.name
+    EXPR_ATTR,      // x.name
+    EXPR_LAMBDA,    // lambda a, b=1: expr
+    EXPR_COMP       // [v for x in xs if c] or {k: v for ...}, run in a scope of its own
 } ExprKind;
 
 typedef struct Expr Expr;
+struct FuncDecl;
+
+// One `for target in iterable if cond ...` clause of a comprehension
+typedef struct {
+    Expr  *target;
+    Expr  *iterable;
+    Expr **conds;
+    int    cond_count;
+} CompClause;
 typedef struct Stmt Stmt;
 
 // A piece of an f-string: literal text (value is NULL), or a field: f"{value!conversion:spec}"
@@ -66,6 +77,9 @@ struct Expr {
         struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount; } call;
         struct { Expr *object; const char *name; Expr **args; int argc; const char **kwnames; int kwcount; } method;
         struct { Expr *object; const char *name; } attr;
+        struct FuncDecl *lambda;
+        // key is NULL for a list. local_count is set by resolve.c: the names the clauses bind.
+        struct { Expr *key, *value; CompClause **clauses; int count; int local_count; } comp;
     } as;
 };
 

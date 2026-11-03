@@ -1,0 +1,27 @@
+# lambda: a function whose body is one expression
+add = lambda a, b=10: a + b
+print(add(1), add(1, 2), add(b=5, a=1))                   # 11 3 6
+print(add)                                                # <function <lambda>>
+print((lambda: 42)())                                     # 42
+
+# As a key or callback
+names = ["web10", "web2", "db1"]
+names.sort(key=lambda s: len(s))
+print(names)                                              # ["db1", "web2", "web10"]
+print(re.sub(r"\d", lambda m: str(int(m.group(0)) * 2), "a1b2"))  # a2b4
+
+# Closures, by reference as with def
+def multiplier(k):
+    return lambda x: x * k
+print(multiplier(3)(4))                                   # 12
+fs = [lambda: i for i in range(3)]
+print([f() for f in fs])                                  # [2, 2, 2] (one i, seen after the loop)
+fs = [lambda i=i: i for i in range(3)]
+print([f() for f in fs])                                  # [0, 1, 2] (defaults are evaluated once)
+
+# The body can be a conditional expression, and a lambda can follow `else`
+sign = lambda n: "neg" if n < 0 else "pos"
+print(sign(-1), sign(1))                                  # neg pos
+pick = lambda flag: (lambda: "a") if flag else lambda: "b"
+print(pick(true)(), pick(false)())                        # a b
+print(add(1, 2, 3))                                       # TypeError: too many arguments
