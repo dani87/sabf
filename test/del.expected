@@ -1,0 +1,9 @@
+Undefined variable: x
+[1, 2, 3, 4]
+[1, 4]
+[]
+{"a": 1}
+Local variable 'y' used before it was assigned
+"zzz"
+List index out of range: 0 (size: 0)
+Undefined variable: never_defined

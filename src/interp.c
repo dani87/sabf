@@ -6,9 +6,11 @@
 // GC rule: a Value held only in a C local is invisible to the collector. Before evaluating
 // anything else (which may allocate), push() it, and pop() it once it's no longer needed.
 
+#include <ctype.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ast.h"
 #include "lexer.h"
@@ -221,6 +223,11 @@ static int contains(SabfState *S, Value item, Value container, int line) {
             if (values_equal(item, lst->items[i])) return 1;
         return 0;
     }
+    if (container.type == VAL_DICT) {
+        check_key(S, item, line);
+        Value ignored;
+        return dict_get(S, AS_DICT(container), item, &ignored);
+    }
     if ((container.type == VAL_STRING && item.type == VAL_STRING) ||
         (container.type == VAL_BYTES && item.type == VAL_BYTES)) {
         ObjString *hay = AS_STRING(container), *needle = AS_STRING(item);
@@ -309,6 +316,103 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
                value_type_to_string(object.type), name);
 }
 
+// KeyError: "web3" -- the key as it would appear in a dict. key must be rooted.
+static void SABF_NORETURN key_error(SabfState *S, Value key, int line) {
+    scratch_reset(S);
+    format_value(S, key, true);
+    sabf_raise(S, ERR_KEY, line, "%s", S->scratch);
+}
+
+// Adds other's pairs to d: another dict, or a list of [key, value] pairs. Both must be rooted.
+static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
+    if (other.type == VAL_DICT) {
+        ObjDict *src = AS_DICT(other);
+        for (int i = 0; i < src->used; ++i)
+            if (src->entries[i].key.type != VAL_UNDEF)
+                dict_set(S, d, src->entries[i].key, src->entries[i].value, line);
+        return;
+    }
+    if (other.type != VAL_LIST)
+        sabf_raise(S, ERR_TYPE, line, "Can't make a dict from a %s", value_type_to_string(other.type));
+    ObjList *lst = AS_LIST(other);
+    for (int i = 0; i < lst->count; ++i) {
+        Value pair = lst->items[i];
+        if (pair.type != VAL_LIST || AS_LIST(pair)->count != 2)
+            sabf_raise(S, ERR_TYPE, line, "Dict items must be [key, value] pairs; item %d isn't one", i);
+        dict_set(S, d, AS_LIST(pair)->items[0], AS_LIST(pair)->items[1], line);
+    }
+}
+
+enum { DICT_KEYS, DICT_VALUES, DICT_ITEMS };
+
+// d.keys(), d.values() or d.items() as a new list; items are [key, value] lists. d must be rooted.
+static Value dict_list(SabfState *S, ObjDict *d, int what) {
+    Value result = new_list(S, d->count);
+    push(S, result);
+    ObjList *lst = AS_LIST(result);
+    for (int i = 0; i < d->used; ++i) {
+        DictEntry *entry = &d->entries[i];
+        if (entry->key.type == VAL_UNDEF) continue;
+        if (what == DICT_ITEMS) {
+            Value pair = new_list(S, 2);  // may collect: result and d are rooted, entry stays put
+            AS_LIST(pair)->items[0] = d->entries[i].key;
+            AS_LIST(pair)->items[1] = d->entries[i].value;
+            AS_LIST(pair)->count = 2;
+            lst->items[lst->count++] = pair;
+        } else {
+            lst->items[lst->count++] = what == DICT_KEYS ? entry->key : entry->value;
+        }
+    }
+    pop(S, 1);
+    return result;
+}
+
+// target and args are rooted by the caller.
+static Value call_dict_method(SabfState *S, ObjDict *d, const char *name, Value *args, int argc,
+                              int line) {
+    Value v;
+    if (strcmp(name, "get") == 0) {
+        expect_argc(S, name, argc, 1, 2, line);
+        check_key(S, args[0], line);
+        if (dict_get(S, d, args[0], &v)) return v;
+        return argc == 2 ? args[1] : make_nil();
+    }
+    if (strcmp(name, "keys") == 0 || strcmp(name, "values") == 0 || strcmp(name, "items") == 0) {
+        expect_argc(S, name, argc, 0, 0, line);
+        return dict_list(S, d, name[0] == 'k' ? DICT_KEYS : name[0] == 'v' ? DICT_VALUES : DICT_ITEMS);
+    }
+    if (strcmp(name, "pop") == 0) {
+        expect_argc(S, name, argc, 1, 2, line);
+        check_key(S, args[0], line);
+        if (dict_remove(S, d, args[0], &v)) return v;
+        if (argc == 2) return args[1];
+        key_error(S, args[0], line);
+    }
+    if (strcmp(name, "setdefault") == 0) {
+        expect_argc(S, name, argc, 1, 2, line);
+        check_key(S, args[0], line);
+        if (dict_get(S, d, args[0], &v)) return v;
+        v = argc == 2 ? args[1] : make_nil();
+        dict_set(S, d, args[0], v, line);
+        return v;
+    }
+    if (strcmp(name, "update") == 0) {
+        expect_argc(S, name, argc, 1, 1, line);
+        dict_update(S, d, args[0], line);
+        return make_nil();
+    }
+    if (strcmp(name, "clear") == 0) {
+        expect_argc(S, name, argc, 0, 0, line);
+        dict_clear(S, d);
+        return make_nil();
+    }
+    if (strcmp(name, "copy") == 0) {
+        expect_argc(S, name, argc, 0, 0, line);
+        return dict_copy(S, d);
+    }
+    sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown dict method '%s'", name);
+}
+
 // target and args are rooted by the caller.
 static Value call_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          int line) {
@@ -316,6 +420,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         Value member = get_attribute(S, target, name, line);
         return call_value(S, member, args, argc, line);
     }
+    if (target.type == VAL_DICT) return call_dict_method(S, AS_DICT(target), name, args, argc, line);
     if (target.type != VAL_LIST)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
@@ -355,10 +460,31 @@ static Value *eval_args(SabfState *S, Expr **args, int argc) {
     return &S->stack[base];
 }
 
-static Value eval_list_index(SabfState *S, Value object, Value index, int line) {
-    if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Indexing only supported on lists");
-    if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
-    return list_get(S, AS_LIST(object), index.as.i, line);
+// object[index] for lists and dicts. Both must be rooted.
+static Value eval_index(SabfState *S, Value object, Value index, int line) {
+    if (object.type == VAL_LIST) {
+        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        return list_get(S, AS_LIST(object), index.as.i, line);
+    }
+    if (object.type == VAL_DICT) {
+        check_key(S, index, line);
+        Value v;
+        if (!dict_get(S, AS_DICT(object), index, &v)) key_error(S, index, line);
+        return v;
+    }
+    sabf_raise(S, ERR_TYPE, line, "A %s can't be indexed", value_type_to_string(object.type));
+}
+
+// object[index] = value. All three must be rooted.
+static void store_index(SabfState *S, Value object, Value index, Value value, int line) {
+    if (object.type == VAL_LIST) {
+        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        list_set(S, AS_LIST(object), index.as.i, value, line);
+    } else if (object.type == VAL_DICT) {
+        dict_set(S, AS_DICT(object), index, value, line);
+    } else {
+        sabf_raise(S, ERR_TYPE, line, "A %s doesn't support item assignment", value_type_to_string(object.type));
+    }
 }
 
 // The environment that holds an EXPR_LOCAL variable: the current call's, or an enclosing one's.
@@ -419,9 +545,11 @@ static Value call_value(SabfState *S, Value callee, Value *args, int argc, int l
             ObjKind *kind = AS_KIND(callee);
             expect_argc(S, kind->name, argc, 0, 1, line);
             if (argc == 0 || args[0].type == VAL_NIL) return make_error(S, kind, "", 0, line);
-            if (args[0].type != VAL_STRING)
-                sabf_raise(S, ERR_TYPE, line, "%s() message must be a string", kind->name);
-            return make_error(S, kind, AS_STRING(args[0])->chars, AS_STRING(args[0])->len, line);
+            push(S, value_to_string(S, args[0]));  // ValueError(42) has the message "42"
+            ObjString *message = AS_STRING(S->stack[S->sp - 1]);
+            Value err = make_error(S, kind, message->chars, message->len, line);
+            pop(S, 1);
+            return err;
         }
         default:
             sabf_raise(S, ERR_TYPE, line, "'%s' is not callable", value_type_to_string(callee.type));
@@ -446,6 +574,19 @@ static Value eval_inner(SabfState *S, Expr *e) {
                 push(S, eval(S, e->as.list.items[i]));
                 list_append(S, AS_LIST(v), S->stack[S->sp - 1]);
                 pop(S, 1);
+            }
+            pop(S, 1);
+            return v;
+        }
+
+        case EXPR_DICT: {
+            Value v = new_dict(S);
+            push(S, v);
+            for (int i = 0; i < e->as.dict.count; ++i) {
+                push(S, eval(S, e->as.dict.keys[i]));
+                push(S, eval(S, e->as.dict.values[i]));
+                dict_set(S, AS_DICT(v), S->stack[S->sp - 2], S->stack[S->sp - 1], e->as.dict.keys[i]->line);
+                pop(S, 2);
             }
             pop(S, 1);
             return v;
@@ -507,9 +648,9 @@ static Value eval_inner(SabfState *S, Expr *e) {
 
         case EXPR_INDEX: {
             push(S, eval(S, e->as.index.object));
-            Value index = eval(S, e->as.index.index);
-            Value result = eval_list_index(S, S->stack[S->sp - 1], index, e->line);
-            pop(S, 1);
+            push(S, eval(S, e->as.index.index));
+            Value result = eval_index(S, S->stack[S->sp - 2], S->stack[S->sp - 1], e->line);
+            pop(S, 2);
             return result;
         }
 
@@ -562,7 +703,8 @@ static Value eval(SabfState *S, Expr *e) {
     return v;
 }
 
-// Stores into a name or x[i] target. The value must be rooted if the target needs evaluating.
+// Stores into a name, an x[i] target, or a list of targets to unpack into (a, b = ...).
+// The value must be rooted if the target needs evaluating.
 static void assign(SabfState *S, Expr *target, Value value, int line) {
     switch (target->kind) {
         case EXPR_GLOBAL:
@@ -571,14 +713,25 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
         case EXPR_LOCAL:
             local_env(S, target)->slots[target->as.var.index] = value;
             return;
+        case EXPR_LIST: {
+            push(S, iterable_to_list(S, value, line));
+            ObjList *items = AS_LIST(S->stack[S->sp - 1]);
+            int expected = target->as.list.count;
+            if (items->count < expected)
+                sabf_raise(S, ERR_VALUE, line, "Not enough values to unpack (expected %d, got %d)", expected,
+                           items->count);
+            if (items->count > expected)
+                sabf_raise(S, ERR_VALUE, line, "Too many values to unpack (expected %d, got %d)", expected,
+                           items->count);
+            for (int i = 0; i < expected; ++i) assign(S, target->as.list.items[i], items->items[i], line);
+            pop(S, 1);
+            return;
+        }
         default: {  // EXPR_INDEX
             push(S, eval(S, target->as.index.object));
-            Value index = eval(S, target->as.index.index);
-            Value object = S->stack[S->sp - 1];
-            if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Indexing only supported on lists");
-            if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
-            list_set(S, AS_LIST(object), index.as.i, value, line);
-            pop(S, 1);
+            push(S, eval(S, target->as.index.index));
+            store_index(S, S->stack[S->sp - 2], S->stack[S->sp - 1], value, line);
+            pop(S, 2);
         }
     }
 }
@@ -597,13 +750,13 @@ static void exec_augassign(SabfState *S, Stmt *st) {
     }
 
     push(S, eval(S, target->as.index.object));
-    Value index = eval(S, target->as.index.index);
-    Value current = eval_list_index(S, S->stack[S->sp - 1], index, line);
-    push(S, current);
+    push(S, eval(S, target->as.index.index));
+    push(S, eval_index(S, S->stack[S->sp - 2], S->stack[S->sp - 1], line));
     push(S, eval(S, st->as.assign.value));
     Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
-    list_set(S, AS_LIST(S->stack[S->sp - 3]), index.as.i, result, line);
-    pop(S, 3);
+    S->stack[S->sp - 1] = result;  // keep it rooted: storing into a dict may allocate
+    store_index(S, S->stack[S->sp - 4], S->stack[S->sp - 3], result, line);
+    pop(S, 4);
 }
 
 static ExecStatus exec_for(SabfState *S, Stmt *st) {
@@ -614,10 +767,27 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
     if (iterable.type == VAL_LIST) {
         // Index-based, like Python: items appended during the loop are visited too
         for (int i = 0; i < AS_LIST(iterable)->count; ++i) {
-            assign(S, st->as.for_.target, AS_LIST(iterable)->items[i], st->line);
+            push(S, AS_LIST(iterable)->items[i]);
+            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
+            pop(S, 1);
             ExecStatus status = exec_block(S, &st->as.for_.body);
             if (status == EXEC_BREAK) break;
             if (status == EXEC_RETURN) { result = status; break; }
+        }
+    } else if (iterable.type == VAL_DICT) {
+        // Keys in insertion order. As in Python, adding or removing keys during the loop is an error.
+        ObjDict *d = AS_DICT(iterable);
+        uint32_t version = d->version;
+        for (int i = 0; i < d->used; ++i) {
+            if (d->entries[i].key.type == VAL_UNDEF) continue;
+            push(S, d->entries[i].key);
+            assign(S, st->as.for_.target, S->stack[S->sp - 1], st->line);
+            pop(S, 1);
+            ExecStatus status = exec_block(S, &st->as.for_.body);
+            if (status == EXEC_BREAK) break;
+            if (status == EXEC_RETURN) { result = status; break; }
+            if (d->version != version)
+                sabf_raise(S, ERR_RUNTIME, st->line, "Dict changed size during iteration");
         }
     } else if (iterable.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(iterable);
@@ -634,6 +804,53 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
 
     pop(S, 1);
     return result;
+}
+
+static void exec_del(SabfState *S, Stmt *st) {
+    int line = st->line;
+    for (int i = 0; i < st->as.del.count; ++i) {
+        Expr *target = st->as.del.targets[i];
+        if (target->kind == EXPR_GLOBAL || target->kind == EXPR_LOCAL) {
+            eval(S, target);  // NameError if it isn't set
+            Value undef;
+            undef.type = VAL_UNDEF;
+            undef.as.i = 0;
+            if (target->kind == EXPR_GLOBAL) S->globals[target->as.var.slot] = undef;
+            else local_env(S, target)->slots[target->as.var.index] = undef;
+            continue;
+        }
+
+        Expr *object_expr = target->kind == EXPR_INDEX ? target->as.index.object : target->as.slice.object;
+        push(S, eval(S, object_expr));
+        Value object = S->stack[S->sp - 1];
+        if (target->kind == EXPR_SLICE) {  // del lst[a:b]
+            if (object.type != VAL_LIST) sabf_raise(S, ERR_TYPE, line, "Only lists support deleting a slice");
+            Value start = make_int(0), end = make_int(AS_LIST(object)->count);
+            if (target->as.slice.start) start = eval(S, target->as.slice.start);
+            if (target->as.slice.end) end = eval(S, target->as.slice.end);
+            if (start.type != VAL_INT || end.type != VAL_INT)
+                sabf_raise(S, ERR_TYPE, line, "Slice bounds must be integers");
+            list_delete(AS_LIST(object), start.as.i, end.as.i);
+            pop(S, 1);
+            continue;
+        }
+
+        push(S, eval(S, target->as.index.index));
+        Value index = S->stack[S->sp - 1];
+        if (object.type == VAL_LIST) {
+            if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+            ObjList *lst = AS_LIST(object);
+            list_get(S, lst, index.as.i, line);  // IndexError if out of range
+            int64_t pos = index.as.i < 0 ? index.as.i + lst->count : index.as.i;
+            list_delete(lst, pos, pos + 1);
+        } else if (object.type == VAL_DICT) {
+            check_key(S, index, line);
+            if (!dict_remove(S, AS_DICT(object), index, NULL)) key_error(S, index, line);
+        } else {
+            sabf_raise(S, ERR_TYPE, line, "A %s doesn't support item deletion", value_type_to_string(object.type));
+        }
+        pop(S, 2);
+    }
 }
 
 static void exec_def(SabfState *S, Stmt *st) {
@@ -810,6 +1027,10 @@ static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
         case STMT_RAISE:
             exec_raise(S, st);
 
+        case STMT_DEL:
+            exec_del(S, st);
+            return EXEC_NORMAL;
+
         case STMT_BREAK:    return EXEC_BREAK;
         case STMT_CONTINUE: return EXEC_CONTINUE;
         default:            return EXEC_NORMAL;  // pass, global, nonlocal
@@ -831,9 +1052,8 @@ void exec_program(SabfState *S, Program *program) {
 // ---- built-in functions ----
 
 static Value native_print(SabfState *S, int argc, Value *args, int line) {
-    (void)S;
     (void)line;
-    print_values(argc, args);
+    print_values(S, argc, args);
     return make_nil();
 }
 
@@ -842,8 +1062,176 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     Value arg = args[0];
     if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->len);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
+    if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
     if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
-    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists and ranges");
+    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts and ranges");
+}
+
+static Value native_str(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "str", argc, 0, 1, line);
+    return argc ? value_to_string(S, args[0]) : make_string(S, "", 0);
+}
+
+static Value native_bool(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "bool", argc, 0, 1, line);
+    return make_bool(argc && is_truthy(args[0]));
+}
+
+static Value native_list(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "list", argc, 0, 1, line);
+    return argc ? iterable_to_list(S, args[0], line) : new_list(S, 0);
+}
+
+static Value native_dict(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "dict", argc, 0, 1, line);
+    Value d = new_dict(S);
+    if (argc) {
+        push(S, d);
+        dict_update(S, AS_DICT(d), args[0], line);
+        pop(S, 1);
+    }
+    return d;
+}
+
+static void SABF_NORETURN invalid_text(SabfState *S, const char *what, Value text, int line) {
+    scratch_reset(S);
+    format_value(S, text, true);
+    sabf_raise(S, ERR_VALUE, line, "%s: %s", what, S->scratch);
+}
+
+static int digit_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+static bool equals_ignore_case(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; ++i)
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    return true;
+}
+
+// Trims surrounding whitespace from a string value's text.
+static void trimmed(Value text, const char **start, const char **end) {
+    const char *p = AS_STRING(text)->chars, *q = p + AS_STRING(text)->len;
+    while (p < q && isspace((unsigned char)*p)) p++;
+    while (q > p && isspace((unsigned char)q[-1])) q--;
+    *start = p;
+    *end = q;
+}
+
+// int("42"), int(" -0x1f ", 16), int("0o755", 0): Python's rules, including _ between digits.
+// Base 0 reads the prefix like a literal, so a decimal can't have leading zeros.
+static Value int_from_text(SabfState *S, Value text, int base, int line) {
+    char what[64];
+    snprintf(what, sizeof(what), "Invalid literal for int() with base %d", base);
+    const char *p, *end;
+    trimmed(text, &p, &end);
+
+    bool negative = false;
+    if (p < end && (*p == '+' || *p == '-')) negative = *p++ == '-';
+    if (end - p >= 2 && p[0] == '0') {
+        char c = (char)tolower((unsigned char)p[1]);
+        int prefix = c == 'x' ? 16 : c == 'o' ? 8 : c == 'b' ? 2 : 0;
+        if (prefix && (base == 0 || base == prefix)) {
+            base = prefix;
+            p += 2;
+            if (p < end && *p == '_') p++;  // 0x_ff
+        }
+    }
+    if (base == 0) {
+        base = 10;
+        if (p < end && *p == '0')
+            for (const char *q = p; q < end; ++q)
+                if (*q != '0' && *q != '_') invalid_text(S, what, text, line);
+    }
+
+    uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    uint64_t value = 0;
+    int digits = 0;
+    for (; p < end; ++p) {
+        if (*p == '_' && digits > 0 && p + 1 < end && p[1] != '_') continue;
+        int d = digit_value(*p);
+        if (d >= base) invalid_text(S, what, text, line);
+        if (value > (limit - d) / base) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
+        value = value * base + d;
+        digits++;
+    }
+    if (digits == 0) invalid_text(S, what, text, line);
+    if (!negative) return make_int((int64_t)value);
+    return make_int(value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value);
+}
+
+static Value native_int(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "int", argc, 0, 2, line);
+    if (argc == 0) return make_int(0);
+    Value x = args[0];
+    if (argc == 2) {
+        if (args[1].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "int() base must be an int");
+        int64_t base = args[1].as.i;
+        if (base != 0 && (base < 2 || base > 36)) sabf_raise(S, ERR_VALUE, line, "int() base must be 0 or 2 to 36");
+        if (x.type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "int() with a base needs a string");
+        return int_from_text(S, x, (int)base, line);
+    }
+    switch (x.type) {
+        case VAL_INT:
+            return x;
+        case VAL_BOOL:
+            return make_int(x.as.i);
+        case VAL_FLOAT:  // rounds toward zero, as in Python
+            if (isnan(x.as.f)) sabf_raise(S, ERR_VALUE, line, "Cannot convert nan to int");
+            if (isinf(x.as.f)) sabf_raise(S, ERR_OVERFLOW, line, "Cannot convert infinity to int");
+            if (!(x.as.f >= -0x1p63 && x.as.f < 0x1p63)) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
+            return make_int((int64_t)x.as.f);
+        case VAL_STRING:
+            return int_from_text(S, x, 10, line);
+        default:
+            sabf_raise(S, ERR_TYPE, line, "int() can't convert a %s", value_type_to_string(x.type));
+    }
+}
+
+// float("1.5"), float(" 1e-3 "), float("inf"), float("-nan"), float("1_000.5")
+static Value float_from_text(SabfState *S, Value text, int line) {
+    const char *what = "Could not convert string to float";
+    const char *p, *end;
+    trimmed(text, &p, &end);
+
+    const char *word = p;
+    if (word < end && (*word == '+' || *word == '-')) word++;
+    size_t n = (size_t)(end - word);
+    double sign = *p == '-' ? -1.0 : 1.0;
+    if ((n == 3 || n == 8) && equals_ignore_case(word, "infinity", n)) return make_float(sign * INFINITY);
+    if (n == 3 && equals_ignore_case(word, "nan", 3)) return make_float(NAN);
+
+    scratch_reset(S);
+    for (const char *q = p; q < end; ++q) {
+        if (*q == '_') {
+            bool between = q > p && isdigit((unsigned char)q[-1]) && q + 1 < end && isdigit((unsigned char)q[1]);
+            if (!between) invalid_text(S, what, text, line);
+            continue;
+        }
+        if (!strchr("0123456789.eE+-", *q)) invalid_text(S, what, text, line);
+        scratch_append(S, q, 1);
+    }
+    char *stop;
+    double d = S->scratch_len ? strtod(S->scratch, &stop) : 0.0;
+    if (S->scratch_len == 0 || stop != S->scratch + S->scratch_len) invalid_text(S, what, text, line);
+    return make_float(d);
+}
+
+static Value native_float(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "float", argc, 0, 1, line);
+    if (argc == 0) return make_float(0.0);
+    Value x = args[0];
+    switch (x.type) {
+        case VAL_FLOAT:  return x;
+        case VAL_INT:
+        case VAL_BOOL:   return make_float((double)x.as.i);
+        case VAL_STRING: return float_from_text(S, x, line);
+        default:
+            sabf_raise(S, ERR_TYPE, line, "float() can't convert a %s", value_type_to_string(x.type));
+    }
 }
 
 // range(stop), range(start, stop) or range(start, stop, step), computed lazily
@@ -900,7 +1288,7 @@ static void define_native(SabfState *S, const char *name, NativeFn fn) {
 static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
-        "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "SyntaxError",
+        "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {
         ObjKind *kind = (ObjKind *)alloc_obj(S, sizeof(ObjKind), VAL_KIND);
@@ -937,4 +1325,10 @@ void define_builtins(SabfState *S) {
     define_native(S, "print", native_print);
     define_native(S, "len", native_len);
     define_native(S, "range", native_range);
+    define_native(S, "str", native_str);
+    define_native(S, "int", native_int);
+    define_native(S, "float", native_float);
+    define_native(S, "bool", native_bool);
+    define_native(S, "list", native_list);
+    define_native(S, "dict", native_dict);
 }

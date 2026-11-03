@@ -53,6 +53,11 @@ static void test_memory_limit(void) {
 
     // The state stays usable, and dropping the big string makes room again.
     CHECK(sabf_run(S, "s = nil\nt = \"small\" + \"string\"") == SABF_OK);
+
+    // A growing dict hits the limit the same way, and the state still works afterwards.
+    CHECK(sabf_run(S, "d = {}\nfor i in range(100000): d[i] = i") == SABF_ERROR);
+    CHECK(strcmp(sabf_error_kind(S), "MemoryError") == 0);
+    CHECK(sabf_run(S, "d = nil\ne = {\"a\": 1}\nif e[\"a\"] != 1: boom()") == SABF_OK);
     sabf_free(S);
 }
 

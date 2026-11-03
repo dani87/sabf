@@ -73,7 +73,8 @@ static void mark_obj(SabfState *S, Obj *obj) {
     obj->marked = true;
     // only these reference other objects
     if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
-        obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE) return;
+        obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
+        obj->type != VAL_DICT) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -101,6 +102,12 @@ static void free_obj(SabfState *S, Obj *obj) {
             ObjList *lst = (ObjList *)obj;
             sabf_realloc(S, lst->items, sizeof(Value) * lst->capacity, 0);
             sabf_realloc(S, obj, sizeof(ObjList), 0);
+            break;
+        }
+        case VAL_DICT: {
+            ObjDict *d = (ObjDict *)obj;
+            sabf_realloc(S, d->entries, dict_alloc_size(d->capacity), 0);
+            sabf_realloc(S, obj, sizeof(ObjDict), 0);
             break;
         }
         case VAL_NATIVE:
@@ -157,6 +164,12 @@ void sabf_collect(SabfState *S) {
         } else if (obj->type == VAL_KIND) {
             ObjKind *kind = (ObjKind *)obj;
             if (kind->parent) mark_obj(S, &kind->parent->obj);
+        } else if (obj->type == VAL_DICT) {
+            ObjDict *d = (ObjDict *)obj;
+            for (int i = 0; i < d->used; ++i) {
+                mark_value(S, d->entries[i].key);  // removed entries are VAL_UNDEF, skipped
+                mark_value(S, d->entries[i].value);
+            }
         } else if (obj->type == VAL_ERROR) {
             ObjError *err = (ObjError *)obj;
             mark_obj(S, &err->kind->obj);

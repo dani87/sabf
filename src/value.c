@@ -113,6 +113,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_KIND:   return "error kind";
         case VAL_ERROR:  return "error";
         case VAL_NAMESPACE: return "namespace";
+        case VAL_DICT:   return "dict";
         default:         return "unknown";
     }
 }
@@ -133,6 +134,7 @@ int is_truthy(Value v) {
         case VAL_STRING:
         case VAL_BYTES:  return AS_STRING(v)->len > 0;
         case VAL_LIST:   return AS_LIST(v)->count > 0;
+        case VAL_DICT:   return AS_DICT(v)->count > 0;
         case VAL_RANGE:  return range_length(AS_RANGE(v)) > 0;
         case VAL_NIL:    return 0;
         default:         return 1;
@@ -158,6 +160,8 @@ int values_equal(Value a, Value b) {
                 if (!values_equal(x->items[i], y->items[i])) return 0;
             return 1;
         }
+        case VAL_DICT:
+            return dicts_equal(AS_DICT(a), AS_DICT(b));
         case VAL_NATIVE:
         case VAL_FUNCTION:
         case VAL_KIND:
@@ -272,6 +276,17 @@ Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end) {
     return v;
 }
 
+void list_delete(ObjList *lst, int64_t start, int64_t end) {
+    int64_t n = lst->count;
+    if (start < 0) start += n;
+    if (end   < 0) end   += n;
+    if (start < 0) start = 0;
+    if (end   > n) end   = n;
+    if (start >= end) return;
+    memmove(&lst->items[start], &lst->items[end], sizeof(Value) * (size_t)(n - end));
+    lst->count -= (int)(end - start);
+}
+
 void list_clear(ObjList *lst) {
     lst->count = 0;
 }
@@ -320,95 +335,199 @@ void format_float(double d, char *buf, size_t size) {
     if (!strpbrk(buf, ".e")) strncat(buf, ".0", size - strlen(buf) - 1);
 }
 
-// Lists currently being printed, so a list that contains itself prints as [...]
-static ObjList *printing[DEPTH_MAX];
-static int printing_count = 0;
+// ---- text: print, str() and error messages all format values the same way ----
 
-static void print_single_value(Value v, bool is_nested) {
+void scratch_reset(SabfState *S) {
+    S->scratch_len = 0;
+}
+
+void scratch_append(SabfState *S, const char *s, size_t len) {
+    if (S->scratch_len + len + 1 > S->scratch_cap) {
+        size_t cap = S->scratch_cap ? S->scratch_cap : 256;
+        while (cap < S->scratch_len + len + 1) cap *= 2;
+        // On failure this raises before touching the buffer, which stays owned by S.
+        S->scratch = sabf_realloc(S, S->scratch, S->scratch_cap, cap);
+        S->scratch_cap = cap;
+    }
+    memcpy(S->scratch + S->scratch_len, s, len);
+    S->scratch_len += len;
+    S->scratch[S->scratch_len] = '\0';
+}
+
+static void append_cstr(SabfState *S, const char *s) {
+    scratch_append(S, s, strlen(s));
+}
+
+// Quoted, with escapes, as in the source: "a\nb", b"\x00\xff". Strings keep UTF-8 as is.
+static void append_quoted(SabfState *S, const ObjString *str, bool bytes) {
+    append_cstr(S, bytes ? "b\"" : "\"");
+    for (size_t i = 0; i < str->len; ++i) {
+        unsigned char c = (unsigned char)str->chars[i];
+        char esc[8];
+        switch (c) {
+            case '"':  append_cstr(S, "\\\""); break;
+            case '\\': append_cstr(S, "\\\\"); break;
+            case '\n': append_cstr(S, "\\n"); break;
+            case '\t': append_cstr(S, "\\t"); break;
+            case '\r': append_cstr(S, "\\r"); break;
+            default:
+                if (c < 0x20 || c == 0x7f || (bytes && c >= 0x80)) {
+                    snprintf(esc, sizeof(esc), "\\x%02x", c);
+                    append_cstr(S, esc);
+                } else {
+                    scratch_append(S, (const char *)&c, 1);
+                }
+        }
+    }
+    append_cstr(S, "\"");
+}
+
+// Containers being formatted, so one that contains itself prints as [...] or {...}
+typedef struct {
+    const Obj *open[DEPTH_MAX];
+    int        count;
+} FormatGuard;
+
+static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
+    char buf[64];
     switch (v.type) {
         case VAL_INT:
-            printf("%" PRId64, v.as.i);
-            break;
-        case VAL_FLOAT: {
-            char buf[32];
+            snprintf(buf, sizeof(buf), "%" PRId64, v.as.i);
+            append_cstr(S, buf);
+            return;
+        case VAL_FLOAT:
             format_float(v.as.f, buf, sizeof(buf));
-            fputs(buf, stdout);
-            break;
-        }
-        case VAL_BYTES:
-            printf("b\"");
-            fwrite(AS_STRING(v)->chars, 1, AS_STRING(v)->len, stdout);
-            printf("\"");
-            break;
-        case VAL_STRING:
-            // Print strings with quotes only if they are part of a nested structure
-            if (is_nested) printf("\"");
-            fwrite(AS_STRING(v)->chars, 1, AS_STRING(v)->len, stdout);
-            if (is_nested) printf("\"");
-            break;
+            append_cstr(S, buf);
+            return;
         case VAL_BOOL:
-            printf("%s", v.as.i ? "true" : "false");
-            break;
-        case VAL_LIST: {
-            ObjList *lst = AS_LIST(v);
-            for (int i = 0; i < printing_count; ++i) {
-                if (printing[i] == lst) {
-                    printf("[...]");
+            append_cstr(S, v.as.i ? "true" : "false");
+            return;
+        case VAL_NIL:
+            append_cstr(S, "nil");
+            return;
+        case VAL_STRING:
+            if (repr) append_quoted(S, AS_STRING(v), false);
+            else scratch_append(S, AS_STRING(v)->chars, AS_STRING(v)->len);
+            return;
+        case VAL_BYTES:
+            append_quoted(S, AS_STRING(v), true);
+            return;
+        case VAL_LIST:
+        case VAL_DICT: {
+            bool is_list = v.type == VAL_LIST;
+            for (int i = 0; i < guard->count; ++i) {
+                if (guard->open[i] == v.as.obj) {
+                    append_cstr(S, is_list ? "[...]" : "{...}");
                     return;
                 }
             }
-            if (printing_count == DEPTH_MAX) {
-                printf("[...]");
+            if (guard->count == DEPTH_MAX) {
+                append_cstr(S, is_list ? "[...]" : "{...}");
                 return;
             }
-            printing[printing_count++] = lst;
-            printf("[");
-            for (int i = 0; i < lst->count; ++i) {
-                print_single_value(lst->items[i], true);
-                if (i < lst->count - 1)
-                    printf(", ");
+            guard->open[guard->count++] = v.as.obj;
+            append_cstr(S, is_list ? "[" : "{");
+            if (is_list) {
+                ObjList *lst = AS_LIST(v);
+                for (int i = 0; i < lst->count; ++i) {
+                    if (i) append_cstr(S, ", ");
+                    format_inner(S, lst->items[i], true, guard);
+                }
+            } else {
+                ObjDict *d = AS_DICT(v);
+                bool first = true;
+                for (int i = 0; i < d->used; ++i) {
+                    if (d->entries[i].key.type == VAL_UNDEF) continue;
+                    if (!first) append_cstr(S, ", ");
+                    first = false;
+                    format_inner(S, d->entries[i].key, true, guard);
+                    append_cstr(S, ": ");
+                    format_inner(S, d->entries[i].value, true, guard);
+                }
             }
-            printf("]");
-            printing_count--;
-            break;
+            append_cstr(S, is_list ? "]" : "}");
+            guard->count--;
+            return;
         }
         case VAL_NATIVE:
-            printf("<function %s>", AS_NATIVE(v)->name);
-            break;
+            snprintf(buf, sizeof(buf), "<function %s>", AS_NATIVE(v)->name);
+            append_cstr(S, buf);
+            return;
         case VAL_FUNCTION:
-            printf("<function %s>", AS_FUNCTION(v)->decl->name);
-            break;
+            append_cstr(S, "<function ");
+            append_cstr(S, AS_FUNCTION(v)->decl->name);
+            append_cstr(S, ">");
+            return;
         case VAL_KIND:
-            printf("%s", AS_KIND(v)->name);
-            break;
+            append_cstr(S, AS_KIND(v)->name);
+            return;
         case VAL_ERROR:
-            print_single_value(AS_ERROR(v)->message, is_nested);
-            break;
+            format_inner(S, AS_ERROR(v)->message, repr, guard);
+            return;
         case VAL_NAMESPACE:
-            printf("<namespace %s>", AS_NAMESPACE(v)->name);
-            break;
+            append_cstr(S, "<namespace ");
+            append_cstr(S, AS_NAMESPACE(v)->name);
+            append_cstr(S, ">");
+            return;
         case VAL_RANGE: {
             ObjRange *r = AS_RANGE(v);
-            printf("range(%" PRId64 ", %" PRId64, r->start, r->stop);
-            if (r->step != 1) printf(", %" PRId64, r->step);
-            printf(")");
-            break;
+            if (r->step != 1)
+                snprintf(buf, sizeof(buf), "range(%" PRId64 ", %" PRId64 ", %" PRId64 ")", r->start, r->stop, r->step);
+            else
+                snprintf(buf, sizeof(buf), "range(%" PRId64 ", %" PRId64 ")", r->start, r->stop);
+            append_cstr(S, buf);
+            return;
         }
         default:
-            printf("nil");
-            break;
+            append_cstr(S, "nil");
+            return;
     }
 }
 
-void print_value(Value v) {
-    print_single_value(v, false);
-    printf("\n");
+// repr: strings in quotes, the way they appear inside lists and dicts.
+void format_value(SabfState *S, Value v, bool repr) {
+    FormatGuard guard;
+    guard.count = 0;
+    format_inner(S, v, repr, &guard);
 }
 
-void print_values(int argc, Value *args) {
+Value value_to_string(SabfState *S, Value v) {
+    if (v.type == VAL_STRING) return v;
+    scratch_reset(S);
+    format_value(S, v, false);
+    return make_string(S, S->scratch, S->scratch_len);
+}
+
+void print_values(SabfState *S, int argc, Value *args) {
+    scratch_reset(S);
     for (int i = 0; i < argc; ++i) {
-        if (i) printf(" ");
-        print_single_value(args[i], false);
+        if (i) append_cstr(S, " ");
+        format_value(S, args[i], false);
     }
-    printf("\n");
+    append_cstr(S, "\n");
+    fwrite(S->scratch, 1, S->scratch_len, stdout);
+}
+
+// A new list of the items `for` would visit: list items, range numbers, dict keys.
+Value iterable_to_list(SabfState *S, Value v, int line) {
+    if (v.type == VAL_LIST) return list_copy(S, AS_LIST(v));
+    if (v.type == VAL_RANGE) {
+        ObjRange *r = AS_RANGE(v);
+        int64_t n = range_length(r);
+        if (n > INT32_MAX / (int64_t)sizeof(Value))
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: range too large for a list");
+        Value result = new_list(S, (int)n);
+        for (int64_t i = 0; i < n; ++i) AS_LIST(result)->items[i] = make_int(r->start + i * r->step);
+        AS_LIST(result)->count = (int)n;
+        return result;
+    }
+    if (v.type == VAL_DICT) {
+        ObjDict *d = AS_DICT(v);
+        Value result = new_list(S, d->count);
+        ObjList *lst = AS_LIST(result);
+        for (int i = 0; i < d->used; ++i)
+            if (d->entries[i].key.type != VAL_UNDEF) lst->items[lst->count++] = d->entries[i].key;
+        return result;
+    }
+    sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
 }

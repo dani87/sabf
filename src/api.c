@@ -67,6 +67,7 @@ SabfState *sabf_new(void) {
 
     S->handling.type = VAL_NIL;
     S->args.type = VAL_NIL;
+    seed_hash(S);
 
     jmp_buf on_error;
     S->error_jmp = &on_error;
@@ -88,6 +89,7 @@ void sabf_free(SabfState *S) {
     for (int i = 0; i < S->global_count; ++i) free(S->global_names[i]);
     free(S->global_names);
     free(S->globals);
+    free(S->scratch);
     free(S);
 }
 

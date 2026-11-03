@@ -22,13 +22,13 @@
 // environment; scripts can't see either.
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
-    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_ENV, VAL_UNDEF
+    VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
 typedef enum {
     ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
-    ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_SYNTAX, ERR_COUNT
+    ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
 
 // Every heap value starts with this header. `next` links all objects for the sweep phase.
@@ -117,10 +117,29 @@ typedef struct {
     Value        values[];
 } ObjNamespace;
 
+// A dict entry. Removed entries keep their place (key.type == VAL_UNDEF) until the next resize.
+typedef struct {
+    Value    key;
+    Value    value;
+    uint32_t hash;
+} DictEntry;
+
+// Insertion-ordered hash table, like Python's: `entries` in insertion order, plus an
+// open-addressing table of entry positions (2 * capacity slots, -1 = empty) right after them.
+typedef struct {
+    Obj        obj;
+    DictEntry *entries;
+    int32_t   *slots;
+    int        count;      // live entries
+    int        used;       // entries filled, including removed ones
+    int        capacity;   // entries allocated
+    uint32_t   version;    // changes when a key is added or removed, to catch changes during a loop
+} ObjDict;
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
-                        (v).type == VAL_ENV)
+                        (v).type == VAL_DICT || (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
@@ -129,6 +148,7 @@ typedef struct {
 #define AS_KIND(v)     ((ObjKind *)(v).as.obj)
 #define AS_ERROR(v)    ((ObjError *)(v).as.obj)
 #define AS_NAMESPACE(v) ((ObjNamespace *)(v).as.obj)
+#define AS_DICT(v)     ((ObjDict *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -180,6 +200,13 @@ struct SabfState {
     int      exit_code;
     char     error[ERROR_MAX + 64];  // full text for sabf_error(): "Kind: message on line N"
     Value    args;            // sys.args, set by sabf_set_args()
+
+    // Text being built by format_value() for print, str() and error messages
+    char    *scratch;
+    size_t   scratch_len;
+    size_t   scratch_cap;
+
+    uint64_t hash_seed[2];    // per-state key for dict hashing, so colliding keys can't be precomputed
 };
 
 // errors (api.c)
@@ -220,8 +247,12 @@ double as_float(Value v);
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
-void  print_value(Value v);
-void  print_values(int argc, Value *args);
+void  scratch_reset(SabfState *S);
+void  scratch_append(SabfState *S, const char *s, size_t len);
+void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
+Value value_to_string(SabfState *S, Value v);           // str(v); v must be rooted
+void  print_values(SabfState *S, int argc, Value *args);
+Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
 void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
@@ -233,5 +264,18 @@ Value list_slice(SabfState *S, ObjList *lst, int64_t start, int64_t end);
 void  list_clear(ObjList *lst);
 void  list_sort(SabfState *S, ObjList *lst, int line);
 Value list_copy(SabfState *S, ObjList *lst);
+void  list_delete(ObjList *lst, int64_t start, int64_t end);  // del lst[start:end]
+
+// dict.c. Functions that add keys may allocate, so the dict, key and value must be rooted.
+void  seed_hash(SabfState *S);
+Value new_dict(SabfState *S);
+void  check_key(SabfState *S, Value key, int line);  // TypeError unless key can be a dict key
+bool  dict_get(SabfState *S, ObjDict *d, Value key, Value *out);  // key must already be checked
+void  dict_set(SabfState *S, ObjDict *d, Value key, Value value, int line);
+bool  dict_remove(SabfState *S, ObjDict *d, Value key, Value *out);  // out may be NULL
+void  dict_clear(SabfState *S, ObjDict *d);
+Value dict_copy(SabfState *S, ObjDict *d);
+bool  dicts_equal(ObjDict *a, ObjDict *b);
+size_t dict_alloc_size(int capacity);
 
 #endif // SABF_LANG_H

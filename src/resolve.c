@@ -3,7 +3,7 @@
 
 // Name resolution with Python's scoping rules. Runs after parsing, before anything executes:
 //   - At module level every name is a global.
-//   - In a function, a name that is assigned anywhere in the body (=, +=, for, def, or as a
+//   - In a function, a name that is assigned anywhere in the body (=, +=, for, def, del, or as a
 //     parameter) is local to that function, unless declared `global` or `nonlocal`.
 //   - Other names are looked up in the enclosing functions (closures), then globals.
 // Each EXPR_VAR becomes EXPR_GLOBAL (slot) or EXPR_LOCAL (depth, index); at runtime `depth` is
@@ -79,6 +79,10 @@ static void collect_declarations(SabfState *S, Scope *scope, Block *block) {
 }
 
 static void add_assigned(SabfState *S, Scope *scope, Expr *target) {
+    if (target->kind == EXPR_LIST) {  // a, b = ...
+        for (int i = 0; i < target->as.list.count; ++i) add_assigned(S, scope, target->as.list.items[i]);
+        return;
+    }
     if (target->kind != EXPR_VAR) return;  // x[i] = ... doesn't bind a name
     const char *name = target->as.var.name;
     if (names_find(&scope->globals, name) >= 0 || names_find(&scope->nonlocals, name) >= 0) return;
@@ -92,6 +96,9 @@ static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
             case STMT_ASSIGN:
             case STMT_AUGASSIGN: add_assigned(S, scope, st->as.assign.target); break;
             case STMT_DEF:       add_assigned(S, scope, st->as.def.target); break;
+            case STMT_DEL:
+                for (int j = 0; j < st->as.del.count; ++j) add_assigned(S, scope, st->as.del.targets[j]);
+                break;
             case STMT_FOR:
                 add_assigned(S, scope, st->as.for_.target);
                 collect_assignments(S, scope, &st->as.for_.body);
@@ -149,6 +156,12 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
         case EXPR_LIST:
             for (int i = 0; i < e->as.list.count; ++i) resolve_expr(S, scope, e->as.list.items[i]);
             break;
+        case EXPR_DICT:
+            for (int i = 0; i < e->as.dict.count; ++i) {
+                resolve_expr(S, scope, e->as.dict.keys[i]);
+                resolve_expr(S, scope, e->as.dict.values[i]);
+            }
+            break;
         case EXPR_UNARY:
             resolve_expr(S, scope, e->as.unary.operand);
             break;
@@ -194,6 +207,9 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
             case STMT_RETURN:
             case STMT_RAISE:
                 resolve_expr(S, scope, st->as.expr);
+                break;
+            case STMT_DEL:
+                for (int j = 0; j < st->as.del.count; ++j) resolve_expr(S, scope, st->as.del.targets[j]);
                 break;
             case STMT_TRY:
                 resolve_block(S, scope, &st->as.try_.body);

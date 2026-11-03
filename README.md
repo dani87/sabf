@@ -6,8 +6,9 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ## Features
 
-- **Dynamic typing**: Supports `int`, `float`, `string`, `bytes`, `list`, `bool` and `nil`, with `dict` and `set` to come.
-- **Python-like syntax**: Operators, function calls, and expressions resemble Python.
+- **Dynamic typing**: Supports `int` (64-bit, overflow is an error), `float`, `string`, `bytes`, `list`, `dict` (insertion-ordered), `bool` and `nil`, with `str()`, `int()`, `float()`, `bool()`, `list()` and `dict()` conversions.
+- **Python-like syntax**: Indented blocks, `if`/`while`/`for`, functions with Python's scoping rules, unpacking (`for name, port in ports.items():`), `del`, and Python's operator precedence and floor division.
+- **Errors you can handle**: `try`/`except`/`finally` with Python-style error kinds (`except KeyError as e:`), and uncaught errors that name their kind and line.
 - **Parse first, then run**: A script with a syntax error doesn't run at all, so a typo on line 50 can't leave a half-finished job behind.
 - **Garbage-collected memory**: A mark-and-sweep collector frees unused values, with an optional per-script memory limit.
 - **Embeddable**: A small C API (`include/sabf.h`) runs scripts inside other programs, with errors returned to the host instead of exiting.

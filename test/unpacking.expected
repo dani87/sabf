@@ -1,0 +1,17 @@
+1 2
+2 1
+db1 5432
+0 1
+1 2 3
+42
+["a", "b"]
+x y
+web 80
+db 5432
+1 0 9
+2 10 19
+1 9
+[2, 1]
+Too many values to unpack (expected 2, got 3)
+Not enough values to unpack (expected 3, got 2)
+'int' is not iterable

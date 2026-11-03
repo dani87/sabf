@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
 // Hand-written lexer. Emits Python-style NEWLINE / INDENT / DEDENT tokens: blank and
-// comment-only lines are skipped, and newlines inside () or [] don't end a statement.
+// comment-only lines are skipped, and newlines inside (), [] or {} don't end a statement.
 
 #include <ctype.h>
 #include <string.h>
@@ -19,10 +19,10 @@ static const struct {
     {"continue", TOK_CONTINUE}, {"pass", TOK_PASS}, {"global", TOK_GLOBAL},
     {"nonlocal", TOK_NONLOCAL},
     {"try", TOK_TRY}, {"except", TOK_EXCEPT}, {"finally", TOK_FINALLY}, {"raise", TOK_RAISE},
-    {"as", TOK_AS},
+    {"as", TOK_AS}, {"del", TOK_DEL},
     // reserved so scripts can't use them as names before they're implemented
     {"with", TOK_RESERVED}, {"lambda", TOK_RESERVED}, {"import", TOK_RESERVED},
-    {"from", TOK_RESERVED}, {"class", TOK_RESERVED}, {"del", TOK_RESERVED},
+    {"from", TOK_RESERVED}, {"class", TOK_RESERVED},
     {"is", TOK_RESERVED}, {"assert", TOK_RESERVED}, {"yield", TOK_RESERVED},
     {"async", TOK_RESERVED}, {"await", TOK_RESERVED},
 };
@@ -271,8 +271,10 @@ Token lexer_next(Lexer *L) {
         case ':': type = TOK_COLON; break;
         case '(': type = TOK_LPAREN;   open_bracket(L, c); break;
         case '[': type = TOK_LBRACKET; open_bracket(L, c); break;
+        case '{': type = TOK_LBRACE;   open_bracket(L, c); break;
         case ')': type = TOK_RPAREN;   if (L->paren_depth > 0) L->paren_depth--; break;
         case ']': type = TOK_RBRACKET; if (L->paren_depth > 0) L->paren_depth--; break;
+        case '}': type = TOK_RBRACE;   if (L->paren_depth > 0) L->paren_depth--; break;
         default:
             if (isprint((unsigned char)c))
                 sabf_raise(L->S, ERR_SYNTAX, L->line, "Unexpected character '%c'", c);

@@ -1,0 +1,2 @@
+# SABF has no tuples yet: bare commas only work for unpacking
+x = 1, 2   # SyntaxError: Tuples aren't supported yet; use a list, like [a, b] on line 2

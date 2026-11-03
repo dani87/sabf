@@ -1,0 +1,110 @@
+# Dict literals, indexing and assignment
+ports = {"web": 80, "db": 5432}
+print(ports)                      # {"web": 80, "db": 5432}
+print(ports["db"])                # 5432
+ports["ssh"] = 22
+ports["web"] = 8080               # replacing keeps the position
+print(ports)                      # {"web": 8080, "db": 5432, "ssh": 22}
+print(len(ports), len({}))        # 3 0
+print({})                         # {}
+nested = {
+    "hosts": ["a", "b"],
+    "limits": {"cpu": 2, "mem": 1.5},
+}
+print(nested["limits"]["mem"])    # 1.5
+print(nested)                     # {"hosts": ["a", "b"], "limits": {"cpu": 2, "mem": 1.5}}
+
+# Keys: strings, ints, floats, bools, nil, bytes. 1, 1.0 and true are the same key.
+d = {1: "one", nil: "none", b"k": "bytes", 2.5: "float"}
+d[1.0] = "uno"
+d[true] = "yes"
+print(d)                          # {1: "yes", nil: "none", b"k": "bytes", 2.5: "float"}
+print(d[2.5], d[nil], d[b"k"])    # float none bytes
+print(0.1 + 0.2 in {0.3: 1})      # false (keys match exactly)
+print(0.1 + 0.2 == 0.3)           # true (== has a tolerance)
+
+# in, not in, truthiness, equality (order doesn't matter)
+print("db" in ports, "ftp" not in ports)     # true true
+print(bool({}), bool({"a": 1}))              # false true
+print({"a": 1, "b": 2} == {"b": 2, "a": 1})  # true
+print({"a": 1} == {"a": 2}, {"a": 1} != {})  # false true
+if not {}: print("empty is falsy")           # empty is falsy
+
+# Methods
+print(ports.get("db"), ports.get("ftp"), ports.get("ftp", 21))  # 5432 nil 21
+print(ports.keys())               # ["web", "db", "ssh"]
+print(ports.values())             # [8080, 5432, 22]
+print(ports.items())              # [["web", 8080], ["db", 5432], ["ssh", 22]]
+print(ports.pop("ssh"), ports.pop("ftp", "none"))  # 22 none
+print(ports)                      # {"web": 8080, "db": 5432}
+print(ports.setdefault("web", 1), ports.setdefault("dns", 53))  # 8080 53
+counts = {}
+for word in ["a", "b", "a", "c", "a"]:
+    counts[word] = counts.get(word, 0) + 1
+print(counts)                     # {"a": 3, "b": 1, "c": 1}
+c = counts.copy()
+c["a"] += 10
+print(counts["a"], c["a"])        # 3 13
+c.update({"z": 26, "b": 2})
+c.update([["y", 25]])
+print(c)                          # {"a": 13, "b": 2, "c": 1, "z": 26, "y": 25}
+c.clear()
+print(c, len(c))                  # {} 0
+
+# Looping goes over keys in insertion order; changing values is fine
+config = {"user": "root", "port": 22}
+for key in config:
+    print(key, config[key])       # user root / port 22
+for key in config:
+    config[key] = str(config[key]) + "!"
+print(config)                     # {"user": "root!", "port": "22!"}
+
+# Removing and re-adding keeps insertion order, and many keys work
+big = {}
+for i in range(1000):
+    big[i] = i * i
+for i in range(0, 1000, 2):
+    del big[i]
+print(len(big), big[999], 4 in big, 5 in big)  # 500 998001 false true
+big[0] = "back"
+print(list(big)[-1], len(big))    # 0 501
+
+# dict() and list()
+print(dict(), dict([["a", 1], ["b", 2]]), dict({"x": 1}))  # {} {"a": 1, "b": 2} {"x": 1}
+print(list(range(3)), list({"k": 1, "v": 2}), list())     # [0, 1, 2] ["k", "v"] []
+
+# Errors
+try:
+    ports["missing"]
+except KeyError as e:
+    print("KeyError:", e.message)          # KeyError: "missing"
+try:
+    ports[[1]] = 2
+except TypeError as e:
+    print(e.message)                       # A list can't be a dict key (use a string, number, bool or nil)
+try:
+    [1] in ports
+except TypeError as e:
+    print("TypeError")                     # TypeError
+try:
+    ports.pop("nope")
+except KeyError as e:
+    print("pop:", e.message)               # pop: "nope"
+try:
+    ports < ports
+except TypeError as e:
+    print(e.message)                       # Cannot order dict and dict
+try:
+    for key in config:
+        config["new"] = 1
+except RuntimeError as e:
+    print(e.message)                       # Dict changed size during iteration
+try:
+    dict([[1, 2, 3]])
+except TypeError as e:
+    print(e.message)                       # Dict items must be [key, value] pairs; item 0 isn't one
+
+# A dict that contains itself prints safely
+loop = {"name": "loop"}
+loop["self"] = loop
+print(loop)                                # {"name": "loop", "self": {...}}

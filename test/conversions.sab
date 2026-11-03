@@ -1,0 +1,73 @@
+# str()
+print(str(42), str(-1.5), str(10.0), str(true), str(nil))  # 42 -1.5 10.0 true nil
+print(str([1, "a", b"b"]), str({"k": "v"}))               # [1, "a", b"b"] {"k": "v"}
+print(str("text") == "text", str() == "")                  # true true
+print(str(ValueError), str(range(1, 5)))                   # ValueError range(1, 5)
+print("port " + str(8080))                                 # port 8080
+print(["tab\there", "quote\"", "new\nline"])               # ["tab\there", "quote\"", "new\nline"]
+
+# int()
+print(int(), int(7), int(true), int(3.9), int(-3.9))      # 0 7 1 3 -3
+print(int("42"), int("  -17\n"), int("+5"), int("1_000"))  # 42 -17 5 1000
+print(int("ff", 16), int("0xFF", 16), int("755", 8), int("1010", 2))  # 255 255 493 10
+print(int("0o755", 0), int("0x_1f", 0), int("0b11", 0), int("0", 0), int("00", 0))  # 493 31 3 0 0
+print(int("z", 36), int("-9223372036854775808"))           # 35 -9223372036854775808
+
+# float()
+print(float(), float(3), float(true), float(2.5))         # 0.0 3.0 1.0 2.5
+print(float("1.5"), float(" -2 "), float("1e3"), float(".5"), float("5."))  # 1.5 -2.0 1000.0 0.5 5.0
+print(float("1_000.25"), float("inf"), float("-Infinity"), float("nan"))     # 1000.25 inf -inf nan
+print(float("1e999"))                                       # inf
+
+# bool()
+print(bool(), bool(0), bool(0.0), bool(""), bool([]), bool({}), bool(nil))  # false false false false false false false
+print(bool(1), bool("0"), bool([0]), bool({"a": 0}))       # true true true true
+
+# Error messages can be any value now
+try:
+    raise ValueError(42)
+except ValueError as e:
+    print(e.message, e.message == "42")                     # 42 true
+try:
+    raise KeyError(["a", 1])
+except KeyError as e:
+    print(e)                                                # ["a", 1]
+
+# Conversion errors
+def show(f, x):
+    try:
+        f(x)
+    except Error as e:
+        print(e.kind.name + ": " + e.message)
+
+show(int, "abc")         # ValueError: Invalid literal for int() with base 10: "abc"
+show(int, "")            # ValueError: Invalid literal for int() with base 10: ""
+show(int, "1__0")        # ValueError: Invalid literal for int() with base 10: "1__0"
+show(int, "_1")          # ValueError: Invalid literal for int() with base 10: "_1"
+show(int, "1.5")         # ValueError: Invalid literal for int() with base 10: "1.5"
+show(int, "9223372036854775808")  # OverflowError: Integer overflow
+show(int, 1e300)         # OverflowError: Integer overflow
+show(int, float("nan"))  # ValueError: Cannot convert nan to int
+show(int, float("inf"))  # OverflowError: Cannot convert infinity to int
+show(int, [1])           # TypeError: int() can't convert a list
+show(float, "1.2.3")     # ValueError: Could not convert string to float: "1.2.3"
+show(float, "0x10")      # ValueError: Could not convert string to float: "0x10"
+show(float, "1_")        # ValueError: Could not convert string to float: "1_"
+show(float, "")          # ValueError: Could not convert string to float: ""
+show(float, nil)         # TypeError: float() can't convert a nil
+try:
+    int("010", 0)
+except ValueError as e:
+    print(e.message)     # Invalid literal for int() with base 0: "010"
+try:
+    int("12", 1)
+except ValueError as e:
+    print(e.message)     # int() base must be 0 or 2 to 36
+try:
+    int(12, 10)
+except TypeError as e:
+    print(e.message)     # int() with a base needs a string
+try:
+    int("9", 8)
+except ValueError as e:
+    print(e.message)     # Invalid literal for int() with base 8: "9"

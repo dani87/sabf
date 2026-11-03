@@ -198,6 +198,12 @@ static Expr *parse_number(Parser *P, bool negative) {
     return e;
 }
 
+// Python would make a tuple here. SABF has none yet, and a list in its place would behave
+// differently once tuples arrive, so only unpacking (a, b = b, a) accepts bare commas.
+static void SABF_NORETURN no_tuples(Parser *P) {
+    sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Tuples aren't supported yet; use a list, like [a, b]");
+}
+
 // Parses "(arg, ...)" after the opening parenthesis has been checked. Returns the argument
 // count and stores the array in *out.
 static int parse_args(Parser *P, Expr ***out) {
@@ -240,7 +246,9 @@ static Expr *parse_atom(Parser *P) {
             return e;
         case TOK_LPAREN:
             advance(P);
+            if (check(P, TOK_RPAREN)) no_tuples(P);
             e = parse_expression(P);
+            if (check(P, TOK_COMMA)) no_tuples(P);
             expect(P, TOK_RPAREN, "')'");
             return e;
         case TOK_LBRACKET: {
@@ -254,6 +262,22 @@ static Expr *parse_atom(Parser *P) {
             e = new_expr(P, EXPR_LIST, tok.line);
             e->as.list.items = (Expr **)items.items;
             e->as.list.count = items.count;
+            return e;
+        }
+        case TOK_LBRACE: {
+            advance(P);
+            Vec keys = {0}, values = {0};
+            while (!check(P, TOK_RBRACE)) {
+                vec_push(P, &keys, parse_expression(P));
+                expect(P, TOK_COLON, "':' after dict key");
+                vec_push(P, &values, parse_expression(P));
+                if (!match(P, TOK_COMMA)) break;
+            }
+            expect(P, TOK_RBRACE, "'}'");
+            e = new_expr(P, EXPR_DICT, tok.line);
+            e->as.dict.keys = (Expr **)keys.items;
+            e->as.dict.values = (Expr **)values.items;
+            e->as.dict.count = keys.count;
             return e;
         }
         case TOK_RESERVED:
@@ -500,8 +524,35 @@ static int augmented_op(Token tok) {
     }
 }
 
+// `first, b, c`: when a comma follows the first item, collects all of them into an EXPR_LIST
+// (a trailing comma is allowed). Otherwise returns `first` unchanged.
+static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser *)) {
+    if (!check(P, TOK_COMMA)) return first;
+    Vec items = {0};
+    vec_push(P, &items, first);
+    while (match(P, TOK_COMMA)) {
+        if (check(P, TOK_ASSIGN) || check(P, TOK_IN) || check(P, TOK_NEWLINE) || check(P, TOK_EOF)) break;
+        vec_push(P, &items, item(P));
+    }
+    Expr *e = new_expr(P, EXPR_LIST, first->line);
+    e->as.list.items = (Expr **)items.items;
+    e->as.list.count = items.count;
+    return e;
+}
+
+// Assignment targets: a name, x[i], or a list of targets to unpack into (a, [b, c] = ...).
+static void check_target(Parser *P, Expr *e, int line) {
+    if (e->kind == EXPR_VAR || e->kind == EXPR_INDEX) return;
+    if (e->kind != EXPR_LIST) sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
+    for (int i = 0; i < e->as.list.count; ++i) check_target(P, e->as.list.items[i], line);
+}
+
+static Expr *parse_target(Parser *P) {
+    return parse_postfix(P, parse_atom(P));  // stops before `in`, unlike parse_expression
+}
+
 // A statement that fits on one line: expression, assignment, pass, break, continue, return,
-// global, nonlocal. Consumes the end of the line.
+// global, nonlocal, del. Consumes the end of the line.
 static Stmt *parse_simple_statement(Parser *P) {
     int line = P->current.line;
     Stmt *st;
@@ -530,7 +581,27 @@ static Stmt *parse_simple_statement(Parser *P) {
             advance(P);
             st = new_stmt(P, STMT_RETURN, line);
             if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression(P);
+            if (check(P, TOK_COMMA)) no_tuples(P);
             break;
+        case TOK_DEL: {
+            advance(P);
+            st = new_stmt(P, STMT_DEL, line);
+            Expr *targets = parse_expression_list(P, parse_expression(P), parse_expression);
+            if (targets->kind == EXPR_LIST) {  // del a, b  (or del [a, b])
+                st->as.del.targets = targets->as.list.items;
+                st->as.del.count = targets->as.list.count;
+            } else {
+                st->as.del.targets = arena_alloc(P->S, sizeof(Expr *));
+                st->as.del.targets[0] = targets;
+                st->as.del.count = 1;
+            }
+            for (int i = 0; i < st->as.del.count; ++i) {
+                ExprKind kind = st->as.del.targets[i]->kind;
+                if (kind != EXPR_VAR && kind != EXPR_INDEX && kind != EXPR_SLICE)
+                    sabf_raise(P->S, ERR_SYNTAX, line, "Cannot delete this expression");
+            }
+            break;
+        }
         case TOK_GLOBAL:
         case TOK_NONLOCAL: {
             st = new_stmt(P, check(P, TOK_GLOBAL) ? STMT_GLOBAL : STMT_NONLOCAL, line);
@@ -544,17 +615,27 @@ static Stmt *parse_simple_statement(Parser *P) {
             break;
         }
         default: {
-            Expr *expr = parse_expression(P);
-            if (check(P, TOK_ASSIGN) || check(P, TOK_AUGASSIGN)) {
-                bool augmented = check(P, TOK_AUGASSIGN);
+            Expr *first = parse_expression(P);
+            Expr *expr = parse_expression_list(P, first, parse_expression);
+            if (check(P, TOK_AUGASSIGN)) {
                 if (expr->kind != EXPR_VAR && expr->kind != EXPR_INDEX)
                     sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
-                st = new_stmt(P, augmented ? STMT_AUGASSIGN : STMT_ASSIGN, line);
-                st->as.assign.op = augmented ? augmented_op(P->current) : 0;
+                st = new_stmt(P, STMT_AUGASSIGN, line);
+                st->as.assign.op = augmented_op(P->current);
                 advance(P);
                 st->as.assign.target = expr;
                 st->as.assign.value = parse_expression(P);
+            } else if (check(P, TOK_ASSIGN)) {
+                check_target(P, expr, line);
+                st = new_stmt(P, STMT_ASSIGN, line);
+                advance(P);
+                st->as.assign.target = expr;
+                Expr *value = parse_expression(P);
+                // a, b = b, a: the values form a list that is unpacked straight away
+                if (check(P, TOK_COMMA) && expr->kind != EXPR_LIST) no_tuples(P);
+                st->as.assign.value = parse_expression_list(P, value, parse_expression);
             } else {
+                if (expr != first) no_tuples(P);
                 st = new_stmt(P, STMT_EXPR, line);
                 st->as.expr = expr;
             }
@@ -620,7 +701,8 @@ static Stmt *parse_while(Parser *P) {
 static Stmt *parse_for(Parser *P) {
     Stmt *st = new_stmt(P, STMT_FOR, P->current.line);
     advance(P);
-    st->as.for_.target = name_expr(P);
+    st->as.for_.target = parse_expression_list(P, parse_target(P), parse_target);
+    check_target(P, st->as.for_.target, st->line);
     expect(P, TOK_IN, "'in'");
     st->as.for_.iterable = parse_expression(P);
     P->loop_depth++;

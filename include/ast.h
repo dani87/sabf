@@ -12,7 +12,8 @@
 
 typedef enum {
     EXPR_INT, EXPR_FLOAT, EXPR_STRING, EXPR_BYTES, EXPR_BOOL, EXPR_NIL,
-    EXPR_LIST,      // [a, b, ...]
+    EXPR_LIST,      // [a, b, ...]; also an unpacking target (a, b = ...) and its values
+    EXPR_DICT,      // {k: v, ...}
     EXPR_VAR,       // a name, before resolve.c turns it into EXPR_GLOBAL or EXPR_LOCAL
     EXPR_GLOBAL,    // global variable, by slot
     EXPR_LOCAL,     // function variable: `depth` environments up, at `index`
@@ -38,6 +39,7 @@ struct Expr {
         double  f;
         struct { const char *chars; size_t len; } str;                   // STRING, BYTES (decoded)
         struct { Expr **items; int count; } list;
+        struct { Expr **keys; Expr **values; int count; } dict;
         struct { const char *name; int slot; int depth; int index; } var; // VAR, GLOBAL, LOCAL
         struct { int op; Expr *operand; } unary;                         // op is a TokenType
         struct { int op; Expr *left, *right; } binary;                   // BINARY, LOGICAL
@@ -71,7 +73,7 @@ typedef struct FuncDecl {
 typedef enum {
     STMT_EXPR, STMT_ASSIGN, STMT_AUGASSIGN, STMT_IF, STMT_WHILE, STMT_FOR,
     STMT_BREAK, STMT_CONTINUE, STMT_PASS, STMT_RETURN, STMT_DEF, STMT_GLOBAL, STMT_NONLOCAL,
-    STMT_TRY, STMT_RAISE
+    STMT_TRY, STMT_RAISE, STMT_DEL
 } StmtKind;
 
 typedef struct {
@@ -92,6 +94,7 @@ struct Stmt {
         struct { Expr *target; Expr *iterable; Block body; } for_;
         struct { Expr *target; FuncDecl *decl; } def;
         struct { const char **names; int count; } names;                  // GLOBAL, NONLOCAL
+        struct { Expr **targets; int count; } del;
         struct { Block body; ExceptClause *handlers; int handler_count; Block *finally_block; } try_;
     } as;
 };
