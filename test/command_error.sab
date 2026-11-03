@@ -1,0 +1,4 @@
+# An uncaught CommandError stops the script.
+print("before")
+run("sh", "-c", "echo oops >&2; exit 4")
+print("never printed")

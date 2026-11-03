@@ -1508,8 +1508,8 @@ static void define_native(SabfState *S, const char *name, NativeFn fn) {
     define_global(S, name, make_native(S, name, fn));
 }
 
-// A built-in with keyword parameters (see bind_keywords).
-static void define_native_kw(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
+// A built-in with keyword parameters (see bind_keywords), or none when params is NULL.
+void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
                              bool variadic) {
     Value v = make_native(S, name, fn);
     AS_NATIVE(v)->params = params;
@@ -1521,7 +1521,8 @@ static void define_native_kw(SabfState *S, const char *name, NativeFn fn, const 
 static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
-        "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "SyntaxError",
+        "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "CommandError",
+        "TimeoutError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {
         ObjKind *kind = (ObjKind *)alloc_obj(S, sizeof(ObjKind), VAL_KIND);
@@ -1557,13 +1558,14 @@ void define_builtins(SabfState *S) {
     define_sys(S);
     static const char *const print_params[] = {"sep", "end"};
     static const char *const int_params[] = {NULL, "base"};  // int(x, base=10): x is positional-only
-    define_native_kw(S, "print", native_print, print_params, 2, true);
+    define_builtin(S, "print", native_print, print_params, 2, true);
     define_native(S, "len", native_len);
     define_native(S, "range", native_range);
     define_native(S, "str", native_str);
-    define_native_kw(S, "int", native_int, int_params, 2, false);
+    define_builtin(S, "int", native_int, int_params, 2, false);
     define_native(S, "float", native_float);
     define_native(S, "bool", native_bool);
     define_native(S, "list", native_list);
     define_native(S, "dict", native_dict);
+    define_process(S);
 }

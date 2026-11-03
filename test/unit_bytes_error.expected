@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: '0.3KiB' isn't a whole number of bytes on line 3
+[exit 1]

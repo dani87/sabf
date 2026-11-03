@@ -1,0 +1,10 @@
+# Duration and size literals: durations are seconds, sizes are bytes.
+print(30s, 5m, 2h, 7d, 1w)            # 30 300 7200 604800 604800
+print(500ms, 1ms, 1.5h, -5s)          # 0.5 0.001 5400.0 -5
+print(1B, 0B, 5KB, 5MB, 5GB, 1TB)     # 1 0 5000 5000000 5000000000 1000000000000
+print(512KiB, 1MiB, 4GiB, 1TiB)       # 524288 1048576 4294967296 1099511627776
+print(1.5KiB, 1.1MB, 2.5GB, 1e3KB)    # 1536 1100000 2500000000 1000000: exact, always ints
+print(1GiB // 4KiB, 90s / 1m)         # 262144 1.5
+timeout = 2m
+if timeout > 90s:
+    print("long timeout")             # long timeout

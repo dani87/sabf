@@ -1,0 +1,3 @@
+# Units are case-sensitive: 5kb is not 5KB.
+print("never printed")
+x = 5kb

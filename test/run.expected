@@ -1,0 +1,36 @@
+["hello world 42 1.5\n"] 0 true
+["echo", "hello world", "42", "1.5"]
+[a b][it's][c;d][$HOME]
+["out\n", "err\n"] 3 false
+-9 false
+true
+line 1
+line 2
+3
+1000000
+5
+/
+hi
+hi there
+unset
+gone
+unset
+stream=true writes straight to stdout
+x
+true
+CommandError: "sh -c 'echo progress; echo '\''disk full'\'' >&2; exit 2'" failed with exit code 2: disk full
+CommandError: Command not found: "no-such-command-sabf"
+CommandError: Can't run "pwd" in /no/such/dir: No such file or directory
+CommandError: "sh -c 'echo partial >&2; kill -9 $$'" was killed by signal 9: partial
+TimeoutError: "sleep 5" timed out after 0.2s
+TimeoutError: "sleep 5" timed out after 0.2s
+TypeError: env["PORT"] must be a string, not int
+ValueError: Invalid environment variable name "A=B"
+TypeError: run() needs a command
+TypeError: run() arguments must be strings or numbers, not nil
+ValueError: run() argument contains a NUL character
+TypeError: run() input must be a string or bytes, not int
+ValueError: run() timeout must be positive
+ValueError: sleep() length must be non-negative
+TypeError: run() got an unexpected keyword argument 'shell'
+CommandError TimeoutError

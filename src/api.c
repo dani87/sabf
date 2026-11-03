@@ -67,6 +67,7 @@ SabfState *sabf_new(void) {
 
     S->handling.type = VAL_NIL;
     S->args.type = VAL_NIL;
+    S->env.type = VAL_NIL;
     seed_hash(S);
 
     jmp_buf on_error;
