@@ -74,7 +74,7 @@ static void mark_obj(SabfState *S, Obj *obj) {
     // only these reference other objects
     if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
         obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
-        obj->type != VAL_DICT) return;
+        obj->type != VAL_DICT && obj->type != VAL_PATTERN && obj->type != VAL_MATCH) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -132,6 +132,12 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_NAMESPACE:
             sabf_realloc(S, obj, sizeof(ObjNamespace) + sizeof(Value) * ((ObjNamespace *)obj)->count, 0);
             break;
+        case VAL_PATTERN:
+            sabf_realloc(S, obj, sizeof(ObjPattern) + ((ObjPattern *)obj)->size, 0);
+            break;
+        case VAL_MATCH:
+            sabf_realloc(S, obj, sizeof(ObjMatch) + sizeof(size_t) * (size_t)((ObjMatch *)obj)->ncap, 0);
+            break;
         default:
             break;
     }
@@ -146,6 +152,7 @@ void sabf_collect(SabfState *S) {
     mark_value(S, S->handling);
     mark_value(S, S->args);
     mark_value(S, S->env);
+    for (int i = 0; i < RE_CACHE_SIZE; ++i) mark_value(S, S->re_cache[i]);
     for (int i = 0; i < ERR_COUNT; ++i)
         if (S->kinds[i]) mark_obj(S, &S->kinds[i]->obj);
 
@@ -171,6 +178,11 @@ void sabf_collect(SabfState *S) {
                 mark_value(S, d->entries[i].key);  // removed entries are VAL_UNDEF, skipped
                 mark_value(S, d->entries[i].value);
             }
+        } else if (obj->type == VAL_PATTERN) {
+            mark_value(S, ((ObjPattern *)obj)->source);
+        } else if (obj->type == VAL_MATCH) {
+            mark_value(S, ((ObjMatch *)obj)->string);
+            mark_value(S, ((ObjMatch *)obj)->pattern);
         } else if (obj->type == VAL_ERROR) {
             ObjError *err = (ObjError *)obj;
             mark_obj(S, &err->kind->obj);

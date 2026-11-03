@@ -181,6 +181,8 @@ const char *value_type_to_string(ValueType type) {
         case VAL_ERROR:  return "error";
         case VAL_NAMESPACE: return "namespace";
         case VAL_DICT:   return "dict";
+        case VAL_PATTERN: return "pattern";
+        case VAL_MATCH:  return "match";
         default:         return "unknown";
     }
 }
@@ -234,7 +236,12 @@ int values_equal(Value a, Value b) {
         case VAL_KIND:
         case VAL_ERROR:
         case VAL_NAMESPACE:
+        case VAL_MATCH:
             return a.as.obj == b.as.obj;
+        case VAL_PATTERN:  // same text and flags, as in Python
+            return values_equal(AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
+                   AS_PATTERN(a)->source.type == AS_PATTERN(b)->source.type &&
+                   AS_PATTERN(a)->given_flags == AS_PATTERN(b)->given_flags;
         case VAL_RANGE: {
             ObjRange *x = AS_RANGE(a), *y = AS_RANGE(b);
             return x->start == y->start && x->stop == y->stop && x->step == y->step;
@@ -410,10 +417,10 @@ static void append_cstr(SabfState *S, const char *s) {
 }
 
 // Quoted, with escapes, as in the source: "a\nb", b"\x00\xff". Strings keep UTF-8 as is.
-static void append_quoted(SabfState *S, const ObjString *str, bool bytes) {
+void append_quoted(SabfState *S, const char *s, size_t len, bool bytes) {
     append_cstr(S, bytes ? "b\"" : "\"");
-    for (size_t i = 0; i < str->len; ++i) {
-        unsigned char c = (unsigned char)str->chars[i];
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
         char esc[8];
         switch (c) {
             case '"':  append_cstr(S, "\\\""); break;
@@ -457,11 +464,11 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             append_cstr(S, "nil");
             return;
         case VAL_STRING:
-            if (repr) append_quoted(S, AS_STRING(v), false);
+            if (repr) append_quoted(S, AS_STRING(v)->chars, AS_STRING(v)->len, false);
             else scratch_append(S, AS_STRING(v)->chars, AS_STRING(v)->len);
             return;
         case VAL_BYTES:
-            append_quoted(S, AS_STRING(v), true);
+            append_quoted(S, AS_STRING(v)->chars, AS_STRING(v)->len, true);
             return;
         case VAL_LIST:
         case VAL_DICT: {
@@ -514,6 +521,10 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             return;
         case VAL_ERROR:
             format_inner(S, AS_ERROR(v)->message, repr, guard);
+            return;
+        case VAL_PATTERN:
+        case VAL_MATCH:
+            format_regex(S, v);
             return;
         case VAL_NAMESPACE:
             append_cstr(S, "<namespace ");

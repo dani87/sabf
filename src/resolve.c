@@ -195,6 +195,9 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             resolve_expr(S, scope, e->as.method.object);
             for (int i = 0; i < e->as.method.argc + e->as.method.kwcount; ++i)
                 resolve_expr(S, scope, e->as.method.args[i]);
+            if (S->re_check_slot >= 0 && e->as.method.object->kind == EXPR_GLOBAL &&
+                e->as.method.object->as.var.slot == S->re_check_slot)
+                re_check_call(S, e, S->re_check_slot);
             break;
         case EXPR_ATTR:
             resolve_expr(S, scope, e->as.attr.object);
@@ -293,6 +296,67 @@ static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl) {
     decl->local_count = scope.locals.count;
 }
 
+// Whether the script might rebind the global `re` (conservatively: any assignment to that name,
+// anywhere, or `global re`), in which case re.f("literal") can't be checked in advance.
+static bool target_is(const Expr *target, const char *name) {
+    if (target->kind == EXPR_LIST) {
+        for (int i = 0; i < target->as.list.count; ++i)
+            if (target_is(target->as.list.items[i], name)) return true;
+        return false;
+    }
+    return target->kind == EXPR_VAR && strcmp(target->as.var.name, name) == 0;
+}
+
+static bool assigns(const Block *block, const char *name) {
+    for (int i = 0; i < block->count; ++i) {
+        const Stmt *st = block->stmts[i];
+        switch (st->kind) {
+            case STMT_ASSIGN:
+            case STMT_AUGASSIGN:
+                if (target_is(st->as.assign.target, name)) return true;
+                break;
+            case STMT_DEF:
+                if (target_is(st->as.def.target, name) || assigns(&st->as.def.decl->body, name)) return true;
+                break;
+            case STMT_DEL:
+                for (int j = 0; j < st->as.del.count; ++j)
+                    if (target_is(st->as.del.targets[j], name)) return true;
+                break;
+            case STMT_GLOBAL:
+                for (int j = 0; j < st->as.names.count; ++j)
+                    if (strcmp(st->as.names.names[j], name) == 0) return true;
+                break;
+            case STMT_FOR:
+                if (target_is(st->as.for_.target, name) || assigns(&st->as.for_.body, name)) return true;
+                break;
+            case STMT_WHILE:
+                if (assigns(&st->as.while_.body, name)) return true;
+                break;
+            case STMT_IF:
+                for (int j = 0; j < st->as.if_.count; ++j)
+                    if (assigns(&st->as.if_.blocks[j], name)) return true;
+                if (st->as.if_.else_block && assigns(st->as.if_.else_block, name)) return true;
+                break;
+            case STMT_TRY:
+                if (assigns(&st->as.try_.body, name)) return true;
+                for (int j = 0; j < st->as.try_.handler_count; ++j) {
+                    const ExceptClause *h = &st->as.try_.handlers[j];
+                    if ((h->target && target_is(h->target, name)) || assigns(&h->body, name)) return true;
+                }
+                if (st->as.try_.finally_block && assigns(st->as.try_.finally_block, name)) return true;
+                break;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
 void resolve_program(SabfState *S, Program *program) {
+    int slot = global_slot(S, "re", 2);
+    Value re = S->globals[slot];
+    bool check = re.type == VAL_NAMESPACE && strcmp(AS_NAMESPACE(re)->name, "re") == 0 && !assigns(&program->body, "re");
+    S->re_check_slot = check ? slot : -1;
     resolve_block(S, NULL, &program->body);
+    S->re_check_slot = -1;
 }

@@ -1,0 +1,2 @@
+# An uncaught JSON error gives the position in the JSON and the script line.
+config = json.parse('{"port": 80,\n "port": 8080}')    # ValueError: json.parse: duplicate key "port" (JSON line 2, column 2)
