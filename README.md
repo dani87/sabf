@@ -25,6 +25,20 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ---
 
+## Install
+
+Each release has a static binary for Linux on x86_64 and aarch64 (about 260 and 330 KB, no dependencies), with a `SHA256SUMS` file:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+install -m 755 sabf-linux-x86_64 /usr/local/bin/sabf
+sabf --version
+```
+
+To build from source, run `make` (any C99 compiler) and then `make test`.
+
+---
+
 ## How It’s Built
 
 SABF is developed through a collaborative process where Daniel Smilevski defines the behavior, architecture, and feature requirements of the language, and AI models are used as implementation assistants. Daniel directs development by reviewing AI-generated suggestions, validating correctness, and integrating working solutions into the codebase. 
