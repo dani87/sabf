@@ -3,9 +3,13 @@
 
 // Tests for the embedding API in include/sabf.h. Built and run by `make test`.
 
+#define _POSIX_C_SOURCE 200809L  // waitpid
+
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include "sabf.h"
 
 static int failures = 0;
@@ -38,6 +42,17 @@ static void test_syntax_error_runs_nothing(void) {
     SabfState *S = sabf_new();
     CHECK(sabf_run(S, "a = 1\nb = (2 +") == SABF_ERROR);
     CHECK(sabf_run(S, "c = a") == SABF_ERROR);  // line 1 of the failed script never ran
+    sabf_free(S);
+}
+
+// A command's output counts against the memory limit; the command is stopped and reaped.
+static void test_command_output_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 256 * 1024);
+    CHECK(sabf_run(S, "r = run(\"head\", \"-c\", 10000000, \"/dev/zero\")") == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: the command's output exceeded") != NULL);
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);  // no child left behind
+    CHECK(sabf_run(S, "r = run(\"echo\", \"still works\")\nif r.out != \"still works\\n\": boom()") == SABF_OK);
     sabf_free(S);
 }
 
@@ -90,6 +105,7 @@ int main(void) {
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();
     test_memory_limit();
+    test_command_output_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();
     if (failures) {

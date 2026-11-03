@@ -1,0 +1,4 @@
+before
+[stderr]
+CommandError: "sh -c 'echo oops >&2; exit 4'" failed with exit code 4: oops on line 3
+[exit 1]

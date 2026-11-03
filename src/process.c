@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+
+// Running commands: run(), sleep() and the env dict. Commands never go through a shell: each
+// argument of run() is exactly one argv entry, so spaces and quotes in values can't split or
+// inject anything.
+
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "lang.h"
+
+extern char **environ;
+
+#define WRITE_CHUNK    65536
+#define COMMAND_SHOWN 200   // characters of the command shown in error messages
+#define STDERR_SHOWN  300   // bytes of the last stderr line shown in a CommandError
+
+static Value object_value(Obj *obj, ValueType type) {
+    Value v;
+    v.type = type;
+    v.as.obj = obj;
+    return v;
+}
+
+// Copies the first len bytes of S->scratch into a new bytes object.
+static Value scratch_to_bytes(SabfState *S, size_t len) {
+    ObjString *block = new_string(S, VAL_BYTES, len, len);
+    if (len) memcpy(block->chars, S->scratch, len);
+    return object_value(&block->obj, VAL_BYTES);
+}
+
+// ---- the env dict ----
+
+void define_env(SabfState *S) {
+    S->env = new_dict(S);
+    for (char **e = environ; e && *e; ++e) {
+        const char *eq = strchr(*e, '=');
+        if (!eq || eq == *e) continue;
+        push(S, make_string(S, *e, (size_t)(eq - *e)));
+        push(S, make_string(S, eq + 1, strlen(eq + 1)));
+        dict_set(S, AS_DICT(S->env), S->stack[S->sp - 2], S->stack[S->sp - 1], 0);
+        pop(S, 2);
+    }
+    define_global(S, "env", S->env);
+}
+
+// Writes "NAME=value\0" for each variable into a bytes object: the env dict with run(env=...)
+// applied on top (nil removes a variable). Sets *count.
+static Value env_block(SabfState *S, Value overrides, int *count, int line) {
+    int base = S->sp;
+    ObjDict *d = AS_DICT(S->env);
+    if (overrides.type != VAL_NIL) {
+        push(S, dict_copy(S, d));
+        d = AS_DICT(S->stack[base]);
+        ObjDict *o = AS_DICT(overrides);
+        for (int i = 0; i < o->used; ++i) {
+            DictEntry *entry = &o->entries[i];
+            if (entry->key.type == VAL_UNDEF) continue;
+            if (entry->value.type == VAL_NIL) dict_remove(S, d, entry->key, NULL);
+            else dict_set(S, d, entry->key, entry->value, line);
+        }
+    }
+    scratch_reset(S);
+    *count = 0;
+    for (int i = 0; i < d->used; ++i) {
+        DictEntry *entry = &d->entries[i];
+        if (entry->key.type == VAL_UNDEF) continue;
+        if (entry->key.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "Environment variable names must be strings, not %s",
+                       value_type_to_string(entry->key.type));
+        ObjString *name = AS_STRING(entry->key);
+        if (name->len == 0 || memchr(name->chars, '=', name->len) || memchr(name->chars, '\0', name->len))
+            sabf_raise(S, ERR_VALUE, line, "Invalid environment variable name \"%.100s\"", name->chars);
+        if (entry->value.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "env[\"%.100s\"] must be a string, not %s", name->chars,
+                       value_type_to_string(entry->value.type));
+        ObjString *value = AS_STRING(entry->value);
+        if (memchr(value->chars, '\0', value->len))
+            sabf_raise(S, ERR_VALUE, line, "env[\"%.100s\"] contains a NUL character", name->chars);
+        scratch_append(S, name->chars, name->len);
+        scratch_append(S, "=", 1);
+        scratch_append(S, value->chars, value->len + 1);  // with the terminating NUL
+        (*count)++;
+    }
+    Value block = scratch_to_bytes(S, S->scratch_len);
+    S->sp = base;
+    return block;
+}
+
+// ---- run() ----
+
+enum { OPT_CHECK, OPT_STREAM, OPT_INPUT, OPT_CWD, OPT_ENV, OPT_TIMEOUT, OPT_COUNT };
+static const char *const run_params[OPT_COUNT] = {"check", "stream", "input", "cwd", "env", "timeout"};
+
+// Appends one argument, NUL-terminated, to S->scratch.
+static void add_arg(SabfState *S, Value v, int *count, int line) {
+    if (v.type == VAL_STRING || v.type == VAL_BYTES) {
+        ObjString *s = AS_STRING(v);
+        if (memchr(s->chars, '\0', s->len)) sabf_raise(S, ERR_VALUE, line, "run() argument contains a NUL character");
+        scratch_append(S, s->chars, s->len);
+    } else if (v.type == VAL_INT || v.type == VAL_FLOAT) {
+        format_value(S, v, false);
+    } else {
+        sabf_raise(S, ERR_TYPE, line, "run() arguments must be strings or numbers, not %s",
+                   value_type_to_string(v.type));
+    }
+    scratch_append(S, "", 1);
+    (*count)++;
+}
+
+// The command as shell-quoted text, so it can be pasted into a terminal; long ones are cut off.
+static void command_text(const char *args, int count, char *out, size_t size) {
+    size_t n = 0;
+    out[0] = '\0';
+    for (int i = 0; i < count && n + 4 < size; ++i) {
+        const char *a = args;
+        args += strlen(args) + 1;
+        bool plain = *a != '\0';
+        for (const char *p = a; *p; ++p)
+            if (!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-", *p))
+                plain = false;
+        if (i > 0) out[n++] = ' ';
+        if (!plain) out[n++] = '\'';
+        for (const char *p = a; *p && n + 5 < size; ++p) {
+            if (*p == '\'' && !plain) {
+                if (n + 8 >= size) break;
+                memcpy(out + n, "'\\''", 4);
+                n += 4;
+            } else {
+                out[n++] = *p;
+            }
+        }
+        if (!plain) out[n++] = '\'';
+        out[n] = '\0';
+    }
+    if (n + 4 >= size) strcpy(out + size - 4, "...");
+}
+
+typedef struct {
+    pid_t pid;
+    int   in, out, err;      // our ends of the child's pipes, or -1
+    bool  sigpipe_saved;
+    struct sigaction old_sigpipe;
+} Child;
+
+static void close_fd(int *fd) {
+    if (*fd >= 0) {
+        close(*fd);
+        *fd = -1;
+    }
+}
+
+static void restore_sigpipe(Child *c) {
+    if (c->sigpipe_saved) {
+        sigaction(SIGPIPE, &c->old_sigpipe, NULL);
+        c->sigpipe_saved = false;
+    }
+}
+
+// Before raising an error: closes our pipe ends, kills the child and waits for it.
+static void abandon(Child *c) {
+    close_fd(&c->in);
+    close_fd(&c->out);
+    close_fd(&c->err);
+    restore_sigpipe(c);
+    if (c->pid > 0) {
+        kill(c->pid, SIGKILL);
+        while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
+        c->pid = 0;
+    }
+}
+
+static double now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+// Milliseconds until the deadline (0 = none), for poll(); -1 waits forever.
+static int wait_ms(double deadline) {
+    if (deadline == 0) return -1;
+    double left = (deadline - now()) * 1000;
+    return left <= 0 ? 0 : left > 60000 ? 60000 : (int)left + 1;
+}
+
+static void SABF_NORETURN timed_out(SabfState *S, Child *c, const char *cmd, double timeout, int line) {
+    abandon(c);
+    sabf_raise(S, ERR_TIMEOUT, line, "\"%s\" timed out after %gs", cmd, timeout);
+}
+
+// Makes sure the output buffer at S->stack[slot] has room for more, doubling it when full.
+// Checks the memory limit itself, so the child can be stopped before the error is raised.
+static ObjString *reserve(SabfState *S, int slot, size_t used, Child *c, int line) {
+    ObjString *buf = AS_STRING(S->stack[slot]);
+    if (used < buf->len) return buf;
+    if (buf->len > SIZE_MAX / 4) {
+        abandon(c);
+        sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    }
+    size_t cap = buf->len ? buf->len * 2 : 4096;
+    size_t need = sizeof(ObjString) + cap + 1;
+    if (S->memory_limit && S->bytes_allocated + need > S->memory_limit) {
+        sabf_collect(S);
+        if (S->bytes_allocated + need > S->memory_limit) {
+            abandon(c);
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: the command's output exceeded the %zu byte limit",
+                       S->memory_limit);
+        }
+    }
+    ObjString *bigger = new_string(S, VAL_BYTES, cap, cap);
+    memcpy(bigger->chars, buf->chars, used);
+    S->stack[slot] = object_value(&bigger->obj, VAL_BYTES);
+    return bigger;
+}
+
+// The last non-empty line of the command's stderr, for the CommandError message.
+static void last_line(const char *s, size_t len, char *out, size_t size) {
+    while (len > 0 && strchr(" \t\r\n", s[len - 1])) len--;
+    size_t start = len;
+    while (start > 0 && s[start - 1] != '\n') start--;
+    while (start < len && strchr(" \t", s[start])) start++;
+    size_t n = len - start < size - 1 ? len - start : size - 1;
+    memcpy(out, s + start, n);
+    out[n] = '\0';
+}
+
+enum { STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
+
+// In the child after fork(): only async-signal-safe calls from here to exec.
+static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bool stream, const char *cwd,
+                                      char **argv, char **envp) {
+    int report[2] = {STAGE_STDIN, 0};
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigaction(SIGPIPE, &dfl, NULL);  // ignored handlers survive exec; commands expect the default
+    if (in < 0 && !stream) in = open("/dev/null", O_RDONLY);
+    if ((in >= 0 && dup2(in, 0) < 0) || (!stream && (dup2(out, 1) < 0 || dup2(err, 2) < 0))) goto fail;
+    report[0] = STAGE_CWD;
+    if (cwd && chdir(cwd) != 0) goto fail;
+    report[0] = STAGE_EXEC;
+    environ = envp;
+    execvp(argv[0], argv);
+fail:
+    report[1] = errno;
+    ssize_t ignored = write(stage_fd, report, sizeof(report));
+    (void)ignored;
+    _exit(127);
+}
+
+static bool make_pipe(int fds[2]) {
+    if (pipe(fds) != 0) return false;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return true;
+}
+
+// run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil). The keyword
+// slots follow the arguments.
+static Value native_run(SabfState *S, int argc, Value *args, int line) {
+    Value *opt = args + argc;
+    bool check = opt[OPT_CHECK].type == VAL_NIL || is_truthy(opt[OPT_CHECK]);
+    bool stream = is_truthy(opt[OPT_STREAM]);
+    Value input = opt[OPT_INPUT], cwd = opt[OPT_CWD], env = opt[OPT_ENV], timeout = opt[OPT_TIMEOUT];
+    if (input.type != VAL_NIL && input.type != VAL_STRING && input.type != VAL_BYTES)
+        sabf_raise(S, ERR_TYPE, line, "run() input must be a string or bytes, not %s", value_type_to_string(input.type));
+    if (cwd.type != VAL_NIL && cwd.type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "run() cwd must be a string, not %s", value_type_to_string(cwd.type));
+    if (cwd.type == VAL_STRING && memchr(AS_STRING(cwd)->chars, '\0', AS_STRING(cwd)->len))
+        sabf_raise(S, ERR_VALUE, line, "run() cwd contains a NUL character");
+    if (env.type != VAL_NIL && env.type != VAL_DICT)
+        sabf_raise(S, ERR_TYPE, line, "run() env must be a dict, not %s", value_type_to_string(env.type));
+    double seconds = 0;
+    if (timeout.type != VAL_NIL) {
+        if (timeout.type != VAL_INT && timeout.type != VAL_FLOAT)
+            sabf_raise(S, ERR_TYPE, line, "run() timeout must be a number of seconds, not %s",
+                       value_type_to_string(timeout.type));
+        seconds = as_float(timeout);
+        if (!(seconds > 0) || seconds > 1e9) sabf_raise(S, ERR_VALUE, line, "run() timeout must be positive");
+    }
+
+    // The arguments and the environment, as NUL-terminated strings in two bytes objects.
+    int base = S->sp, nargs = 0, nenv = 0;
+    scratch_reset(S);
+    for (int i = 0; i < argc; ++i) {
+        if (args[i].type == VAL_LIST) {
+            ObjList *lst = AS_LIST(args[i]);
+            for (int j = 0; j < lst->count; ++j) add_arg(S, lst->items[j], &nargs, line);
+        } else {
+            add_arg(S, args[i], &nargs, line);
+        }
+    }
+    if (nargs == 0) sabf_raise(S, ERR_TYPE, line, "run() needs a command");
+    push(S, scratch_to_bytes(S, S->scratch_len));
+    push(S, env_block(S, env, &nenv, line));
+    const char *arg_text = AS_STRING(S->stack[base])->chars, *env_text = AS_STRING(S->stack[base + 1])->chars;
+    char cmd[COMMAND_SHOWN + 4];
+    command_text(arg_text, nargs, cmd, sizeof(cmd));
+    push(S, object_value(&new_string(S, VAL_BYTES, 0, 0)->obj, VAL_BYTES));  // stdout, at base + 2
+    push(S, S->stack[base + 2]);                                             // stderr, at base + 3
+
+    // argv and envp point into those, from the scratch buffer (owned by S, so nothing leaks).
+    scratch_reset(S);
+    char **argv = (char **)(void *)scratch_extend(S, sizeof(char *) * (size_t)(nargs + nenv + 2));
+    char **envp = argv + nargs + 1;
+    for (int i = 0; i < nargs; ++i, arg_text += strlen(arg_text) + 1) argv[i] = (char *)arg_text;
+    for (int i = 0; i < nenv; ++i, env_text += strlen(env_text) + 1) envp[i] = (char *)env_text;
+    argv[nargs] = envp[nenv] = NULL;
+
+    // From here on, nothing raises until abandon() has cleaned up.
+    Child c;
+    memset(&c, 0, sizeof(c));
+    c.in = c.out = c.err = -1;
+    int report[2] = {-1, -1}, in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    bool feed = input.type != VAL_NIL;
+    bool ok = make_pipe(report) && (!feed || make_pipe(in)) && (stream || (make_pipe(out) && make_pipe(err)));
+    fflush(stdout);
+    fflush(stderr);
+    if (ok) c.pid = fork();
+    if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream,
+                                      cwd.type == VAL_STRING ? AS_STRING(cwd)->chars : NULL, argv, envp);
+    int saved = errno;
+    close_fd(&report[1]);
+    close_fd(&in[0]);
+    close_fd(&out[1]);
+    close_fd(&err[1]);
+    c.in = in[1];
+    c.out = out[0];
+    c.err = err[0];
+    if (!ok || c.pid < 0) {
+        c.pid = 0;
+        close_fd(&report[0]);
+        abandon(&c);
+        sabf_raise(S, ERR_COMMAND, line, "Can't start \"%s\": %s", cmd, strerror(saved));
+    }
+
+    // The child reports a failure before exec through `report`; on success exec closes it.
+    int failure[2];
+    ssize_t got;
+    while ((got = read(report[0], failure, sizeof(failure))) < 0 && errno == EINTR) {}
+    close_fd(&report[0]);
+    if (got == (ssize_t)sizeof(failure)) {
+        abandon(&c);
+        if (failure[0] == STAGE_EXEC && failure[1] == ENOENT)
+            sabf_raise(S, ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
+        if (failure[0] == STAGE_CWD)
+            sabf_raise(S, ERR_COMMAND, line, "Can't run \"%s\" in %s: %s", cmd, AS_STRING(cwd)->chars,
+                       strerror(failure[1]));
+        sabf_raise(S, ERR_COMMAND, line, "Can't run \"%s\": %s", cmd, strerror(failure[1]));
+    }
+
+    // Feed the input and collect the output, all at once so no pipe can fill up and block.
+    double deadline = seconds > 0 ? now() + seconds : 0;
+    const char *in_data = feed ? AS_STRING(input)->chars : NULL;
+    size_t in_left = feed ? AS_STRING(input)->len : 0, used[2] = {0, 0};
+    if (feed) {
+        struct sigaction ignore;
+        memset(&ignore, 0, sizeof(ignore));
+        ignore.sa_handler = SIG_IGN;
+        c.sigpipe_saved = sigaction(SIGPIPE, &ignore, &c.old_sigpipe) == 0;
+        fcntl(c.in, F_SETFL, fcntl(c.in, F_GETFL) | O_NONBLOCK);
+        if (in_left == 0) close_fd(&c.in);
+    }
+    while (c.in >= 0 || c.out >= 0 || c.err >= 0) {
+        struct pollfd fds[3];
+        int n = 0, which[3];
+        if (c.in >= 0) { fds[n].fd = c.in; fds[n].events = POLLOUT; which[n++] = 0; }
+        if (c.out >= 0) { fds[n].fd = c.out; fds[n].events = POLLIN; which[n++] = 1; }
+        if (c.err >= 0) { fds[n].fd = c.err; fds[n].events = POLLIN; which[n++] = 2; }
+        int ready = poll(fds, (nfds_t)n, wait_ms(deadline));
+        if (ready < 0 && errno != EINTR) break;
+        if (deadline != 0 && now() >= deadline) timed_out(S, &c, cmd, seconds, line);
+        for (int i = 0; ready > 0 && i < n; ++i) {
+            if (!fds[i].revents) continue;
+            if (which[i] == 0) {
+                ssize_t w = write(c.in, in_data, in_left < WRITE_CHUNK ? in_left : WRITE_CHUNK);
+                if (w > 0) {
+                    in_data += w;
+                    in_left -= (size_t)w;
+                }
+                if (in_left == 0 || (w < 0 && errno != EAGAIN && errno != EINTR)) close_fd(&c.in);
+            } else {
+                int k = which[i] - 1, *fd = k == 0 ? &c.out : &c.err;
+                ObjString *buf = reserve(S, base + 2 + k, used[k], &c, line);
+                ssize_t r = read(*fd, buf->chars + used[k], buf->len - used[k]);
+                if (r > 0) used[k] += (size_t)r;
+                else if (r == 0 || (errno != EAGAIN && errno != EINTR)) close_fd(fd);
+            }
+        }
+    }
+    close_fd(&c.in);  // only still open if poll() failed
+    close_fd(&c.out);
+    close_fd(&c.err);
+    restore_sigpipe(&c);
+
+    // Wait for the child to exit (it may outlive its pipes, or have none with stream=true).
+    int status = 0;
+    for (double pause = 0.001;;) {
+        pid_t r = waitpid(c.pid, &status, deadline != 0 ? WNOHANG : 0);
+        if (r == c.pid) break;
+        if (r < 0 && errno != EINTR) {
+            c.pid = 0;
+            sabf_raise(S, ERR_COMMAND, line, "Can't get the exit status of \"%s\": %s", cmd, strerror(errno));
+        }
+        if (r == 0) {
+            if (now() >= deadline) timed_out(S, &c, cmd, seconds, line);
+            struct timespec ts = {0, (long)(pause * 1e9)};
+            nanosleep(&ts, NULL);
+            if (pause < 0.05) pause *= 2;
+        }
+    }
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? -WTERMSIG(status) : -1;
+
+    if (check && code != 0) {
+        char tail[STDERR_SHOWN];
+        last_line(AS_STRING(S->stack[base + 3])->chars, used[1], tail, sizeof(tail));
+        if (code < 0) sabf_raise(S, ERR_COMMAND, line, "\"%s\" was killed by signal %d%s%s", cmd, -code,
+                                 tail[0] ? ": " : "", tail);
+        sabf_raise(S, ERR_COMMAND, line, "\"%s\" failed with exit code %d%s%s", cmd, code, tail[0] ? ": " : "", tail);
+    }
+
+    // The result: r.out, r.err, r.code, r.ok, r.cmd.
+    static const char *const names[] = {"out", "err", "code", "ok", "cmd"};
+    S->stack[base + 2] = make_string(S, AS_STRING(S->stack[base + 2])->chars, used[0]);
+    S->stack[base + 3] = make_string(S, AS_STRING(S->stack[base + 3])->chars, used[1]);
+    push(S, new_list(S, nargs));
+    arg_text = AS_STRING(S->stack[base])->chars;
+    for (int i = 0; i < nargs; ++i, arg_text += strlen(arg_text) + 1) {
+        push(S, make_string(S, arg_text, strlen(arg_text)));
+        list_append(S, AS_LIST(S->stack[base + 4]), S->stack[S->sp - 1]);
+        pop(S, 1);
+    }
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 5, VAL_NAMESPACE);
+    ns->name = "run";
+    ns->count = 5;
+    ns->names = (const char **)names;
+    ns->values[0] = S->stack[base + 2];
+    ns->values[1] = S->stack[base + 3];
+    ns->values[2] = make_int(code);
+    ns->values[3] = make_bool(code == 0);
+    ns->values[4] = S->stack[base + 4];
+    S->sp = base;
+    return object_value(&ns->obj, VAL_NAMESPACE);
+}
+
+// ---- sleep() ----
+
+static Value native_sleep(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "sleep", argc, 1, 1, line);
+    if (args[0].type != VAL_INT && args[0].type != VAL_FLOAT)
+        sabf_raise(S, ERR_TYPE, line, "sleep() takes a number of seconds, not %s", value_type_to_string(args[0].type));
+    double seconds = as_float(args[0]);
+    if (!(seconds >= 0)) sabf_raise(S, ERR_VALUE, line, "sleep() length must be non-negative");
+    if (seconds > 1e9) sabf_raise(S, ERR_OVERFLOW, line, "sleep() length is too large");
+    fflush(stdout);
+    struct timespec ts = {(time_t)seconds, (long)((seconds - floor(seconds)) * 1e9)};
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    return make_nil();
+}
+
+void define_process(SabfState *S) {
+    define_env(S);
+    define_builtin(S, "run", native_run, run_params, OPT_COUNT, true);
+    define_builtin(S, "sleep", native_sleep, NULL, 0, false);
+}

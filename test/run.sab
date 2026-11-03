@@ -1,0 +1,99 @@
+# run(): commands without a shell. Each argument is one argv entry; lists are flattened.
+
+r = run("echo", "hello world", 42, 1.5)
+print([r.out], r.code, r.ok)                    # ["hello world 42 1.5\n"] 0 true
+print(r.cmd)                                    # ["echo", "hello world", "42", "1.5"]
+
+files = ["a b", "it's", "c;d"]
+print(run("printf", "[%s]", files, "$HOME").out)  # [a b][it's][c;d][$HOME]: no splitting or expansion
+
+# check=false returns the result instead of raising.
+r = run("sh", "-c", "echo out; echo err >&2; exit 3", check=false)
+print([r.out, r.err], r.code, r.ok)             # ["out\n", "err\n"] 3 false
+r = run("sh", "-c", "kill -9 $$", check=false)
+print(r.code, r.ok)                             # -9 false: killed by signal 9
+
+# stdin is /dev/null unless input= is given.
+print(run("cat").out == "")                     # true
+print(run("cat", input="line 1\nline 2\n").out, end="")
+print(run("wc", "-c", input=b"\x00\x01\x02").out.strip())   # 3
+big = "x" * 1000000
+print(len(run("cat", input=big).out))           # 1000000: no deadlock on full pipes
+print(len(run("head", "-c", 5, input=big).out))  # 5: the command can stop reading early
+
+print(run("pwd", cwd="/").out, end="")          # /
+
+# env is a dict of the environment, and commands get its current contents.
+env["SABF_GREETING"] = "hi"
+print(run("sh", "-c", "echo $SABF_GREETING").out, end="")   # hi
+print(run("sh", "-c", "echo $SABF_GREETING $EXTRA", env={"EXTRA": "there"}).out, end="")  # hi there
+print(run("sh", "-c", "echo ${SABF_GREETING-unset}", env={"SABF_GREETING": nil}).out, end="")  # unset
+del env["SABF_GREETING"]
+print(env.get("SABF_GREETING", "gone"))         # gone
+print(run("sh", "-c", "echo ${SABF_GREETING-unset}").out, end="")  # unset
+
+run("echo", "stream=true writes straight to stdout", stream=true)
+print(run("echo", "x", stream=true).out == "")  # true: nothing captured
+
+sleep(0)
+sleep(10ms)
+
+def check(f):
+    try:
+        f()
+    except CommandError as e:
+        print("CommandError:", e)
+    except TimeoutError as e:
+        print("TimeoutError:", e)
+    except TypeError as e:
+        print("TypeError:", e)
+    except ValueError as e:
+        print("ValueError:", e)
+
+def fails():
+    run("sh", "-c", "echo progress; echo 'disk full' >&2; exit 2")
+def not_found():
+    run("no-such-command-sabf")
+def bad_cwd():
+    run("pwd", cwd="/no/such/dir")
+def killed():
+    run("sh", "-c", "echo partial >&2; kill -9 $$")
+def slow():
+    run("sleep", 5, timeout=200ms)
+def slow_unchecked():
+    run("sleep", 5, timeout=0.2, check=false)  # a timeout raises even with check=false
+def bad_env():
+    run("true", env={"PORT": 8080})
+def bad_name():
+    run("true", env={"A=B": "x"})
+def no_command():
+    run()
+def bad_arg():
+    run("echo", nil)
+def nul_arg():
+    run("echo", "a\0b")
+def bad_input():
+    run("cat", input=5)
+def bad_timeout():
+    run("true", timeout=-1)
+def bad_sleep():
+    sleep(-1)
+def unknown_option():
+    run("true", shell=true)
+
+check(fails)            # "sh -c ..." failed with exit code 2: disk full
+check(not_found)        # Command not found: "no-such-command-sabf"
+check(bad_cwd)          # Can't run "pwd" in /no/such/dir: No such file or directory
+check(killed)           # ... was killed by signal 9: partial
+check(slow)             # "sleep 5" timed out after 0.2s
+check(slow_unchecked)
+check(bad_env)          # env["PORT"] must be a string, not int
+check(bad_name)
+check(no_command)
+check(bad_arg)
+check(nul_arg)
+check(bad_input)
+check(bad_timeout)
+check(bad_sleep)
+check(unknown_option)   # run() got an unexpected keyword argument 'shell'
+print(CommandError.name, TimeoutError.name)

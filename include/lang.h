@@ -28,7 +28,8 @@ typedef enum {
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
 typedef enum {
     ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
-    ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_SYNTAX, ERR_COUNT
+    ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_COMMAND, ERR_TIMEOUT,
+    ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
 
 // Every heap value starts with this header. `next` links all objects for the sweep phase.
@@ -162,7 +163,7 @@ typedef struct {
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
 #define EVAL_DEPTH_MAX 3000   // nesting limit for evaluation, across calls (protects the C stack)
 #define FRAMES_MAX     1000   // function call depth
-#define ERROR_MAX      256
+#define ERROR_MAX      1024
 
 typedef struct ArenaBlock ArenaBlock;
 
@@ -208,6 +209,7 @@ struct SabfState {
     int      exit_code;
     char     error[ERROR_MAX + 64];  // full text for sabf_error(): "Kind: message on line N"
     Value    args;            // sys.args, set by sabf_set_args()
+    Value    env;             // the env dict, which run() passes to commands
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
@@ -236,6 +238,9 @@ void  pop(SabfState *S, int n);
 int  global_slot(SabfState *S, const char *name, size_t len);
 void define_global(SabfState *S, const char *name, Value value);
 void define_builtins(SabfState *S);
+void define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
+                    bool variadic);
+void define_process(SabfState *S);  // process.c: run(), sleep(), env
 
 // value.c
 Value make_int(int64_t i);

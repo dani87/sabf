@@ -380,6 +380,7 @@ Token lexer_next(Lexer *L) {
             L->p += 2;
             while (isdigit((unsigned char)*L->p)) L->p++;
         }
+        while (is_ident_char(*L->p)) L->p++;  // a unit (30s, 5GB); the parser checks it
         return make_token(L, type, start, (int)(L->p - start));
     }
 
