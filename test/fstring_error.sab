@@ -1,0 +1,3 @@
+# f-string fields are parsed with the rest of the script
+print("starting")
+print(f"{1 +}")  # SyntaxError: Unexpected end of f-string field on line 3

@@ -25,6 +25,7 @@
 #include <string.h>
 #include "ast.h"
 #include "lexer.h"
+#include "unicode.h"
 
 typedef struct {
     SabfState *S;
@@ -34,6 +35,7 @@ typedef struct {
     int        depth;
     int        loop_depth;      // for "'break' outside loop"
     int        function_depth;  // for "'return' outside function"
+    bool       field;           // parsing the expression of an f-string field
 } Parser;
 
 static Expr *parse_expression(Parser *P);
@@ -63,6 +65,7 @@ static void describe(Token tok, char *buf, size_t size) {
         case TOK_DEDENT:  snprintf(buf, size, "dedent"); break;
         case TOK_STRING:  snprintf(buf, size, "string"); break;
         case TOK_BYTES:   snprintf(buf, size, "bytes"); break;
+        case TOK_FSTRING: snprintf(buf, size, "f-string"); break;
         default:          snprintf(buf, size, "'%.*s'", tok.length > 20 ? 20 : tok.length, tok.start);
     }
 }
@@ -70,6 +73,8 @@ static void describe(Token tok, char *buf, size_t size) {
 static void SABF_NORETURN unexpected(Parser *P, const char *expected) {
     char found[32];
     describe(P->current, found, sizeof(found));
+    if (P->field && (P->current.type == TOK_NEWLINE || P->current.type == TOK_EOF))
+        snprintf(found, sizeof(found), "end of f-string field");
     if (expected)
         sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expected %s but found %s", expected, found);
     sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Unexpected %s", found);
@@ -118,31 +123,210 @@ static void vec_push(Parser *P, Vec *v, void *item) {
     v->items[v->count++] = item;
 }
 
-// Decodes escapes in a string/bytes token into a NUL-terminated arena buffer.
+// ---- string literals ----
+
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// p is on a backslash. Decodes the escape into buf at *len and returns the pointer after it.
+// Unknown escapes are errors rather than kept as is, so "\d" can't silently differ from r"\d".
+static const char *decode_escape(Parser *P, const char *p, int *line, bool bytes, char *buf, size_t *len) {
+    char c = p[1];
+    switch (c) {
+        case 'n':  buf[(*len)++] = '\n'; return p + 2;
+        case 't':  buf[(*len)++] = '\t'; return p + 2;
+        case 'r':  buf[(*len)++] = '\r'; return p + 2;
+        case '\\': buf[(*len)++] = '\\'; return p + 2;
+        case '\'': buf[(*len)++] = '\''; return p + 2;
+        case '"':  buf[(*len)++] = '"';  return p + 2;
+        case '\n': (*line)++; return p + 2;  // backslash-newline continues the string
+        case '\r':
+            if (p[2] == '\n') {
+                (*line)++;
+                return p + 3;
+            }
+            break;
+        case '0':
+            if (p[2] >= '0' && p[2] <= '9')
+                sabf_raise(P->S, ERR_SYNTAX, *line, "Octal escapes aren't supported; use '\\x' (a lone '\\0' is NUL)");
+            buf[(*len)++] = '\0';
+            return p + 2;
+        case 'x':
+        case 'u':
+        case 'U': {
+            if (bytes && c != 'x')
+                sabf_raise(P->S, ERR_SYNTAX, *line, "'\\%c' escapes aren't allowed in bytes; use '\\x'", c);
+            int digits = c == 'x' ? 2 : c == 'u' ? 4 : 8;
+            uint32_t cp = 0;
+            for (int i = 0; i < digits; ++i) {
+                int d = hex_value(p[2 + i]);
+                if (d < 0)
+                    sabf_raise(P->S, ERR_SYNTAX, *line, "'\\%c' escape needs %d hex digits", c, digits);
+                cp = cp * 16 + (uint32_t)d;
+            }
+            if (bytes) {
+                buf[(*len)++] = (char)cp;
+            } else {
+                if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+                    sabf_raise(P->S, ERR_SYNTAX, *line, "Invalid character U+%04X in escape", (unsigned)cp);
+                *len += (size_t)utf8_encode(cp, buf + *len);
+            }
+            return p + 2 + digits;
+        }
+        default:
+            break;
+    }
+    if (c > ' ' && c < 0x7f)
+        sabf_raise(P->S, ERR_SYNTAX, *line, "Invalid escape '\\%c'; write '\\\\%c' for a backslash, or use a raw string r\"...\"",
+                   c, c);
+    sabf_raise(P->S, ERR_SYNTAX, *line, "Invalid escape after '\\'; write '\\\\' for a backslash");
+}
+
+// Copies one source character of a literal (not an escape), normalizing \r\n to \n.
+static const char *copy_literal_char(Parser *P, const char *p, int *line, bool bytes, char *buf, size_t *len) {
+    if (*p == '\r' && p[1] == '\n') p++;
+    if (*p == '\n') (*line)++;
+    if (bytes && (unsigned char)*p >= 0x80)
+        sabf_raise(P->S, ERR_SYNTAX, *line, "Bytes literals can only contain ASCII characters; use '\\x' escapes");
+    buf[(*len)++] = *p;
+    return p + 1;
+}
+
+static Expr *string_expr(Parser *P, ExprKind kind, int line, const char *chars, size_t len) {
+    Expr *e = new_expr(P, kind, line);
+    e->as.str.chars = chars;
+    e->as.str.len = len;
+    e->as.str.length = kind == EXPR_STRING ? utf8_count(chars, len) : len;
+    return e;
+}
+
+// A string or bytes token: escapes decoded into a NUL-terminated arena buffer.
 static Expr *parse_quoted(Parser *P, ExprKind kind) {
     Token tok = P->current;
-    char *buf = arena_alloc(P->S, tok.length + 1);  // escapes only shrink the literal
+    bool bytes = kind == EXPR_BYTES;
+    char *buf = arena_alloc(P->S, (size_t)tok.length + 1);  // escapes only shrink the text
     size_t len = 0;
-    for (const char *p = tok.start; p < tok.start + tok.length; p++) {
-        if (*p == '\\') {
-            p++;
-            switch (*p) {
-                case 'n':  buf[len++] = '\n'; break;
-                case 't':  buf[len++] = '\t'; break;
-                case '"':  buf[len++] = '"';  break;
-                case '\\': buf[len++] = '\\'; break;
-                default:   buf[len++] = *p;   break;
-            }
-        } else {
+    int line = tok.line;
+    const char *p = tok.start, *end = tok.start + tok.length;
+    while (p < end) {
+        if (*p == '\\' && !tok.raw) p = decode_escape(P, p, &line, bytes, buf, &len);
+        else if (*p == '\\') {  // raw: the backslash and the character after it stay
+            buf[len++] = *p++;
+            p = copy_literal_char(P, p, &line, bytes, buf, &len);
+        } else p = copy_literal_char(P, p, &line, bytes, buf, &len);
+    }
+    buf[len] = '\0';
+    advance(P);
+    return string_expr(P, kind, tok.line, buf, len);
+}
+
+// Parses the expression of an f-string field on its own. Line breaks inside it are whitespace.
+static Expr *parse_field_expression(Parser *P, const char *start, const char *end, int line) {
+    while (start < end && (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r')) {
+        if (*start == '\n') line++;
+        start++;
+    }
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r')) end--;
+    if (start == end) sabf_raise(P->S, ERR_SYNTAX, line, "f-string field has no expression");
+    char *text = copy_text(P, start, (size_t)(end - start));
+
+    Parser sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.S = P->S;
+    sub.depth = P->depth;  // nested f-strings count toward the nesting limit
+    sub.field = true;
+    lexer_init(&sub.lexer, P->S, text);
+    sub.lexer.line = line;
+    sub.lexer.field = true;
+    sub.lexer.at_line_start = false;
+    advance(&sub);
+    advance(&sub);
+    Expr *e = parse_expression(&sub);
+    if (!check(&sub, TOK_NEWLINE)) unexpected(&sub, "the end of the f-string field");
+    return e;
+}
+
+static void add_literal(Parser *P, Vec *parts, const char *buf, size_t from, size_t to) {
+    if (from == to) return;
+    FPart *part = arena_alloc(P->S, sizeof(FPart));
+    memset(part, 0, sizeof(*part));
+    part->text = buf + from;
+    part->len = to - from;
+    part->length = utf8_count(buf + from, to - from);
+    vec_push(P, parts, part);
+}
+
+// f"text {expr!r:>10} more": literal pieces and fields, each field's expression parsed separately.
+static Expr *parse_fstring(Parser *P) {
+    Token tok = P->current;
+    char *buf = arena_alloc(P->S, (size_t)tok.length + 1);  // literal text, all pieces one after another
+    size_t len = 0, literal_start = 0;
+    int line = tok.line;
+    Vec parts = {0};
+    const char *p = tok.start, *end = tok.start + tok.length;
+
+    while (p < end) {
+        if (*p == '\\' && !tok.raw) {
+            p = decode_escape(P, p, &line, false, buf, &len);
+        } else if ((*p == '{' && p[1] == '{') || (*p == '}' && p[1] == '}')) {
             buf[len++] = *p;
+            p += 2;
+        } else if (*p == '{') {
+            Lexer L;
+            lexer_init(&L, P->S, p + 1);
+            L.line = line;
+            FField f;
+            lex_fstring_field(&L, tok.quote, tok.triple, &f);
+
+            // {x=} and {x = }: the text, as written, comes before the value
+            const char *expr_end = f.expr_end;
+            const char *q = expr_end;
+            while (q > f.expr && (q[-1] == ' ' || q[-1] == '\t')) q--;
+            bool debug = q > f.expr && q[-1] == '=' && !(q - 1 > f.expr && strchr("=!<>", q[-2]));
+            if (debug) {
+                memcpy(buf + len, f.expr, (size_t)(f.expr_end - f.expr));
+                len += (size_t)(f.expr_end - f.expr);
+                expr_end = q - 1;
+            }
+            add_literal(P, &parts, buf, literal_start, len);
+
+            FPart *part = arena_alloc(P->S, sizeof(FPart));
+            memset(part, 0, sizeof(*part));
+            part->value = parse_field_expression(P, f.expr, expr_end, f.line);
+            part->conversion = f.conversion;
+            if (f.spec && f.spec_end > f.spec) {
+                FormatSpec *spec = arena_alloc(P->S, sizeof(FormatSpec));
+                const char *error = parse_format_spec(f.spec, (size_t)(f.spec_end - f.spec), spec);
+                if (error)
+                    sabf_raise(P->S, ERR_SYNTAX, L.line, "Invalid format spec '%.*s': %s", (int)(f.spec_end - f.spec),
+                               f.spec, error);
+                part->spec = spec;
+            }
+            if (debug && !part->conversion && !part->spec) part->conversion = 'r';
+            vec_push(P, &parts, part);
+
+            literal_start = len;
+            line = L.line;
+            p = f.end;
+        } else if (*p == '\\') {  // raw: the backslash and the character after it stay, unless it's a field
+            buf[len++] = *p++;
+            if (p < end && *p != '{' && *p != '}') p = copy_literal_char(P, p, &line, false, buf, &len);
+        } else {
+            p = copy_literal_char(P, p, &line, false, buf, &len);
         }
     }
     buf[len] = '\0';
-
-    Expr *e = new_expr(P, kind, tok.line);
-    e->as.str.chars = buf;
-    e->as.str.len = len;
+    add_literal(P, &parts, buf, literal_start, len);
     advance(P);
+
+    Expr *e = new_expr(P, EXPR_FSTRING, tok.line);
+    e->as.fstr.count = parts.count;
+    e->as.fstr.parts = arena_alloc(P->S, sizeof(FPart) * (size_t)(parts.count ? parts.count : 1));
+    for (int i = 0; i < parts.count; ++i) e->as.fstr.parts[i] = *(FPart *)parts.items[i];
     return e;
 }
 
@@ -230,6 +414,8 @@ static Expr *parse_atom(Parser *P) {
             return parse_quoted(P, EXPR_STRING);
         case TOK_BYTES:
             return parse_quoted(P, EXPR_BYTES);
+        case TOK_FSTRING:
+            return parse_fstring(P);
         case TOK_TRUE:
         case TOK_FALSE:
             e = new_expr(P, EXPR_BOOL, tok.line);
@@ -806,6 +992,12 @@ Program *parse_program(SabfState *S, const char *source) {
     Parser P;
     memset(&P, 0, sizeof(P));
     P.S = S;
+    size_t bad;
+    if (!utf8_valid(source, strlen(source), &bad)) {
+        int line = 1;
+        for (size_t i = 0; i < bad; ++i) line += source[i] == '\n';
+        sabf_raise(S, ERR_SYNTAX, line, "The script isn't valid UTF-8");
+    }
     lexer_init(&P.lexer, S, source);
     advance(&P);  // fill P.next
     advance(&P);  // ... and P.current

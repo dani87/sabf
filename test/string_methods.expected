@@ -1,0 +1,32 @@
+["a", "b", "c"]
+["a", "b", "", "c"] ["a", "b,c"]
+["a,b", "c"] ["a b", "c"]
+[] [""]
+["one", "two", "three"]
+["one\n", "two\n"]
+web, db true
+a-b-c b"usr/bin"
+[hi]
+hi a-- --a
+[wide]
+a/b/c ab.c
+|a|b|c|
+2 3 -1
+5 5 -1
+1 4
+2 2 4
+true true
+true true
+STRASSE οδυσσευς true
+true false true false
+true true true true false
+b"abc" true false
+example.com app
+["key", "=", "a=b"] ["key=a", "=", "b"]
+["novalue", "", ""]
+[ab   ][...ab][**ab**]
+00042 -0042 toolong
+b"h\xc3\xa9llo" b"h\xe9llo" b"h?llo"
+héllo été
+ok��! ok!
+007fff

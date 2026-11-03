@@ -4,9 +4,9 @@ CPPFLAGS = -Iinclude
 LDFLAGS =
 LDLIBS = -lm
 
-LIB_SRC = src/api.c src/lexer.c src/parser.c src/resolve.c src/interp.c src/value.c src/dict.c src/memory.c
+LIB_SRC = src/api.c src/lexer.c src/parser.c src/resolve.c src/interp.c src/value.c src/dict.c src/strings.c src/unicode.c src/memory.c
 SRC = src/main.c $(LIB_SRC)
-HDR = $(wildcard include/*.h)
+HDR = $(wildcard include/*.h) src/unicode_tables.h
 
 sabf: $(SRC) $(HDR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o sabf $(SRC) $(LDFLAGS) $(LDLIBS)

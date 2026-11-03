@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ast.h"
+#include "unicode.h"
 #include "utils.h"
 
 Value make_int(int64_t i) {
@@ -29,31 +30,97 @@ static Value obj_value(Obj *obj) {
     Value v; v.type = obj->type; v.as.obj = obj; return v;
 }
 
-static ObjString *alloc_string(SabfState *S, size_t len, ValueType type) {
+Value string_value(ObjString *str) {
+    return obj_value(&str->obj);
+}
+
+ObjString *new_string(SabfState *S, ValueType type, size_t len, size_t length) {
+    if (len > SIZE_MAX - sizeof(ObjString) - 1) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
     ObjString *str = (ObjString *)alloc_obj(S, sizeof(ObjString) + len + 1, type);
     str->len = len;
+    str->length = length;
     str->chars[len] = '\0';
     return str;
 }
 
-Value make_string(SabfState *S, const char *s, size_t len) {
-    ObjString *str = alloc_string(S, len, VAL_STRING);
+Value make_text(SabfState *S, const char *s, size_t len, size_t length) {
+    ObjString *str = new_string(S, VAL_STRING, len, length);
     if (len) memcpy(str->chars, s, len);
     return obj_value(&str->obj);
 }
 
+// Text from outside (sys.args, error messages, decoded files) may not be valid UTF-8: each
+// invalid sequence becomes U+FFFD, the way Python's errors="replace" does it.
+Value make_string(SabfState *S, const char *s, size_t len) {
+    const unsigned char *p = (const unsigned char *)s, *end = p + len;
+    size_t length = 0, out_len = 0;
+    bool valid = true;
+    while (p < end) {
+        uint32_t cp;
+        int n = utf8_check(p, end, &cp);
+        if (n < 0) {
+            valid = false;
+            p += -n;
+            out_len += 3;
+        } else {
+            p += n;
+            out_len += (size_t)n;
+        }
+        length++;
+    }
+    if (valid) return make_text(S, s, len, length);
+
+    ObjString *str = new_string(S, VAL_STRING, out_len, length);
+    char *q = str->chars;
+    for (p = (const unsigned char *)s; p < end;) {
+        uint32_t cp;
+        int n = utf8_check(p, end, &cp);
+        if (n < 0) {
+            q += utf8_encode(UNI_REPLACEMENT, q);
+            p += -n;
+        } else {
+            memcpy(q, p, (size_t)n);
+            q += n;
+            p += n;
+        }
+    }
+    return obj_value(&str->obj);
+}
+
 Value make_bytes(SabfState *S, const unsigned char *data, size_t len) {
-    ObjString *str = alloc_string(S, len, VAL_BYTES);
+    ObjString *str = new_string(S, VAL_BYTES, len, len);
     if (len) memcpy(str->chars, data, len);
     return obj_value(&str->obj);
 }
 
 // Both operands must be rooted: allocating the result may run the collector.
 Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b) {
-    ObjString *str = alloc_string(S, a->len + b->len, type);
+    ObjString *str = new_string(S, type, a->len + b->len, a->length + b->length);
     memcpy(str->chars, a->chars, a->len);
     memcpy(str->chars + a->len, b->chars, b->len);
     return obj_value(&str->obj);
+}
+
+// "-" * 40, b"\x00" * 4, [0] * 8. A count below 1 gives an empty value, as in Python.
+Value repeat_value(SabfState *S, Value v, int64_t count, int line) {
+    if (count < 0) count = 0;
+    if (v.type == VAL_LIST) {
+        ObjList *lst = AS_LIST(v);
+        int64_t n = lst->count;
+        if (n && count > (INT32_MAX / (int64_t)sizeof(Value)) / n)
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated list too large");
+        Value result = new_list(S, (int)(n * count));
+        ObjList *out = AS_LIST(result);
+        for (int64_t i = 0; i < count; ++i) memcpy(out->items + i * n, lst->items, sizeof(Value) * (size_t)n);
+        out->count = (int)(n * count);
+        return result;
+    }
+    ObjString *str = AS_STRING(v);
+    if (str->len && (uint64_t)count > (SIZE_MAX / 2) / str->len)
+        sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated %s too large", value_type_to_string(v.type));
+    ObjString *out = new_string(S, v.type, str->len * (size_t)count, str->length * (size_t)count);
+    for (int64_t i = 0; i < count; ++i) memcpy(out->chars + i * str->len, str->chars, str->len);
+    return obj_value(&out->obj);
 }
 
 Value new_list(SabfState *S, int capacity) {
@@ -341,7 +408,8 @@ void scratch_reset(SabfState *S) {
     S->scratch_len = 0;
 }
 
-void scratch_append(SabfState *S, const char *s, size_t len) {
+char *scratch_extend(SabfState *S, size_t len) {
+    if (len > SIZE_MAX / 4 - S->scratch_len) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
     if (S->scratch_len + len + 1 > S->scratch_cap) {
         size_t cap = S->scratch_cap ? S->scratch_cap : 256;
         while (cap < S->scratch_len + len + 1) cap *= 2;
@@ -349,9 +417,15 @@ void scratch_append(SabfState *S, const char *s, size_t len) {
         S->scratch = sabf_realloc(S, S->scratch, S->scratch_cap, cap);
         S->scratch_cap = cap;
     }
-    memcpy(S->scratch + S->scratch_len, s, len);
+    char *start = S->scratch + S->scratch_len;
     S->scratch_len += len;
     S->scratch[S->scratch_len] = '\0';
+    return start;
+}
+
+void scratch_append(SabfState *S, const char *s, size_t len) {
+    char *dest = scratch_extend(S, len);
+    if (len) memcpy(dest, s, len);
 }
 
 static void append_cstr(SabfState *S, const char *s) {
@@ -508,7 +582,7 @@ void print_values(SabfState *S, int argc, Value *args) {
     fwrite(S->scratch, 1, S->scratch_len, stdout);
 }
 
-// A new list of the items `for` would visit: list items, range numbers, dict keys.
+// A new list of the items `for` would visit: list items, range numbers, dict keys, characters.
 Value iterable_to_list(SabfState *S, Value v, int line) {
     if (v.type == VAL_LIST) return list_copy(S, AS_LIST(v));
     if (v.type == VAL_RANGE) {
@@ -519,6 +593,27 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
         Value result = new_list(S, (int)n);
         for (int64_t i = 0; i < n; ++i) AS_LIST(result)->items[i] = make_int(r->start + i * r->step);
         AS_LIST(result)->count = (int)n;
+        return result;
+    }
+    if (v.type == VAL_STRING || v.type == VAL_BYTES) {  // characters, or byte values
+        ObjString *str = AS_STRING(v);
+        if (str->length > INT32_MAX / sizeof(Value))
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: %s too large for a list", value_type_to_string(v.type));
+        Value result = new_list(S, (int)str->length);
+        push(S, result);
+        ObjList *lst = AS_LIST(result);
+        const char *p = str->chars, *end = p + str->len;
+        while (p < end) {
+            if (v.type == VAL_BYTES) {
+                lst->items[lst->count++] = make_int((unsigned char)*p++);
+            } else {
+                const char *start = p;
+                utf8_next(&p);
+                lst->items[lst->count] = make_text(S, start, (size_t)(p - start), 1);  // list is rooted
+                lst->count++;
+            }
+        }
+        pop(S, 1);
         return result;
     }
     if (v.type == VAL_DICT) {

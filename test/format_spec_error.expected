@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Invalid format spec '>q': expected [[fill]align][sign][#][0][width][,][.precision][type] on line 3
+[exit 1]

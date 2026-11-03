@@ -1,0 +1,50 @@
+# Runtime errors from string operations; each is caught and printed
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind, e)
+
+def index_past_end():
+    return "abc"[3]
+def index_with_string():
+    return "abc"["1"]
+def assign_char():
+    s = "abc"
+    s[0] = "x"
+def empty_separator():
+    return "a b".split("")
+def missing_substring():
+    return "abc".index("z")
+def join_ints():
+    return ",".join(["a", 1])
+def encode_ascii():
+    return "naïve".encode("ascii")
+def decode_bad_utf8():
+    return b"ok\xff".decode()
+def unknown_encoding():
+    return "x".encode("ebcdic")
+def wide_fill():
+    return "x".center(5, "ab")
+def int_in_string():
+    return 1 in "abc"
+def byte_out_of_range():
+    return 300 in b"abc"
+def bad_format_code():
+    return f"{'abc':d}"
+def precision_on_int():
+    return f"{42:.2}"
+def comma_with_hex():
+    return f"{255:,x}"
+def repeat_by_float():
+    return "ab" * 1.5
+def unknown_method():
+    return "abc".shout()
+
+for f in [index_past_end, index_with_string, assign_char, empty_separator, missing_substring, join_ints,
+          encode_ascii, decode_bad_utf8, unknown_encoding, wide_fill, int_in_string, byte_out_of_range,
+          bad_format_code, precision_on_int, comma_with_hex, repeat_by_float, unknown_method]:
+    check(f)
+
+print(int("٤٢"), int(" \u2003 7 "), float("١.٥"))  # 42 7 1.5
+print(int("x٤"))  # ValueError: Invalid literal for int() with base 10: "x٤"

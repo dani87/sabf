@@ -1,0 +1,2 @@
+# Unknown escapes are errors, so "\d" can't quietly mean something else
+path = "C:\data\new"  # SyntaxError: Invalid escape '\d'; write '\\d' for a backslash, or use a raw string

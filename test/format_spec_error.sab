@@ -1,0 +1,3 @@
+# A format spec is checked before the script runs
+print("starting")
+print(f"{1:>q}")  # SyntaxError: Invalid format spec ...
