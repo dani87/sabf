@@ -320,7 +320,7 @@ int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
     return v.as.i;
 }
 
-#define KEYWORDS_MAX 8  // keyword parameters of one built-in
+#define KEYWORDS_MAX 16  // keyword parameters of one built-in
 
 // Moves the keyword arguments of a call to a built-in into the slots of their parameters.
 // args[0..argc) are the positional arguments and args[argc..argc+kwcount) the keyword values,
@@ -2246,4 +2246,5 @@ void define_builtins(SabfState *S) {
     define_time(S);
     define_net(S);
     define_args(S);
+    define_fw(S);
 }

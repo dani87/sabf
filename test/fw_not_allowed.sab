@@ -1,0 +1,5 @@
+# flags: --allow-fw=filter --allow-fw=ip:nat --dry-run
+# --allow-fw: a name allows it in any family, "family name" only that one
+fw.apply([fw.table("filter", []), fw.table("filter", [], family="ip6"), fw.table("nat", [], family="ip")])
+print("allowed")  # allowed
+fw.apply([fw.table("nat", [])])  # inet nat isn't allowed

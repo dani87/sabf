@@ -232,12 +232,12 @@ typedef struct {
 typedef struct ArenaBlock ArenaBlock;
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
-enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_KINDS };
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_KINDS };
 typedef struct {
     bool    restricted;           // only what's allowed below is permitted
     bool    all[GUARD_KINDS];     // allowed without a list
     char   *items[GUARD_KINDS];   // allowed commands, paths or names: resolved, NUL-separated
-                                  // (net: "PORT HOST", PORT 0 for any)
+                                  // (net: "PORT HOST", PORT 0 for any; fw: "name" or "family name")
     size_t  items_len[GUARD_KINDS];
     bool    dry_run;              // commands and file changes are recorded instead of done
     int     audit_fd;             // where records go: -1 for nowhere
@@ -302,6 +302,7 @@ struct SabfState {
     Zone    *local_zone;      // NULL for UTC
     bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
+    struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
@@ -340,9 +341,12 @@ void define_json(SabfState *S);     // json.c: the json namespace
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
 void define_args(SabfState *S);     // args.c: the args namespace
+void define_fw(SabfState *S);       // fw.c: the fw namespace
+void fw_free(SabfState *S);
 // ip.c: IP addresses and networks
 Value   native_net_ip(SabfState *S, int argc, Value *args, int line);
 Value   native_net_cidr(SabfState *S, int argc, Value *args, int line);
+ValueType addr_from_text(const char *s, size_t len, ObjAddr *a, char *err, size_t size);  // VAL_IP, VAL_NET or VAL_NIL
 size_t  addr_text(const ObjAddr *a, char *buf);  // the address without a prefix; buf has 46 bytes
 void    format_addr(SabfState *S, Value v);      // to S->scratch
 bool    addr_equal(Value a, Value b);
@@ -394,6 +398,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
 // to the program, which the child then runs (so changing PATH can't swap it for another).
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
+void guard_fw(SabfState *S, const char *family, const char *name, int line);  // changing a firewall table
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);

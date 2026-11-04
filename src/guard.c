@@ -30,7 +30,7 @@
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
-static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net"};
+static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw"};
 
 // ---- paths ----
 
@@ -189,6 +189,18 @@ void guard_net(SabfState *S, const char *host, int port, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to look up %.300s (see --allow-net)", host);
 }
 
+void guard_fw(SabfState *S, const char *family, const char *name, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_FW]) return;
+    size_t flen = strlen(family);
+    for (const char *item = G->items[GUARD_FW]; item && item < G->items[GUARD_FW] + G->items_len[GUARD_FW];
+         item += strlen(item) + 1) {
+        if (strcmp(item, name) == 0) return;
+        if (strncmp(item, family, flen) == 0 && item[flen] == ' ' && strcmp(item + flen + 1, name) == 0) return;
+    }
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change firewall table %s %.300s (see --allow-fw)", family, name);
+}
+
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
 static bool parse_net_item(const char *item, char *out, size_t size) {
     const char *colon = strrchr(item, ':');
@@ -260,6 +272,22 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         return SABF_OK;
     }
     char real[PATH_MAX];
+    if (what == GUARD_FW) {  // "name", "family name" or "family:name", kept as "name" / "family name"
+        size_t n = strlen(item);
+        if (n == 0 || n >= sizeof(real)) n = sizeof(real);
+        else memcpy(real, item, n + 1);
+        char *sep = n < sizeof(real) ? strpbrk(real, " :") : NULL;
+        if (sep) *sep = ' ';
+        if (n == sizeof(real) || (sep && (strpbrk(sep + 1, " :") || !sep[1] || sep == real))) {
+            snprintf(S->error, sizeof(S->error), "--allow-fw: expected a table name or family:name, not %.300s", item);
+            return SABF_ERROR;
+        }
+        if (!add_item(G, what, real)) {
+            snprintf(S->error, sizeof(S->error), "Out of memory");
+            return SABF_ERROR;
+        }
+        return SABF_OK;
+    }
     if (what == GUARD_NET) {
         if (!parse_net_item(item, real, sizeof(real))) {
             snprintf(S->error, sizeof(S->error), "--allow-net: expected host or host:port, not %.300s", item);

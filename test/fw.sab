@@ -1,0 +1,101 @@
+# fw: building tables and rendering them as nft lists them (nothing touches the kernel here)
+
+admins = fw.set("admins", ["10.0.0.0/8", "192.168.1.5", "192.168.1.6"])
+ports = fw.set("ports", [22, range(8000, 8100)])
+names = fw.set("names", ["eth0", "wg0"])
+empty = fw.set("blocked6", type="ipv6_addr")
+print(admins["type"], admins["interval"], ports["type"], ports["interval"], names["type"])  # ipv4_addr true inet_service true ifname
+
+t = fw.table("filter", [
+    admins, ports, names, empty,
+    fw.chain("input", hook="input", policy="drop", rules=[
+        fw.accept(state=["established", "related"]),
+        fw.drop(state="invalid"),
+        fw.accept(iif="lo"),
+        fw.accept(iif=names, tcp=ports),
+        fw.accept(tcp=22, src=admins),
+        fw.accept(tcp=[80, 443], counter=true, comment="web"),
+        fw.accept(udp=range(60000, 61000)),
+        fw.accept(proto=["tcp", "udp"], dport=53),
+        fw.accept(proto="tcp", sport=1024, dport=[25, 587]),
+        fw.accept(proto="icmp"),
+        fw.accept(proto="ipv6-icmp"),
+        fw.drop(src=empty),
+        fw.drop(src=["203.0.113.0/24", "198.51.100.7"], log="bad: "),
+        fw.drop(src="2001:db8::/32", dst="2001:db8::1", log=true),
+        fw.reject(tcp=25, reset=true),
+        fw.reject(reset=true),
+        fw.jump("common", iif="eth*"),
+        fw.reject(),
+    ]),
+    fw.chain("common", rules=[
+        fw.raw([{"ct": "status", "eq": "dnat"}, {"accept": true}]),
+        fw.raw([{"meta": "mark", "eq": 5, "mask": 0xff}, {"meta": "mark", "set": 7}], comment="remark"),
+        fw.raw([{"payload": "tcp flags", "any": ["syn", "ack"]}, {"counter": true}]),
+        fw.raw([{"payload": "ip ttl", "lt": 10}, {"drop": true}]),
+        fw.raw([{"payload": "tcp dport", "ge": 1024}, {"payload": "tcp dport", "ne": 8080}, {"continue": true}]),
+        fw.raw([{"meta": "pkttype", "eq": "broadcast"}, {"drop": true}]),
+        fw.raw([{"payload": "icmp type", "eq": "echo-request"}, {"accept": true}]),
+        fw.raw([{"payload": "ip saddr", "eq": "10.1.0.0/23"}, {"notrack": true}]),
+        fw.goto("last", oif="eth1"),
+        fw.return_(),
+    ]),
+    fw.chain("last", rules=[fw.rule(counter=true)]),
+    fw.chain("fwd", hook="forward", priority=5, rules=[fw.accept(dst=net.cidr("10.9.0.0/16"))]),
+    fw.chain("raw", hook="prerouting", priority=-300, rules=[fw.raw([{"payload": "udp dport", "eq": 123}, {"notrack": true}])]),
+])
+n = fw.table("nat", [
+    fw.chain("pre", hook="prerouting", type="nat", rules=[
+        fw.dnat("10.0.0.6", tcp=8080, port=80),
+        fw.dnat(net.ip("10.0.0.7"), udp=53),
+    ]),
+    fw.chain("post", hook="postrouting", type="nat", priority=105, rules=[
+        fw.masquerade(oif="eth0"),
+        fw.snat("192.0.2.1", src="10.0.0.0/8", oif="eth1"),
+    ]),
+], family="ip")
+six = fw.table("six", [fw.chain("in", hook="input", rules=[fw.reject(tcp=113), fw.accept(src="fe80::/10")])], family="ip6")
+print(fw.render([t, n, six]))
+
+# errors are caught here; uncaught ones are in the fw_*_error tests
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: fw.accept(tcp=22, udp=53))
+check(lambda: fw.accept(tcp=22, dport=80))
+check(lambda: fw.accept(dport=80))
+check(lambda: fw.accept(tcp=70000))
+check(lambda: fw.accept(src="10.0.0.0/8", dst="::1"))
+check(lambda: fw.accept(src=["10.0.0.1", "::1"]))
+check(lambda: fw.accept(src="10.0.0.1/8"))
+check(lambda: fw.accept(src="example.com"))
+check(lambda: fw.accept(state="sleepy"))
+check(lambda: fw.accept(counter=1))
+check(lambda: fw.accept(22))
+check(lambda: fw.jump())
+check(lambda: fw.raw([{"meta": "nonsense", "eq": 1}]))
+check(lambda: fw.raw([{"payload": "ip saddr"}]))
+check(lambda: fw.raw([{"accept": true}, {"drop": true}]))
+check(lambda: fw.raw([{"bogus": true}]))
+check(lambda: fw.set("x", []))
+check(lambda: fw.set("x", [1], type="nope"))
+check(lambda: fw.set("bad name!", [1]))
+check(lambda: fw.chain("c", hook="sideways"))
+check(lambda: fw.chain("c", hook="input", policy="maybe"))
+check(lambda: fw.chain("c", hook="input", type="route"))
+check(lambda: fw.reject(udp=53, reset=true))
+check(lambda: fw.chain("c", policy="drop"))
+check(lambda: fw.table("t", [fw.chain("c", rules=[fw.jump("nowhere")])]))
+check(lambda: fw.table("t", [fw.chain("c"), fw.chain("c")]))
+check(lambda: fw.table("t", [fw.chain("c", hook="input", rules=[fw.dnat("10.0.0.1")])]))
+check(lambda: fw.table("t", [fw.set("admins", [1], type="inet_service"), fw.chain("c", hook="input", rules=[fw.accept(src=admins)])]))
+check(lambda: fw.table("t", [], family="appletalk"))
+check(lambda: fw.table("t", [42]))
+check(lambda: fw.table("t", [fw.chain("c", hook="input", rules=[fw.accept(src="::1")])], family="ip"))
+check(lambda: fw.render([42]))
+check(lambda: fw.render([t, t]))
+check(lambda: fw.apply([t], mode="everything"))
+check(lambda: fw.apply([t], keep=["x"]))

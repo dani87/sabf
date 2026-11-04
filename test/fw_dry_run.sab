@@ -1,0 +1,5 @@
+# flags: --dry-run
+# fw.apply under --dry-run: recorded on stderr, nothing sent to the kernel (so no root needed)
+t = fw.table("filter", [fw.chain("input", hook="input", policy="drop", rules=[fw.accept(tcp=22)])])
+print(fw.apply([t]))  # nil
+print(fw.apply([t, fw.table("nat", [], family="ip")], mode="ruleset", keep=["inet docker*"]))  # nil
