@@ -430,6 +430,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
 void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
 void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
+void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
@@ -461,6 +462,10 @@ void        stream_close(ObjStream *s);
 bool        stream_attribute(SabfState *S, Value v, const char *name, Value *out);
 Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line);
 Value       fw_packets(SabfState *S, int argc, Value *args, int line);  // nflog.c
+const char *ip_proto_name(int proto);  // nflog.c: 6 -> "tcp"; NULL if it has no name
+Value       net_conntrack(SabfState *S, int argc, Value *args, int line);       // conntrack.c
+Value       net_conntrack_drop(SabfState *S, int argc, Value *args, int line);
+extern const char *const conntrack_params[8];  // keyword-only: family proto src dst sport dport state all
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

@@ -163,6 +163,8 @@ void define_net(SabfState *S) {
         {"resolve", net_resolve, NULL, 0, false},
         {"ip", native_net_ip, NULL, 0, false},
         {"cidr", native_net_cidr, cidr_params, 2, false},
+        {"conntrack", net_conntrack, conntrack_params, 7, true},
+        {"conntrack_drop", net_conntrack_drop, conntrack_params, 8, true},
     };
     define_namespace(S, "net", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

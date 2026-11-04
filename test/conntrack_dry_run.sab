@@ -1,0 +1,9 @@
+# flags: --dry-run
+# needs: netns
+# under --dry-run, net.conntrack_drop counts what it would drop and leaves it there
+run("ip", "link", "set", "lo", "up", readonly=true)
+run("nft", "add table inet t; add chain inet t c { type filter hook input priority 0; ct state new tcp dport 9 drop; }", readonly=true)
+net.tcp_check("127.0.0.1", 9, timeout=200ms)
+print(net.conntrack_drop(dport=9))  # 1
+print(net.conntrack_drop(all=true))  # 1
+print(len(net.conntrack()))  # 1: still there

@@ -1,0 +1,12 @@
+# flags: --allow-fw=log:7 --allow-fw=filter
+# net.conntrack and net.conntrack_drop need --allow-fw=conntrack (or --allow-fw without items)
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: net.conntrack())  # NotAllowedError
+check(lambda: net.conntrack(dport=22))  # NotAllowedError
+check(lambda: net.conntrack_drop(src="203.0.113.7"))  # NotAllowedError
+check(lambda: net.conntrack_drop(all=true))  # NotAllowedError

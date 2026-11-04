@@ -195,7 +195,7 @@ void guard_fw(SabfState *S, const char *family, const char *name, int line) {
     size_t flen = strlen(family);
     for (const char *item = G->items[GUARD_FW]; item && item < G->items[GUARD_FW] + G->items_len[GUARD_FW];
          item += strlen(item) + 1) {
-        if (strcmp(item, name) == 0) return;
+        if (strcmp(item, name) == 0 && strcmp(item, "conntrack") != 0) return;  // that item is for conntrack
         if (strncmp(item, family, flen) == 0 && item[flen] == ' ' && strcmp(item + flen + 1, name) == 0) return;
     }
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to use firewall table %s %.300s (see --allow-fw)", family, name);
@@ -209,6 +209,16 @@ void guard_fw_log(SabfState *S, int group, int line) {
          item += strlen(item) + 1)
         if (strncmp(item, "log ", 4) == 0 && atoi(item + 4) == group) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to read NFLOG group %d (see --allow-fw=log:%d)", group, group);
+}
+
+// net.conntrack / net.conntrack_drop: --allow-fw=conntrack, or --allow-fw without items
+void guard_fw_conntrack(SabfState *S, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_FW]) return;
+    for (const char *item = G->items[GUARD_FW]; item && item < G->items[GUARD_FW] + G->items_len[GUARD_FW];
+         item += strlen(item) + 1)
+        if (strcmp(item, "conntrack") == 0) return;
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to use conntrack (see --allow-fw=conntrack)");
 }
 
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
