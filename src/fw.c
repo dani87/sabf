@@ -348,6 +348,7 @@ struct Fw {
     size_t last_msg;                 // offset of the last message begun
     uint8_t *rbuf;                   // replies (RBUF bytes)
     int    fd;                       // the netlink socket, -1 when closed
+    bool   no_netlink;               // the last nl_open() found no nfnetlink (QEMU, gVisor, no module)
     uint32_t seq;
     uint32_t genid;  // the ruleset generation, from GETGEN
     Block   *pool;
@@ -2262,6 +2263,7 @@ static void nl_open(Ctx *C) {
     if (!F->rbuf && !(F->rbuf = malloc(RBUF))) out_of_memory(C);
     close_socket(F);
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER_);
+    F->no_netlink = fd < 0 && (errno == EPROTONOSUPPORT || errno == EAFNOSUPPORT);
     if (fd < 0) kernel_fail(C, errno, "can't open a netlink socket", NULL);
     F->fd = fd;
     int one = 1;
@@ -2269,6 +2271,12 @@ static void nl_open(Ctx *C) {
     setsockopt(fd, SOL_NETLINK_, NETLINK_EXT_ACK_, &one, sizeof(one));
     struct timeval tv = {10, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
+// After a failed read: a dry run can't tell what's there when it may not read the firewall, or when
+// this system has no nfnetlink at all, so it says the change would be made.
+static bool dry_run_cant_read(SabfState *S) {
+    return S->guard.dry_run && (S->err_kind == S->kinds[ERR_PERMISSION] || (S->fw && S->fw->no_netlink));
 }
 
 static void nl_send(Ctx *C) {
@@ -3940,8 +3948,7 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
     for (int attempt = 0;; ++attempt) {
         uint32_t gen = 0;
         if (!try_read_live(&C, nwant, &o, &gen)) {
-            // a dry run without the right to read the firewall can't tell: it would change something
-            if (S->guard.dry_run && S->err_kind == S->kinds[ERR_PERMISSION] && dry_run_skip(S)) return make_bool(1);
+            if (dry_run_cant_read(S) && dry_run_skip(S)) return make_bool(1);
             sabf_rethrow(S);
         }
         bool changed = false;
@@ -4876,7 +4883,7 @@ static Value change_ban(SabfState *S, int argc, Value *args, int line, bool ban)
     si = at.si;
     // a dry run that can't read the firewall, or where the set isn't there (the fw.apply making it was
     // skipped too), can't tell: it would change something
-    if (!read && S->guard.dry_run && S->err_kind == S->kinds[ERR_PERMISSION] && dry_run_skip(S)) return make_bool(1);
+    if (!read && dry_run_cant_read(S) && dry_run_skip(S)) return make_bool(1);
     if (!read) sabf_rethrow(S);
     if (si < 0 && dry_run_skip(S)) {
         close_socket(F);
