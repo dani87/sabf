@@ -16,6 +16,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,7 +240,7 @@ static const struct {
 
 // ---- the compiled form ----
 
-enum { S_MATCH, S_VERDICT, S_COUNTER, S_LOG, S_REJECT, S_MASQ, S_NAT, S_SET, S_NOTRACK };
+enum { S_MATCH, S_VERDICT, S_COUNTER, S_LOG, S_REJECT, S_MASQ, S_NAT, S_SET, S_NOTRACK, S_UNKNOWN };
 enum { F_VALUE, F_PREFIX, F_RANGE, F_SET, F_ANY, F_MASK, F_WILD };
 
 typedef struct {
@@ -252,7 +253,7 @@ typedef struct {
     int16_t     prefix;
     int32_t     num, num2; // verdict code; reject type and code; nat type and family; port (num2 for nat)
     int         set;       // F_SET: index in Fw.sets
-    const char *text;      // jump target, log prefix (NULL: none)
+    const char *text;      // jump target, log prefix (NULL: none); S_UNKNOWN: the expression's name
     size_t      text_len;
     uint8_t     a[16], b[16];  // value (or range start), mask or range end; nat: the address
 } Stmt;
@@ -281,8 +282,9 @@ typedef struct {
 typedef struct {
     const char *name;      // NULL: anonymous (a list in a rule)
     size_t      name_len;
+    const char *kname;     // decoded: the kernel's name (anonymous ones are __set%d)
     int         table, rule;  // rule: the rule an anonymous set belongs to
-    int         type, len;
+    int         type, len;  // type -1: one fw can't show (a map, a concatenation...)
     bool        interval;
     int         first, count;  // in Fw.elems
 } FwSet;
@@ -291,15 +293,28 @@ typedef struct {
     int         family;
     const char *name;
     size_t      name_len;
+    const char *comment;   // NULL: none (SABF's own tables carry MARK_TEXT)
+    size_t      comment_len;
     int         first_set, nsets, first_chain, nchains;
     bool        exists;    // fw.apply: already in the kernel
+    int         live;      // decoded from the kernel: index in Fw.live, else -1
+    int         twin;      // a wanted table: its decoded live counterpart in Fw.tables, else -1
 } Table;
 
 typedef struct {
     int  family;
     char name[257];
-    bool ours;  // carries SABF's comment
+    bool ours;    // carries SABF's comment
+    bool remove;  // mode="ruleset": not wanted and not kept
+    char comment[TEXT_MAX + 1];
 } Live;
+
+// Text decoded from the kernel, kept until the next fw call (blocks never move)
+typedef struct Block {
+    struct Block *next;
+    size_t        used, cap;
+    char          data[];
+} Block;
 
 enum { M_BEGIN, M_BATCH, M_TABLE, M_DELTABLE, M_DELLIVE, M_SET, M_CHAIN, M_RULE };
 typedef struct {
@@ -322,6 +337,8 @@ struct Fw {
     int    fd;                       // the netlink socket, -1 when closed
     uint32_t seq;
     uint32_t genid;  // the ruleset generation, from GETGEN
+    Block   *pool;
+    int      cur;    // decoding: the table being read
 };
 #define RBUF 65536
 
@@ -362,6 +379,14 @@ static void close_socket(Fw *F) {
     F->fd = -1;
 }
 
+static void free_pool(Fw *F) {
+    while (F->pool) {
+        Block *next = F->pool->next;
+        free(F->pool);
+        F->pool = next;
+    }
+}
+
 static Fw *fw_state(SabfState *S) {
     if (!S->fw) {
         S->fw = calloc(1, sizeof(Fw));
@@ -372,6 +397,7 @@ static Fw *fw_state(SabfState *S) {
     close_socket(F);
     F->nstmts = F->nrules = F->nchains = F->nsets = F->nelems = F->ntables = F->nlive = F->nmsgs = 0;
     F->len = 0;
+    free_pool(F);
     return F;
 }
 
@@ -389,6 +415,7 @@ void fw_free(SabfState *S) {
     free(F->msgs);
     free(F->buf);
     free(F->rbuf);
+    free_pool(F);
     free(F);
     S->fw = NULL;
 }
@@ -1092,20 +1119,43 @@ static void compile_nat(Ctx *C, Value d, bool snat) {
     }
 }
 
+// Reject codes: inet tables use icmpx (type 2), ip icmp and ip6 icmpv6 (type 0); port-unreachable is the default
+static const Sym icmpx_codes[] = {{"no-route", 0}, {"port-unreachable", 1}, {"host-unreachable", 2},
+                                  {"admin-prohibited", 3}, {NULL, 0}};
+static const Sym icmp_codes[] = {{"net-unreachable", 0}, {"host-unreachable", 1}, {"prot-unreachable", 2},
+                                 {"port-unreachable", 3}, {"net-prohibited", 9}, {"host-prohibited", 10},
+                                 {"admin-prohibited", 13}, {NULL, 0}};
+static const Sym icmp6_codes[] = {{"no-route", 0}, {"admin-prohibited", 1}, {"addr-unreachable", 3},
+                                  {"port-unreachable", 4}, {"policy-fail", 5}, {"reject-route", 6}, {NULL, 0}};
+
+static const Sym *reject_codes(int family, int type) {
+    return type == 2 ? icmpx_codes : family == FAM_IP6 ? icmp6_codes : icmp_codes;
+}
+
 static void compile_reject(Ctx *C, Value v) {
-    // codes per family: inet uses icmpx, ip icmp, ip6 icmpv6
     int type = C->family == FAM_INET ? 2 : 0;
-    int code;
-    if (is_true(v) || (v.type == VAL_STRING && strcmp(AS_STRING(v)->chars, "port-unreachable") == 0)) {
-        code = C->family == FAM_INET ? 1 : C->family == FAM_IP ? 3 : 4;
-    } else if (v.type == VAL_STRING && strcmp(AS_STRING(v)->chars, "admin-prohibited") == 0) {
-        code = C->family == FAM_INET ? 3 : C->family == FAM_IP ? 13 : 1;
-    } else if (v.type == VAL_STRING && strcmp(AS_STRING(v)->chars, "tcp reset") == 0) {
-        if (C->l4 != 6) fail(C, ERR_VALUE, "reject with tcp reset needs the rule to match tcp");
+    const Sym *codes = reject_codes(C->family, type);
+    int code = (int)sym_by_name(codes, "port-unreachable")->value;
+    const Sym *named = v.type == VAL_STRING ? sym_by_name(codes, AS_STRING(v)->chars) : NULL;
+    // outside a table (fw.raw, fw.chain) the family isn't known yet: any family's name will do for now
+    if (!named && C->table < 0 && v.type == VAL_STRING &&
+        (sym_by_name(icmp_codes, AS_STRING(v)->chars) || sym_by_name(icmp6_codes, AS_STRING(v)->chars)))
+        named = codes;
+    if (v.type == VAL_STRING && strcmp(AS_STRING(v)->chars, "tcp reset") == 0) {
+        // like nft, add the tcp match it needs; nft lists it in inet tables only
+        bool had = C->l4 == 6;
+        need_l4(C, 6, "reject with tcp reset");
+        if (!had && C->family == FAM_INET) C->F->stmts[C->F->nstmts - 1].implicit = false;
         type = 1;
         code = 0;
-    } else {
-        fail(C, ERR_VALUE, "reject takes true, \"tcp reset\", \"port-unreachable\" or \"admin-prohibited\"");
+    } else if (named) {
+        code = (int)named->value;
+    } else if (!is_true(v)) {
+        char names[160] = "";
+        for (const Sym *c = codes; c->name; ++c)
+            snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", c == codes ? "" : ", ", c->name);
+        fail(C, ERR_VALUE, "reject takes true, \"tcp reset\" or an %s code (%s)",
+             type == 2 ? "icmpx" : C->family == FAM_IP6 ? "icmpv6" : "icmp", names);
     }
     Stmt *st = new_stmt(C, S_REJECT);
     st->num = type;
@@ -1113,9 +1163,19 @@ static void compile_reject(Ctx *C, Value v) {
     C->verdict = true;
 }
 
+// log levels as nft names them; 4 (warn) is the kernel's default and isn't shown
+static const char *const log_levels[] = {"emerg", "alert", "crit", "err", "warn", "notice", "info", "debug", "audit"};
+
 static void compile_expr(Ctx *C, Value e) {
     if (e.type != VAL_DICT) fail(C, ERR_TYPE, "expected an expression dict, not %s", value_type_to_string(e.type));
     if (C->verdict) fail(C, ERR_VALUE, "nothing can come after a verdict (accept, drop, reject, jump...)");
+    Value unsupported = member(e, "unsupported");
+    if (unsupported.type == VAL_STRING) {  // from fw.list: shown by fw.render, refused by fw.apply
+        Stmt *st = new_stmt(C, S_UNKNOWN);
+        st->text = AS_STRING(unsupported)->chars;
+        st->text_len = AS_STRING(unsupported)->len;
+        return;
+    }
     static const char *const selectors[] = {"meta", "ct", "payload"};
     for (int k = 0; k < 3; ++k) {
         Value sel = member(e, selectors[k]);
@@ -1140,7 +1200,9 @@ static void compile_expr(Ctx *C, Value e) {
     ObjDict *dict = AS_DICT(e);
     Value key = undef(), v = undef();
     for (int i = 0; i < dict->used; ++i) {
-        if (dict->entries[i].key.type == VAL_UNDEF || is_key(dict->entries[i].key, "port")) continue;
+        if (dict->entries[i].key.type == VAL_UNDEF || is_key(dict->entries[i].key, "port") ||
+            is_key(dict->entries[i].key, "level"))
+            continue;
         key = dict->entries[i].key;
         v = dict->entries[i].value;
         break;
@@ -1151,7 +1213,9 @@ static void compile_expr(Ctx *C, Value e) {
         compile_nat(C, e, k[0] == 's');
         return;
     }
-    if (dict->count != 1) fail(C, ERR_VALUE, "{\"%.40s\": ...} takes no other keys", k);
+    Value level = member(e, "level");
+    bool with_level = strcmp(k, "log") == 0 && level.type != VAL_UNDEF;
+    if (dict->count != 1 + with_level) fail(C, ERR_VALUE, "{\"%.40s\": ...} takes no other keys", k);
     if (strcmp(k, "accept") == 0 || strcmp(k, "drop") == 0 || strcmp(k, "continue") == 0 || strcmp(k, "return") == 0) {
         check_true(C, v, k);
         verdict(C, k[0] == 'a' ? V_ACCEPT : k[0] == 'd' ? V_DROP : k[0] == 'c' ? V_CONTINUE : V_RETURN, v);
@@ -1169,6 +1233,14 @@ static void compile_expr(Ctx *C, Value e) {
     } else if (strcmp(k, "log") == 0) {
         ObjString *prefix = is_true(v) ? NULL : text_arg(C, v, "log prefix");
         Stmt *st = new_stmt(C, S_LOG);
+        st->num = 4;
+        if (with_level) {
+            if (level.type != VAL_STRING) fail(C, ERR_TYPE, "log level takes a string");
+            int n = 0;
+            while (n < 9 && strcmp(log_levels[n], AS_STRING(level)->chars) != 0) ++n;
+            if (n == 9) fail(C, ERR_VALUE, "unknown log level \"%.40s\" (emerg alert crit err warn notice info debug audit)", AS_STRING(level)->chars);
+            C->F->stmts[C->F->nstmts - 1].num = n;
+        }
         if (prefix) {
             st->text = prefix->chars;
             st->text_len = prefix->len;
@@ -1179,6 +1251,49 @@ static void compile_expr(Ctx *C, Value e) {
 }
 
 // ---- rules, chains, tables ----
+
+// nft leaves out a match that only serves as a later field's dependency (meta l4proto tcp before
+// tcp dport), whether it was added for the field or written out; so does render, for compiled and
+// decoded rules alike, so the two compare equal
+// nft lists "tcp dport >= a tcp dport <= b" as tcp dport a-b, and so does render; r is the last rule
+static void merge_ranges(Fw *F, Rule *r) {
+    for (int i = r->first; i + 1 < r->first + r->count; ++i) {
+        Stmt *a = &F->stmts[i], *b = &F->stmts[i + 1];
+        if (a->kind != S_MATCH || b->kind != S_MATCH || a->field != b->field || a->form != F_VALUE ||
+            b->form != F_VALUE || a->op != CMP_GE || b->op != CMP_LE || fields[a->field].kind != K_PAYLOAD)
+            continue;
+        a->form = F_RANGE;
+        a->op = CMP_EQ;
+        memcpy(a->b, b->a, sizeof(a->b));
+        memmove(b, b + 1, (size_t)(F->nstmts - (i + 2)) * sizeof(Stmt));
+        F->nstmts--;
+        r->count--;
+    }
+}
+
+static void hide_deps(Fw *F, const Rule *r, int family) {
+    for (int i = r->first; i < r->first + r->count; ++i) {
+        const Stmt *st = &F->stmts[i];
+        // so does "reject with tcp reset" in an ip or ip6 table (not in inet)
+        bool reset = st->kind == S_REJECT && st->num == 1 && family != FAM_INET;
+        if (st->kind != S_MATCH && !reset && !(st->kind == S_UNKNOWN && st->field >= 0)) continue;
+        int dep = reset ? D_TCP : fields[st->field].dep;
+        int nf = dep == D_IP4 || dep == D_ICMP ? FAM_IP : dep == D_IP6 || dep == D_ICMP6 ? FAM_IP6 : 0;
+        int l4 = dep == D_TCP ? 6 : dep == D_UDP ? 17 : dep == D_ICMP ? 1 : dep == D_ICMP6 ? 58 : -1;
+        if (family != FAM_INET) nf = 0;
+        for (int j = i - 1; j >= r->first && (nf || l4 >= 0); --j) {
+            Stmt *d = &F->stmts[j];
+            if (d->kind != S_MATCH || d->form != F_VALUE || d->op != CMP_EQ) continue;
+            if (nf && d->field == F_NFPROTO && d->a[0] == nf) {
+                d->implicit = true;
+                nf = 0;
+            } else if (l4 >= 0 && fields[d->field].type == T_PROTO && d->a[0] == l4) {
+                d->implicit = true;
+                l4 = -1;
+            }
+        }
+    }
+}
 
 static void compile_rule(Ctx *C, Value rule) {
     if (rule.type != VAL_DICT || !has(rule, "exprs"))
@@ -1209,6 +1324,8 @@ static void compile_rule(Ctx *C, Value rule) {
     C->expr = 0;
     F->nrules++;
     F->rules[r].count = F->nstmts - F->rules[r].first;
+    merge_ranges(F, &F->rules[r]);
+    hide_deps(F, &F->rules[r], C->family);
 }
 
 static int hook_by_name(const char *name) {
@@ -1324,6 +1441,9 @@ static void compile_table(Ctx *C, Value d) {
     t->family = family;
     t->name = name->chars;
     t->name_len = name->len;
+    t->comment = MARK_TEXT;
+    t->comment_len = strlen(MARK_TEXT);
+    t->live = t->twin = -1;
     t->first_set = F->nsets;
     t->first_chain = F->nchains;
     C->table = ti;
@@ -1531,15 +1651,17 @@ static void out_stmt(SabfState *S, const Fw *F, const Stmt *st, int family) {
     case S_LOG:
         if (st->text) outf(S, "log prefix \"%.*s\"", (int)st->text_len, st->text);
         else out(S, "log");
+        if (st->num != 4) outf(S, " level %s", log_levels[st->num]);
         break;
-    case S_REJECT:
+    case S_REJECT: {
+        const Sym *codes = reject_codes(family, st->num);
+        const char *name = sym_name(codes, (uint32_t)st->num2);
         if (st->num == 1) out(S, "reject with tcp reset");
-        else if ((family == FAM_INET && st->num2 == 1) || (family == FAM_IP && st->num2 == 3) ||
-                 (family == FAM_IP6 && st->num2 == 4))
-            out(S, "reject");
-        else
-            outf(S, "reject with %s admin-prohibited", family == FAM_INET ? "icmpx" : family == FAM_IP ? "icmp" : "icmpv6");
+        else if (name && strcmp(name, "port-unreachable") == 0 && (st->num == 2) == (family == FAM_INET)) out(S, "reject");
+        else if (name) outf(S, "reject with %s %s", st->num == 2 ? "icmpx" : family == FAM_IP6 ? "icmpv6" : "icmp", name);
+        else outf(S, "reject with %s %d", st->num == 2 ? "icmpx" : family == FAM_IP6 ? "icmpv6" : "icmp", st->num2);
         break;
+    }
     case S_NAT: {
         bool v4 = st->num2 == FAM_IP;
         outf(S, "%s ", st->num == 0 ? "snat" : "dnat");
@@ -1555,6 +1677,7 @@ static void out_stmt(SabfState *S, const Fw *F, const Stmt *st, int family) {
         outf(S, "%s set ", fields[st->field].name);
         out_value(S, T_MARK, 4, st->a);
         break;
+    case S_UNKNOWN: outf(S, "[%.*s: not supported by fw]", (int)st->text_len, st->text); break;
     }
 }
 
@@ -1588,14 +1711,15 @@ static void out_priority(SabfState *S, const Chain *ch) {
 }
 
 static void render_table(SabfState *S, const Fw *F, const Table *t) {
-    outf(S, "table %s %.*s {\n\tcomment \"%s\"\n", family_name(t->family), (int)t->name_len, t->name, MARK_TEXT);
+    outf(S, "table %s %.*s {\n", family_name(t->family), (int)t->name_len, t->name);
+    if (t->comment) outf(S, "\tcomment \"%.*s\"\n", (int)t->comment_len, t->comment);
     bool block = false;
     for (int i = t->first_set; i < t->first_set + t->nsets; ++i) {
         const FwSet *s = &F->sets[i];
         if (!s->name) continue;
         if (block) out(S, "\n");
         block = true;
-        outf(S, "\tset %.*s {\n\t\ttype %s\n", (int)s->name_len, s->name, types[s->type].name);
+        outf(S, "\tset %.*s {\n\t\ttype %s\n", (int)s->name_len, s->name, s->type < 0 ? "(not supported by fw)" : types[s->type].name);
         if (s->interval) out(S, "\t\tflags interval\n");
         if (s->count) {
             out(S, "\t\telements = ");
@@ -1847,6 +1971,7 @@ static void encode_stmt(Ctx *C, const Stmt *st) {
     case S_LOG:
         d = expr_begin(C, "log", &elem);
         if (st->text) attr_str(C, 2, st->text, st->text_len);
+        if (st->num != 4) attr_u32(C, 5, (uint32_t)st->num);
         expr_end(C, d, elem);
         break;
     case S_REJECT: {
@@ -2090,12 +2215,16 @@ static const uint8_t *find_attr(const uint8_t *p, size_t len, int type, size_t *
     return NULL;
 }
 
-// Sends a request (a GETGEN or a table dump) and passes each reply message to fn until the end
-static void request(Ctx *C, int type, int flags, void (*fn)(Ctx *, const uint8_t *, size_t)) {
+// Sends a request (GETGEN, or a dump of one family's tables, or of one table's sets, chains, rules or
+// a set's elements) and passes each reply message to fn until the end
+static void request(Ctx *C, int type, int flags, int family, const char *table, const char *set,
+                    void (*fn)(Ctx *, const uint8_t *, size_t)) {
     Fw *F = C->F;
     F->len = 0;
     F->nmsgs = 0;
-    size_t m = msg_begin(C, type, flags, 0, M_BEGIN, 0);
+    size_t m = msg_begin(C, type, flags, family, M_BEGIN, 0);
+    if (table) attr_str(C, 1, table, strlen(table));  // CHAIN_TABLE, RULE_TABLE, SET_TABLE, ELEMS_TABLE
+    if (set) attr_str(C, ELEMS_SET, set, strlen(set));
     msg_end(C, m);
     uint32_t seq = F->seq;
     nl_send(C);
@@ -2144,9 +2273,608 @@ static void take_table(Ctx *C, const uint8_t *p, size_t len) {
     for (size_t off = 0; ud && off + 2 <= ulen;) {  // TLVs: type, length, value
         uint8_t t = ud[off], vlen = ud[off + 1];
         if (off + 2 + vlen > ulen) break;
-        if (t == 0 && vlen == sizeof(MARK_TEXT) && memcmp(ud + off + 2, MARK_TEXT, vlen) == 0) l->ours = true;
+        if (t == 0 && vlen > 0 && vlen <= TEXT_MAX + 1) {
+            memcpy(l->comment, ud + off + 2, vlen);
+            l->comment[vlen - 1] = 0;
+            l->ours = strcmp(l->comment, MARK_TEXT) == 0;
+        }
         off += 2u + vlen;
     }
+}
+
+// ---- reading the ruleset back into the IR ----
+
+// Memory that lasts until the next fw call (freed by fw_state)
+static void *pool_alloc(Ctx *C, size_t size) {
+    Fw *F = C->F;
+    size = (size + 7) & ~(size_t)7;
+    Block *b = F->pool;
+    if (!b || b->used + size > b->cap) {
+        size_t cap = size > 8192 ? size : 8192;
+        if (!(b = malloc(sizeof(Block) + cap))) out_of_memory(C);
+        b->next = F->pool;
+        b->used = 0;
+        b->cap = cap;
+        F->pool = b;
+    }
+    void *out = b->data + b->used;
+    b->used += size;
+    return out;
+}
+
+static const char *keep_text(Ctx *C, const void *p, size_t len) {
+    char *out = pool_alloc(C, len + 1);
+    memcpy(out, p, len);
+    out[len] = 0;
+    return out;
+}
+
+typedef struct {
+    const uint8_t *p;
+    size_t         len, off;
+} Attrs;
+
+static Attrs attrs_of(const uint8_t *p, size_t len) {
+    Attrs a = {p, len, 0};
+    return a;
+}
+
+// The next attribute: its type (flags removed), data and length; false at the end
+static bool next_attr(Attrs *it, int *type, const uint8_t **data, size_t *dlen) {
+    if (it->off + 4 > it->len) return false;
+    uint16_t n = get_u16(it->p + it->off);
+    if (n < 4 || it->off + n > it->len) return false;
+    *type = get_u16(it->p + it->off + 2) & 0x3fff;
+    *data = it->p + it->off + 4;
+    *dlen = n - 4u;
+    it->off += (n + 3u) & ~3u;
+    return true;
+}
+
+static uint32_t be32(const uint8_t *p, size_t len) {
+    return len >= 4 ? ntohl(get_u32(p)) : 0;
+}
+
+// A NUL-terminated string attribute into the pool
+static const char *keep_str(Ctx *C, const uint8_t *p, size_t len, size_t *out_len) {
+    size_t n = strnlen((const char *)p, len);
+    if (out_len) *out_len = n;
+    return keep_text(C, p, n);
+}
+
+// The comment in nft userdata TLVs (type 0), or NULL
+static const char *ud_comment(Ctx *C, const uint8_t *ud, size_t len, size_t *out_len) {
+    for (size_t off = 0; ud && off + 2 <= len;) {
+        uint8_t t = ud[off], vlen = ud[off + 1];
+        if (off + 2 + vlen > len) break;
+        if (t == 0 && vlen) return keep_str(C, ud + off + 2, vlen, out_len);
+        off += 2u + vlen;
+    }
+    return NULL;
+}
+
+// The bytes inside a data nest's DATA_VALUE
+static const uint8_t *data_of(const uint8_t *p, size_t len, size_t *dlen) {
+    return find_attr(p, len, DATA_VALUE, dlen);
+}
+
+static int type_by_id(uint32_t id, uint32_t len) {
+    for (int i = 0; i < T_COUNT; ++i)
+        if (types[i].name && types[i].id == id && (uint32_t)types[i].len == len) return i;
+    return -1;
+}
+
+// A dump message for a table other than the one being read: some kernels filter chain dumps by family only
+static bool other_table(Ctx *C, const uint8_t *p, size_t len) {
+    const Table *t = &C->F->tables[C->F->cur];
+    size_t n;
+    const uint8_t *name = find_attr(p + NL_HDR + NFGEN_HDR, len - NL_HDR - NFGEN_HDR, 1, &n);  // *_TABLE is 1 in all
+    return !name || strnlen((const char *)name, n) != t->name_len || memcmp(name, t->name, t->name_len) != 0;
+}
+
+static void take_set(Ctx *C, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    if (other_table(C, p, len)) return;
+    Attrs it = attrs_of(p + NL_HDR + NFGEN_HDR, len - NL_HDR - NFGEN_HDR);
+    int type;
+    const uint8_t *d;
+    size_t dlen;
+    const char *name = NULL;
+    size_t name_len = 0;
+    uint32_t flags = 0, key_type = 0, key_len = 0;
+    while (next_attr(&it, &type, &d, &dlen)) {
+        if (type == SET_NAME) name = keep_str(C, d, dlen, &name_len);
+        else if (type == SET_FLAGS) flags = be32(d, dlen);
+        else if (type == SET_KEY_TYPE) key_type = be32(d, dlen);
+        else if (type == SET_KEY_LEN) key_len = be32(d, dlen);
+    }
+    if (!name) return;
+    GROW(C, F->sets, F->nsets, F->csets);
+    FwSet *s = &F->sets[F->nsets++];
+    memset(s, 0, sizeof(*s));
+    s->kname = name;
+    if (!(flags & SET_F_ANON)) {
+        s->name = name;
+        s->name_len = name_len;
+    }
+    s->table = F->cur;
+    s->rule = -1;
+    s->type = (flags & 0xc8) || key_len > 16 ? -1 : type_by_id(key_type, key_len);  // maps, objects, concatenations
+    s->len = (int)key_len;
+    s->interval = (flags & SET_F_INTERVAL) != 0;
+    s->first = F->nelems;
+}
+
+static void take_elems(Ctx *C, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    size_t llen;
+    const uint8_t *list = find_attr(p + NL_HDR + NFGEN_HDR, len - NL_HDR - NFGEN_HDR, ELEMS_LIST, &llen);
+    Attrs it = attrs_of(list, list ? llen : 0);
+    int type;
+    const uint8_t *d;
+    size_t dlen;
+    while (next_attr(&it, &type, &d, &dlen)) {
+        size_t klen, flen;
+        const uint8_t *key = find_attr(d, dlen, ELEM_KEY, &klen);
+        const uint8_t *fl = find_attr(d, dlen, ELEM_FLAGS, &flen);
+        size_t vlen = 0;
+        const uint8_t *v = key ? data_of(key, klen, &vlen) : NULL;
+        GROW(C, F->elems, F->nelems, F->celems);
+        Elem *e = &F->elems[F->nelems++];
+        memset(e, 0, sizeof(*e));
+        if (v) memcpy(e->a, v, vlen < 16 ? vlen : 16);
+        e->b[0] = fl && (be32(fl, flen) & ELEM_F_END) ? 1 : 0;  // sorted out in finish_set
+    }
+}
+
+static int key_end_cmp(const void *x, const void *y) {
+    const Elem *a = x, *b = y;
+    int c = memcmp(a->a, b->a, 16);
+    return c ? c : (int)b->b[0] - (int)a->b[0];  // an end before a start at the same key
+}
+
+static void decrement(uint8_t *p, int len) {
+    for (int i = len - 1; i >= 0; --i)
+        if (p[i]-- != 0) return;
+}
+
+// The keys of set si as the IR keeps them: sorted, intervals as [a, b]
+static void finish_set(Fw *F, int si) {
+    FwSet *s = &F->sets[si];
+    Elem *e = &F->elems[s->first];
+    int n = F->nelems - s->first, out = 0;
+    if (!s->interval) {
+        for (int i = 0; i < n; ++i) memcpy(e[i].b, e[i].a, 16);
+        qsort(e, (size_t)n, sizeof(Elem), elem_cmp);
+        s->count = n;
+        return;
+    }
+    qsort(e, (size_t)n, sizeof(Elem), key_end_cmp);
+    int start = -1;
+    uint8_t first[16] = {0};
+    for (int i = 0; i < n; ++i) {
+        if (e[i].b[0]) {  // an end key closes the open range
+            if (start < 0) continue;
+            Elem *o = &e[out++];
+            memcpy(o->a, first, 16);
+            memcpy(o->b, e[i].a, 16);
+            decrement(o->b, s->len);
+            start = -1;
+        } else {
+            if (start >= 0) {  // two starts in a row: the first was a single key
+                Elem *o = &e[out++];
+                memcpy(o->a, first, 16);
+                memcpy(o->b, first, 16);
+            }
+            memcpy(first, e[i].a, 16);
+            start = i;
+        }
+    }
+    if (start >= 0) {  // open to the end of the key space
+        Elem *o = &e[out++];
+        memcpy(o->a, first, 16);
+        memset(o->b, 0, 16);
+        memset(o->b, 0xff, (size_t)s->len);
+    }
+    s->count = out;
+    F->nelems = s->first + out;
+}
+
+static void take_chain(Ctx *C, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    if (other_table(C, p, len)) return;
+    Attrs it = attrs_of(p + NL_HDR + NFGEN_HDR, len - NL_HDR - NFGEN_HDR);
+    int type;
+    const uint8_t *d;
+    size_t dlen;
+    GROW(C, F->chains, F->nchains, F->cchains);
+    Chain *ch = &F->chains[F->nchains];
+    memset(ch, 0, sizeof(*ch));
+    ch->table = F->cur;
+    ch->hook = ch->policy = -1;
+    while (next_attr(&it, &type, &d, &dlen)) {
+        if (type == CHAIN_NAME) {
+            ch->name = keep_str(C, d, dlen, &ch->name_len);
+        } else if (type == CHAIN_HOOK) {
+            size_t n;
+            const uint8_t *h = find_attr(d, dlen, HOOK_NUM, &n);
+            ch->hook = h ? (int)be32(h, n) : -1;
+            h = find_attr(d, dlen, HOOK_PRIORITY, &n);
+            ch->priority = h ? (int32_t)be32(h, n) : 0;
+        } else if (type == CHAIN_POLICY) {
+            ch->policy = (int)be32(d, dlen);
+        } else if (type == CHAIN_TYPE) {
+            for (int i = 0; i < 3; ++i)
+                if (strncmp((const char *)d, chain_types[i], dlen) == 0 && strlen(chain_types[i]) + 1 == dlen) ch->type = i;
+        }
+    }
+    if (ch->name) F->nchains++;
+}
+
+
+// What the expressions so far left in the registers
+typedef struct {
+    int     field, len;  // loaded into a register: index in fields (-1: nothing) and bytes
+    bool    swapped, masked;
+    uint8_t mask[16];
+    uint8_t imm[32][16];  // immediate values by register
+    int     nfproto, l4;  // what the rule has matched, to tell tcp dport from udp dport
+    int     last;         // the field a cmp just used, still in its register (older nft: >= a, <= b on one load)
+    int     family;
+    char    pending[40];  // field -2: a load fw can't name ("@nh,8,8"); it and what uses it become one unknown
+} Dec;
+
+// An expression fw can't represent, named after it and the load it works on ("tcp dport lookup")
+static Stmt *dec_unknown(Ctx *C, Dec *D, const char *name) {
+    char buf[64];
+    const char *what = D->field >= 0 ? fields[D->field].name : D->field == -2 ? D->pending : NULL;
+    if (what && strcmp(name, "load") == 0) snprintf(buf, sizeof(buf), "%s", what);
+    else if (what) snprintf(buf, sizeof(buf), "%s %s", what, name);
+    else snprintf(buf, sizeof(buf), "%s", name);
+    Stmt *st = new_stmt(C, S_UNKNOWN);
+    st->text = keep_text(C, buf, strlen(buf));
+    st->text_len = strlen(buf);
+    st->field = (int8_t)(D->field >= 0 ? D->field : -1);  // so hide_deps sees what it depends on
+    D->field = -1;
+    D->masked = D->swapped = false;
+    return st;
+}
+
+static int field_of(int kind, uint32_t code) {
+    for (int i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])); ++i)
+        if (fields[i].kind == kind && fields[i].code == code) return i;
+    return -1;
+}
+
+// The payload field at base / offset (len bytes, fewer for an address prefix), as the rule's context says
+static int payload_field(const Dec *D, uint32_t base, uint32_t off, uint32_t len) {
+    int best = -1, score = -1;
+    for (int i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])); ++i) {
+        const Field *f = &fields[i];
+        bool addr = f->type == T_IP4 || f->type == T_IP6;
+        if (f->kind != K_PAYLOAD || f->code != base || f->offset != off || !(len == (uint32_t)f->len || (addr && len < (uint32_t)f->len)))
+            continue;
+        int d = f->dep;
+        int nf = d == D_IP4 || d == D_ICMP ? FAM_IP : d == D_IP6 || d == D_ICMP6 ? FAM_IP6 : 0;
+        int l4 = d == D_TCP ? 6 : d == D_UDP ? 17 : d == D_ICMP ? 1 : d == D_ICMP6 ? 58 : -1;
+        bool ok = (!nf || D->nfproto == nf) && (l4 < 0 || D->l4 == l4);
+        int sc = ok ? (d ? 2 : 1) : 0;
+        if (sc > score) {
+            best = i;
+            score = sc;
+        }
+    }
+    return best;
+}
+
+// The prefix length if mask is that many leading ones, else -1
+static int mask_prefix(const uint8_t *mask, int len) {
+    int n = 0;
+    while (n < len * 8 && (mask[n / 8] & (0x80 >> (n % 8)))) n++;
+    for (int i = n; i < len * 8; ++i)
+        if (mask[i / 8] & (0x80 >> (i % 8))) return -1;
+    return n;
+}
+
+static void dec_cmp(Ctx *C, Dec *D, int op, const uint8_t *v, size_t vlen) {
+    if (D->field == -1 && D->last >= 0) {
+        D->field = D->last;
+        D->len = fields[D->last].len;
+    }
+    D->last = -1;
+    if (D->field < 0 || vlen > 16) {
+        dec_unknown(C, D, "cmp");
+        return;
+    }
+    const Field *f = &fields[D->field];
+    const DataType *t = &types[f->type];
+    bool addr = f->type == T_IP4 || f->type == T_IP6;
+    Stmt *st = new_stmt(C, S_MATCH);
+    st->field = (int8_t)D->field;
+    st->op = (uint8_t)op;
+    memcpy(st->a, v, vlen);
+    static const uint8_t zero[16];
+    if (D->masked) {
+        int prefix = addr ? mask_prefix(D->mask, f->len) : -1;
+        if (t->bitmask && memcmp(v, zero, vlen) == 0 && (op == CMP_EQ || op == CMP_NE)) {
+            st->form = F_ANY;
+            st->op = op == CMP_NE ? CMP_EQ : CMP_NE;
+            memcpy(st->a, D->mask, 16);
+        } else if (prefix >= 0) {
+            st->form = F_PREFIX;
+            st->prefix = (int16_t)prefix;
+        } else {
+            st->form = F_MASK;
+            memcpy(st->b, D->mask, 16);
+        }
+    } else if (D->len < f->len && addr) {
+        st->form = F_PREFIX;
+        st->prefix = (int16_t)(D->len * 8);
+    } else if (f->type == T_IFNAME && vlen < 16 && memchr(v, 0, vlen) == NULL) {
+        st->form = F_WILD;
+        st->len = (uint8_t)vlen;
+    } else {
+        st->form = F_VALUE;
+        if (D->swapped) put_int(st->a, f->len, true, get_int(v, f->len, false));
+        if (op == CMP_EQ && t == &types[T_PROTO]) D->l4 = st->a[0];
+        if (op == CMP_EQ && D->field == F_NFPROTO) D->nfproto = st->a[0];
+        if (!D->swapped && D->len == f->len) D->last = D->field;
+    }
+    D->field = -1;
+    D->masked = D->swapped = false;
+}
+
+static void dec_expr(Ctx *C, Dec *D, const char *name, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    if (strcmp(name, "cmp") != 0) D->last = -1;
+    size_t n1, n2, n3, n4;
+    const uint8_t *a1 = find_attr(p, len, 1, &n1), *a2 = find_attr(p, len, 2, &n2);
+    const uint8_t *a3 = find_attr(p, len, 3, &n3), *a4 = find_attr(p, len, 4, &n4);
+    if (strcmp(name, "meta") == 0 || strcmp(name, "ct") == 0) {
+        int kind = name[0] == 'm' ? K_META : K_CT;
+        const uint8_t *sreg = kind == K_META ? a3 : a4;
+        int fi = a2 ? field_of(kind, be32(a2, n2)) : -1;
+        if (a1 && fi >= 0 && (kind == K_META || !a3)) {  // a load (ct with a direction: not supported)
+            if (D->field != -1) dec_unknown(C, D, "load");
+            D->field = fi;
+            D->len = fields[fi].len;
+        } else if (sreg && fi >= 0 && fields[fi].type == T_MARK && be32(sreg, 4) < 32) {
+            Stmt *st = new_stmt(C, S_SET);
+            st->field = (int8_t)fi;
+            memcpy(st->a, D->imm[be32(sreg, 4)], 4);
+        } else if (a1 && a2) {  // a load of a key fw doesn't know
+            if (D->field != -1) dec_unknown(C, D, "load");
+            snprintf(D->pending, sizeof(D->pending), "%s key %u", name, (unsigned)be32(a2, n2));
+            D->field = -2;
+        } else {
+            if (D->field != -1) dec_unknown(C, D, "load");
+            char what[32];
+            if (a2 && sreg) snprintf(what, sizeof(what), "%s key %u set", name, (unsigned)be32(a2, n2));
+            else snprintf(what, sizeof(what), "%s", name);
+            dec_unknown(C, D, keep_text(C, what, strlen(what)));
+        }
+    } else if (strcmp(name, "payload") == 0) {
+        int fi = a1 && a2 && a3 && a4 ? payload_field(D, be32(a2, n2), be32(a3, n3), be32(a4, n4)) : -1;
+        if (D->field != -1) dec_unknown(C, D, "load");
+        if (find_attr(p, len, 5, &n1) || !a1 || !a2 || !a3 || !a4) {  // payload writes aren't supported
+            dec_unknown(C, D, "payload");
+        } else if (fi < 0) {  // nft's raw syntax: @base,offset,length in bits
+            static const char *const bases[] = {"ll", "nh", "th", "ih"};
+            uint32_t base = be32(a2, n2);
+            snprintf(D->pending, sizeof(D->pending), "@%s,%u,%u", base < 4 ? bases[base] : "?",
+                     (unsigned)be32(a3, n3) * 8, (unsigned)be32(a4, n4) * 8);
+            D->field = -2;
+        } else {
+            D->field = fi;
+            D->len = (int)be32(a4, n4);
+        }
+    } else if (strcmp(name, "bitwise") == 0) {
+        size_t ml, xl;
+        const uint8_t *m = find_attr(p, len, 4, &n4) ? data_of(find_attr(p, len, 4, &n4), n4, &ml) : NULL;
+        const uint8_t *x = find_attr(p, len, 5, &n3) ? data_of(find_attr(p, len, 5, &n3), n3, &xl) : NULL;
+        static const uint8_t zero[16];
+        size_t opl;
+        const uint8_t *op = find_attr(p, len, 6, &opl);
+        if (D->field == -2) {
+            // stays with the pending load
+        } else if (D->field < 0 || !m || ml > 16 || (x && (xl > 16 || memcmp(x, zero, xl) != 0)) || (op && be32(op, opl) != 0)) {
+            dec_unknown(C, D, "bitwise");
+        } else {
+            memset(D->mask, 0, 16);
+            memcpy(D->mask, m, ml);
+            D->masked = true;
+        }
+    } else if (strcmp(name, "byteorder") == 0) {
+        if (D->field == -1) dec_unknown(C, D, "byteorder");
+        else D->swapped = true;
+    } else if (strcmp(name, "cmp") == 0) {
+        size_t vl;
+        const uint8_t *v = a3 ? data_of(a3, n3, &vl) : NULL;
+        if (!v || !a2) dec_unknown(C, D, "cmp");
+        else dec_cmp(C, D, (int)be32(a2, n2), v, vl);
+    } else if (strcmp(name, "range") == 0) {
+        size_t fl, tl;
+        const uint8_t *from = a3 ? data_of(a3, n3, &fl) : NULL, *to = a4 ? data_of(a4, n4, &tl) : NULL;
+        if (D->field < 0 || D->masked || !from || !to || fl > 16 || tl > 16 || D->len != fields[D->field].len) {
+            dec_unknown(C, D, "range");
+            return;
+        }
+        Stmt *st = new_stmt(C, S_MATCH);
+        st->field = (int8_t)D->field;
+        st->form = F_RANGE;
+        st->op = a2 && be32(a2, n2) ? CMP_NE : CMP_EQ;
+        memcpy(st->a, from, fl);
+        memcpy(st->b, to, tl);
+        D->field = -1;
+        D->swapped = false;
+    } else if (strcmp(name, "lookup") == 0) {
+        size_t fl;
+        const uint8_t *flags = find_attr(p, len, 5, &fl);
+        int si = -1;
+        if (a1 && !a3) {  // a3: a map lookup, not supported
+            for (int i = F->tables[F->cur].first_set; i < F->nsets; ++i)
+                if (strncmp(F->sets[i].kname, (const char *)a1, n1) == 0 && strlen(F->sets[i].kname) == strnlen((const char *)a1, n1))
+                    si = i;
+        }
+        if (D->field < 0 || D->masked || si < 0 || F->sets[si].type < 0) {
+            dec_unknown(C, D, "lookup");
+            return;
+        }
+        Stmt *st = new_stmt(C, S_MATCH);
+        st->field = (int8_t)D->field;
+        st->form = F_SET;
+        st->set = si;
+        st->op = flags && (be32(flags, fl) & 1) ? CMP_NE : CMP_EQ;
+        D->field = -1;
+        D->swapped = false;
+    } else if (strcmp(name, "immediate") == 0) {
+        uint32_t reg = a1 ? be32(a1, n1) : 99;
+        if (reg == 0 && a2) {
+            size_t vl, cl, chl;
+            const uint8_t *v = find_attr(a2, n2, DATA_VERDICT, &vl);
+            const uint8_t *code = v ? find_attr(v, vl, VERDICT_CODE, &cl) : NULL;
+            const uint8_t *chain = v ? find_attr(v, vl, VERDICT_CHAIN, &chl) : NULL;
+            if (!code) {
+                dec_unknown(C, D, "immediate");
+                return;
+            }
+            Stmt *st = new_stmt(C, S_VERDICT);
+            st->num = (int32_t)be32(code, cl);
+            if (chain) st->text = keep_str(C, chain, chl, &st->text_len);
+        } else if (reg < 32 && a2) {
+            size_t vl;
+            const uint8_t *v = data_of(a2, n2, &vl);
+            memset(D->imm[reg], 0, 16);
+            if (v) memcpy(D->imm[reg], v, vl < 16 ? vl : 16);
+        } else {
+            dec_unknown(C, D, "immediate");
+        }
+    } else if (strcmp(name, "counter") == 0) {
+        new_stmt(C, S_COUNTER);
+    } else if (strcmp(name, "notrack") == 0) {
+        new_stmt(C, S_NOTRACK);
+    } else if (strcmp(name, "masq") == 0 && !a1 && !a2 && !a3) {
+        new_stmt(C, S_MASQ);
+    } else if (strcmp(name, "log") == 0 && !a1 && !a3 && !a4 && !find_attr(p, len, 6, &n3) &&
+               (!find_attr(p, len, 5, &n1) || be32(find_attr(p, len, 5, &n1), n1) < 8)) {
+        const uint8_t *level = find_attr(p, len, 5, &n1);
+        Stmt *st = new_stmt(C, S_LOG);
+        st->num = level ? (int32_t)be32(level, n1) : 4;
+        if (a2) st->text = keep_str(C, a2, n2, &st->text_len);
+    } else if (strcmp(name, "reject") == 0 && a1) {
+        Stmt *st = new_stmt(C, S_REJECT);
+        st->num = (int32_t)be32(a1, n1);
+        st->num2 = a2 && n2 ? a2[0] : 0;
+    } else if (strcmp(name, "nat") == 0 && a1 && a2 && a3) {
+        size_t n5, n6, n7;
+        const uint8_t *pmin = find_attr(p, len, 5, &n5), *pmax = find_attr(p, len, 6, &n6), *fl = find_attr(p, len, 7, &n7);
+        uint32_t reg = be32(a3, n3), family = be32(a2, n2), preg = pmin ? be32(pmin, n5) : 0;
+        bool ok = reg < 32 && (!a4 || be32(a4, n4) == reg) && (!pmin || (preg < 32 && (!pmax || be32(pmax, n6) == preg))) &&
+                  (!fl || (be32(fl, n7) & ~3u) == 0) && (family == FAM_IP || family == FAM_IP6);
+        if (!ok) {
+            dec_unknown(C, D, "nat");
+            return;
+        }
+        Stmt *st = new_stmt(C, S_NAT);
+        st->num = (int32_t)be32(a1, n1);
+        st->num2 = (int32_t)family;
+        st->len = family == FAM_IP ? 4 : 16;
+        memcpy(st->a, D->imm[reg], 16);
+        st->prefix = pmin ? 1 : -1;
+        if (pmin) memcpy(st->b, D->imm[preg], 2);
+    } else {
+        dec_unknown(C, D, name);
+    }
+}
+
+static void take_rule(Ctx *C, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    if (other_table(C, p, len)) return;
+    const Table *t = &F->tables[F->cur];
+    const uint8_t *attrs = p + NL_HDR + NFGEN_HDR;
+    size_t n = len - NL_HDR - NFGEN_HDR, cl, el, ul;
+    const uint8_t *chain = find_attr(attrs, n, RULE_CHAIN, &cl), *exprs = find_attr(attrs, n, RULE_EXPRESSIONS, &el);
+    const uint8_t *ud = find_attr(attrs, n, RULE_USERDATA, &ul);
+    int ci = -1;
+    for (int i = t->first_chain; chain && i < F->nchains; ++i)
+        if (strlen(F->chains[i].name) == strnlen((const char *)chain, cl) && strncmp(F->chains[i].name, (const char *)chain, cl) == 0)
+            ci = i;
+    if (ci < 0) return;
+    GROW(C, F->rules, F->nrules, F->crules);
+    Rule *r = &F->rules[F->nrules];
+    memset(r, 0, sizeof(*r));
+    r->first = F->nstmts;
+    r->chain = ci;
+    if (ud) r->comment = ud_comment(C, ud, ul, &r->comment_len);
+    Dec *D = calloc(1, sizeof(Dec));
+    if (!D) out_of_memory(C);
+    D->field = -1;
+    D->last = -1;
+    D->l4 = -1;
+    D->family = t->family;
+    D->nfproto = t->family == FAM_INET ? 0 : t->family;
+    Attrs it = attrs_of(exprs, exprs ? el : 0);
+    int type;
+    const uint8_t *d;
+    size_t dlen;
+    while (next_attr(&it, &type, &d, &dlen)) {
+        size_t nl, xl;
+        const uint8_t *name = find_attr(d, dlen, EXPR_NAME, &nl), *data = find_attr(d, dlen, EXPR_DATA, &xl);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%.*s", name ? (int)strnlen((const char *)name, nl) : 0, name ? (const char *)name : "");
+        dec_expr(C, D, keep_text(C, buf, strlen(buf)), data ? data : d, data ? xl : 0);
+    }
+    if (D->field != -1) dec_unknown(C, D, "load");
+    free(D);
+    r = &F->rules[F->nrules++];
+    r->count = F->nstmts - r->first;
+    merge_ranges(F, r);
+    hide_deps(F, r, t->family);
+}
+
+// Reads live table j (in F->live) into the IR as a new Table; its rules are grouped by chain
+static void read_table(Ctx *C, int j) {
+    Fw *F = C->F;
+    Live *l = &F->live[j];
+    GROW(C, F->tables, F->ntables, F->ctables);
+    int ti = F->ntables++;
+    Table *t = &F->tables[ti];
+    memset(t, 0, sizeof(*t));
+    t->family = l->family;
+    t->name = keep_str(C, (const uint8_t *)l->name, sizeof(l->name), &t->name_len);
+    if (l->comment[0]) t->comment = keep_str(C, (const uint8_t *)l->comment, sizeof(l->comment), &t->comment_len);
+    t->exists = true;
+    t->live = j;
+    t->twin = -1;
+    t->first_set = F->nsets;
+    F->cur = ti;
+    request(C, MSG_GETSET, NL_DUMP, l->family, l->name, NULL, take_set);
+    t = &F->tables[ti];
+    t->nsets = F->nsets - t->first_set;
+    for (int i = t->first_set; i < t->first_set + t->nsets; ++i) {
+        F->cur = i;
+        F->sets[i].first = F->nelems;
+        request(C, MSG_GETSETELEM, NL_DUMP, l->family, l->name, F->sets[i].kname, take_elems);
+        finish_set(F, i);
+    }
+    F->cur = ti;
+    t->first_chain = F->nchains;
+    request(C, MSG_GETCHAIN, NL_DUMP, l->family, l->name, NULL, take_chain);
+    t->nchains = F->nchains - t->first_chain;
+    int first = F->nrules;
+    request(C, MSG_GETRULE, NL_DUMP, l->family, l->name, NULL, take_rule);
+    int n = F->nrules - first;
+    Rule *tmp = malloc((size_t)(n ? n : 1) * sizeof(Rule));
+    if (!tmp) out_of_memory(C);
+    memcpy(tmp, F->rules + first, (size_t)n * sizeof(Rule));
+    int k = first;
+    for (int c = t->first_chain; c < t->first_chain + t->nchains; ++c) {
+        F->chains[c].first = k;
+        for (int i = 0; i < n; ++i)
+            if (tmp[i].chain == c) F->rules[k++] = tmp[i];
+        F->chains[c].count = k - F->chains[c].first;
+    }
+    free(tmp);
 }
 
 static void describe_msg(const Fw *F, const Msg *m, char *buf, size_t size) {
@@ -2258,89 +2986,274 @@ static bool kept(Value keep, const Live *l) {
     return false;
 }
 
+// mode= and keep= (and takeover= for fw.apply), shared by fw.apply and fw.diff
+typedef struct {
+    bool  ruleset, takeover;
+    Value keep;
+} Opts;
+
+static void parse_opts(Ctx *C, Value mode, Value keep, Value takeover, Opts *o) {
+    o->ruleset = false;
+    if (mode.type == VAL_STRING && strcmp(AS_STRING(mode)->chars, "ruleset") == 0) o->ruleset = true;
+    else if (mode.type != VAL_NIL && !(mode.type == VAL_STRING && strcmp(AS_STRING(mode)->chars, "tables") == 0))
+        fail(C, ERR_VALUE, "mode must be \"tables\" or \"ruleset\"");
+    if (keep.type != VAL_NIL) {
+        if (!o->ruleset) fail(C, ERR_VALUE, "keep= goes with mode=\"ruleset\"");
+        if (keep.type != VAL_LIST) fail(C, ERR_TYPE, "keep must be a list of patterns (\"ip nat\", \"docker*\")");
+        for (int i = 0; i < AS_LIST(keep)->count; ++i)
+            if (AS_LIST(keep)->items[i].type != VAL_STRING) fail(C, ERR_TYPE, "keep must be a list of strings");
+    }
+    if (takeover.type != VAL_NIL && takeover.type != VAL_BOOL) fail(C, ERR_TYPE, "takeover must be true or false");
+    o->keep = keep;
+    o->takeover = is_true(takeover);
+}
+
+// Reads the live ruleset for wanted tables 0..nwant-1: which exist (each decoded as its twin), and
+// in ruleset mode which go (decoded too if decode_removed). Returns the ruleset generation.
+static uint32_t read_live(Ctx *C, int nwant, const Opts *o, bool decode_removed) {
+    Fw *F = C->F;
+    F->ntables = nwant;  // drop what an earlier attempt decoded
+    nl_open(C);
+    F->genid = 0;
+    request(C, MSG_GETGEN, 0, 0, NULL, NULL, take_gen);
+    uint32_t gen = F->genid;
+    F->nlive = 0;
+    request(C, MSG_GETTABLE, NL_DUMP, 0, NULL, NULL, take_table);
+    for (int i = 0; i < nwant; ++i) {
+        Table *t = &F->tables[i];
+        t->exists = false;
+        t->twin = -1;
+        for (int j = 0; j < F->nlive; ++j) {
+            const Live *l = &F->live[j];
+            if (l->family != t->family || strlen(l->name) != t->name_len || memcmp(l->name, t->name, t->name_len) != 0)
+                continue;
+            t->exists = true;
+            if (!l->ours && !o->ruleset && !o->takeover)
+                fail(C, ERR_VALUE, "table %s %s exists and wasn't made by SABF; pass takeover=true to replace it",
+                     family_name(t->family), l->name);
+            read_table(C, j);
+            F->tables[i].twin = F->ntables - 1;
+        }
+    }
+    for (int j = 0; j < F->nlive; ++j) {
+        Live *l = &F->live[j];
+        bool listed = false;
+        for (int i = 0; i < nwant; ++i)
+            listed |= l->family == F->tables[i].family && strlen(l->name) == F->tables[i].name_len &&
+                      memcmp(l->name, F->tables[i].name, F->tables[i].name_len) == 0;
+        l->remove = o->ruleset && !listed && !kept(o->keep, l);
+        if (!l->remove) continue;
+        guard_fw(C->S, family_name(l->family), l->name, C->line);
+        if (decode_removed) read_table(C, j);
+    }
+    close_socket(F);
+    return gen;
+}
+
+// read_live, but an error comes back as false (recorded in S) instead of being raised, and doesn't
+// count as the change failing in the audit record
+static bool try_read_live(Ctx *C, int nwant, const Opts *o, uint32_t *gen) {
+    SabfState *S = C->S;
+    bool pending = S->guard.pending;
+    jmp_buf on_error, *outer = S->error_jmp;
+    int sp = S->sp, depth = S->depth;
+    S->guard.pending = false;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
+        S->sp = sp;
+        S->depth = depth;
+        S->guard.pending = pending;
+        close_socket(C->F);
+        return false;
+    }
+    *gen = read_live(C, nwant, o, false);
+    S->error_jmp = outer;
+    S->guard.pending = pending;
+    return true;
+}
+
+// Table ti as fw.render shows it, kept in the pool ("" for -1)
+static const char *table_text(Ctx *C, int ti, size_t *len) {
+    if (ti < 0) {
+        *len = 0;
+        return "";
+    }
+    scratch_reset(C->S);
+    render_table(C->S, C->F, &C->F->tables[ti]);
+    *len = C->S->scratch_len;
+    return keep_text(C, C->S->scratch, *len);
+}
+
+static bool same_table(Ctx *C, int a, int b) {
+    size_t alen, blen;
+    const char *x = table_text(C, a, &alen), *y = table_text(C, b, &blen);
+    return alen == blen && memcmp(x, y, alen) == 0;
+}
+
+// ---- unified diffs ----
+
+typedef struct {
+    const char *p;
+    int         n;
+} Line;
+
+static Line *split_lines(Ctx *C, const char *text, size_t len, int *count) {
+    int n = 0;
+    for (size_t i = 0; i < len; ++i) n += text[i] == '\n';
+    Line *lines = pool_alloc(C, sizeof(Line) * (size_t)(n + 1));
+    n = 0;
+    for (size_t i = 0, start = 0; i < len; ++i)
+        if (text[i] == '\n') {
+            lines[n].p = text + start;
+            lines[n++].n = (int)(i - start + 1);
+            start = i + 1;
+        }
+    *count = n;
+    return lines;
+}
+
+static bool same_line(const Line *a, const Line *b) {
+    return a->n == b->n && memcmp(a->p, b->p, (size_t)a->n) == 0;
+}
+
+typedef struct {
+    char op;     // ' ', '-' or '+'
+    int  ai, bi; // the line in a and b this is, or comes before
+} Op;
+
+static const char *diff_range(char *buf, int start, int len) {  // as Python's difflib writes it
+    if (len == 1) snprintf(buf, 32, "%d", start + 1);
+    else snprintf(buf, 32, "%d,%d", len ? start + 1 : start, len);
+    return buf;
+}
+
+// Appends to the scratch buffer a unified diff from a to b with 3 lines of context, if they differ
+static void unified(Ctx *C, const char *label, const char *a, size_t alen, const char *b, size_t blen) {
+    int na, nb;
+    Line *A = split_lines(C, a, alen, &na), *B = split_lines(C, b, blen, &nb);
+    int pre = 0, suf = 0;
+    while (pre < na && pre < nb && same_line(&A[pre], &B[pre])) pre++;
+    while (suf < na - pre && suf < nb - pre && same_line(&A[na - 1 - suf], &B[nb - 1 - suf])) suf++;
+    int n = na - pre - suf, m = nb - pre - suf;
+    if (n == 0 && m == 0) return;
+    Op *ops = pool_alloc(C, sizeof(Op) * (size_t)(na + nb + 1));
+    int nops = 0;
+    for (int i = 0; i < pre; ++i) ops[nops++] = (Op){' ', i, i};
+    if ((double)(n + 1) * (m + 1) <= 4e6) {  // the longest common subsequence of the middle
+        int *L = pool_alloc(C, sizeof(int) * (size_t)(n + 1) * (size_t)(m + 1));
+#define AT(i, j) L[(size_t)(i) * (size_t)(m + 1) + (size_t)(j)]
+        for (int i = n; i >= 0; --i)
+            for (int j = m; j >= 0; --j)
+                AT(i, j) = i == n || j == m ? 0
+                         : same_line(&A[pre + i], &B[pre + j]) ? AT(i + 1, j + 1) + 1
+                         : AT(i + 1, j) > AT(i, j + 1) ? AT(i + 1, j) : AT(i, j + 1);
+        int i = 0, j = 0;
+        while (i < n || j < m) {
+            if (i < n && j < m && same_line(&A[pre + i], &B[pre + j])) ops[nops++] = (Op){' ', pre + i++, pre + j++};
+            else if (i < n && (j == m || AT(i + 1, j) >= AT(i, j + 1))) ops[nops++] = (Op){'-', pre + i++, pre + j};
+            else ops[nops++] = (Op){'+', pre + i, pre + j++};
+        }
+#undef AT
+    } else {  // too large to compare line by line: all of the middle changed
+        for (int i = 0; i < n; ++i) ops[nops++] = (Op){'-', pre + i, pre};
+        for (int j = 0; j < m; ++j) ops[nops++] = (Op){'+', pre + n, pre + j};
+    }
+    for (int i = 0; i < suf; ++i) ops[nops++] = (Op){' ', na - suf + i, nb - suf + i};
+    SabfState *S = C->S;
+    outf(S, "--- %s (live)\n+++ %s (wanted)\n", label, label);
+    for (int i = 0; i < nops;) {
+        if (ops[i].op == ' ') {
+            i++;
+            continue;
+        }
+        int start = i > 3 ? i - 3 : 0, last = i;
+        for (int j = i; j < nops; ++j) {
+            if (ops[j].op != ' ') last = j;
+            else if (j - last > 6) break;
+        }
+        int stop = last + 4 < nops ? last + 4 : nops, ca = 0, cb = 0;
+        for (int k = start; k < stop; ++k) {
+            ca += ops[k].op != '+';
+            cb += ops[k].op != '-';
+        }
+        char r1[32], r2[32];
+        outf(S, "@@ -%s +%s @@\n", diff_range(r1, ops[start].ai, ca), diff_range(r2, ops[start].bi, cb));
+        for (int k = start; k < stop; ++k) {
+            const Line *l = ops[k].op == '+' ? &B[ops[k].bi] : &A[ops[k].ai];
+            scratch_append(S, &ops[k].op, 1);
+            scratch_append(S, l->p, (size_t)l->n);
+        }
+        i = stop;
+    }
+}
+
 // fw.apply(tables, mode="tables", keep=nil, takeover=false): replaces the given tables in one
-// atomic transaction. mode="ruleset" also deletes every other table except those matching keep.
+// atomic transaction, if they differ from what's live. mode="ruleset" also deletes every other
+// table except those matching keep. Returns whether anything changed.
 static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fw.apply", argc, 1, 4, line);
     Ctx C;
     init_ctx(&C, S, "fw.apply", line);
-    Value mode = argc > 1 ? args[1] : make_nil(), keep = argc > 2 ? args[2] : make_nil();
-    Value takeover = argc > 3 ? args[3] : make_nil();
-    bool ruleset = false;
-    if (mode.type == VAL_STRING && strcmp(AS_STRING(mode)->chars, "ruleset") == 0) ruleset = true;
-    else if (mode.type != VAL_NIL && !(mode.type == VAL_STRING && strcmp(AS_STRING(mode)->chars, "tables") == 0))
-        fail(&C, ERR_VALUE, "mode must be \"tables\" or \"ruleset\"");
-    if (keep.type != VAL_NIL) {
-        if (!ruleset) fail(&C, ERR_VALUE, "keep= goes with mode=\"ruleset\"");
-        if (keep.type != VAL_LIST) fail(&C, ERR_TYPE, "keep must be a list of patterns (\"ip nat\", \"docker*\")");
-        for (int i = 0; i < AS_LIST(keep)->count; ++i)
-            if (AS_LIST(keep)->items[i].type != VAL_STRING) fail(&C, ERR_TYPE, "keep must be a list of strings");
-    }
-    if (takeover.type != VAL_NIL && takeover.type != VAL_BOOL) fail(&C, ERR_TYPE, "takeover must be true or false");
+    Opts o;
+    parse_opts(&C, argc > 1 ? args[1] : make_nil(), argc > 2 ? args[2] : make_nil(), argc > 3 ? args[3] : make_nil(), &o);
     compile_tables(&C, args[0]);
     Fw *F = C.F;
+    int nwant = F->ntables;
+    for (int r = 0; r < F->nrules; ++r)
+        for (int i = F->rules[r].first; i < F->rules[r].first + F->rules[r].count; ++i)
+            if (F->stmts[i].kind == S_UNKNOWN) {
+                const Chain *ch = &F->chains[F->rules[r].chain];
+                const Table *t = &F->tables[ch->table];
+                fail(&C, ERR_VALUE, "table %s %.*s, chain %.*s, rule %d: fw can't apply \"%.*s\" (an expression fw.list couldn't read)",
+                     family_name(t->family), (int)t->name_len, t->name, (int)ch->name_len, ch->name, r - ch->first + 1,
+                     (int)F->stmts[i].text_len, F->stmts[i].text);
+            }
     audit_begin(S, "fw.apply", line);
-    audit_arg(S, ruleset ? "mode=ruleset" : "mode=tables", ruleset ? 12 : 11);
+    audit_arg(S, o.ruleset ? "mode=ruleset" : "mode=tables", o.ruleset ? 12 : 11);
     char text[300];
-    for (int i = 0; i < F->ntables; ++i) {
+    for (int i = 0; i < nwant; ++i) {
         int n = snprintf(text, sizeof(text), "%s %.*s", family_name(F->tables[i].family), (int)F->tables[i].name_len,
                          F->tables[i].name);
         audit_arg(S, text, (size_t)n);
     }
-    for (int i = 0; i < F->ntables; ++i) guard_fw(S, family_name(F->tables[i].family), F->tables[i].name, line);
-    if (dry_run_skip(S)) return make_nil();
+    for (int i = 0; i < nwant; ++i) guard_fw(S, family_name(F->tables[i].family), F->tables[i].name, line);
     for (int attempt = 0;; ++attempt) {
-        nl_open(&C);
-        F->genid = 0;
-        request(&C, MSG_GETGEN, 0, take_gen);
-        uint32_t gen = F->genid;
-        F->nlive = 0;
-        request(&C, MSG_GETTABLE, NL_DUMP, take_table);
-        close_socket(F);
-        for (int i = 0; i < F->ntables; ++i) {
-            Table *t = &F->tables[i];
-            t->exists = false;
-            for (int j = 0; j < F->nlive; ++j) {
-                const Live *l = &F->live[j];
-                if (l->family != t->family || strlen(l->name) != t->name_len || memcmp(l->name, t->name, t->name_len) != 0)
-                    continue;
-                t->exists = true;
-                if (!l->ours && !ruleset && !is_true(takeover))
-                    fail(&C, ERR_VALUE, "table %s %s exists and wasn't made by SABF; pass takeover=true to replace it",
-                         family_name(t->family), l->name);
-            }
+        uint32_t gen = 0;
+        if (!try_read_live(&C, nwant, &o, &gen)) {
+            // a dry run without the right to read the firewall can't tell: it would change something
+            if (S->guard.dry_run && S->err_kind == S->kinds[ERR_PERMISSION] && dry_run_skip(S)) return make_bool(1);
+            sabf_rethrow(S);
         }
-        // in ruleset mode: every other table that keep= doesn't match goes
-        int ndelete = 0;
-        for (int j = 0; ruleset && j < F->nlive; ++j) {
-            Live *l = &F->live[j];
-            bool listed = false;
-            for (int i = 0; i < F->ntables; ++i)
-                listed |= l->family == F->tables[i].family && strlen(l->name) == F->tables[i].name_len &&
-                          memcmp(l->name, F->tables[i].name, F->tables[i].name_len) == 0;
-            l->ours = !listed && !kept(keep, l);  // reused: true means "delete"
-            if (!l->ours) continue;
-            guard_fw(S, family_name(l->family), l->name, line);
-            if (attempt == 0) {
-                int n = snprintf(text, sizeof(text), "delete %s %s", family_name(l->family), l->name);
-                audit_arg(S, text, (size_t)n);
-            }
-            ndelete++;
+        bool changed = false;
+        for (int j = 0; j < F->nlive; ++j) {
+            if (!F->live[j].remove) continue;
+            changed = true;
+            if (attempt) continue;
+            int n = snprintf(text, sizeof(text), "delete %s %s", family_name(F->live[j].family), F->live[j].name);
+            audit_arg(S, text, (size_t)n);
         }
-        if (ndelete == 0 && F->ntables == 0) break;
+        for (int i = 0; i < nwant; ++i) changed |= F->tables[i].twin < 0 || !same_table(&C, i, F->tables[i].twin);
+        if (!changed) {
+            audit_arg(S, "unchanged", 9);
+            if (dry_run_skip(S)) return make_bool(0);
+            audit_end(S, AUDIT_NO_CODE);
+            return make_bool(0);
+        }
+        if (dry_run_skip(S)) return make_bool(1);
         F->len = 0;
         F->nmsgs = 0;
         size_t m = msg_begin(&C, BATCH_BEGIN, 0, 0, M_BATCH, 0);
         attr_u32(&C, BATCH_GENID, gen);
         msg_end(&C, m);
         uint32_t begin_seq = F->seq;
-        for (int j = 0; ruleset && j < F->nlive; ++j) {
-            if (!F->live[j].ours) continue;
+        for (int j = 0; j < F->nlive; ++j) {
+            if (!F->live[j].remove) continue;
             m = msg_begin(&C, MSG_DELTABLE, 0, F->live[j].family, M_DELLIVE, j);
             attr_str(&C, TABLE_NAME, F->live[j].name, strlen(F->live[j].name));
             msg_end(&C, m);
         }
-        for (int i = 0; i < F->ntables; ++i) encode_table(&C, i);
+        for (int i = 0; i < nwant; ++i) encode_table(&C, i);
         uint32_t last_seq = F->seq;
         put_u16(F->buf + F->last_msg + 6, (uint16_t)(get_u16((const uint8_t *)F->buf + F->last_msg + 6) | NL_ACK));
         m = msg_begin(&C, BATCH_END, 0, 0, M_BATCH, 0);
@@ -2352,7 +3265,39 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
         if (attempt == 4) fail(&C, ERR_OS, "the firewall kept changing while applying; try again");
     }
     audit_end(S, AUDIT_NO_CODE);
-    return make_nil();
+    return make_bool(1);
+}
+
+// fw.diff(tables, mode="tables", keep=nil): what fw.apply would change, as a unified diff from the
+// live tables to the given ones ("" if nothing)
+static Value fw_diff(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fw.diff", argc, 1, 3, line);
+    Ctx C;
+    init_ctx(&C, S, "fw.diff", line);
+    Opts o;
+    parse_opts(&C, argc > 1 ? args[1] : make_nil(), argc > 2 ? args[2] : make_nil(), make_bool(1), &o);
+    compile_tables(&C, args[0]);
+    Fw *F = C.F;
+    int nwant = F->ntables;
+    for (int i = 0; i < nwant; ++i) guard_fw(S, family_name(F->tables[i].family), F->tables[i].name, line);
+    read_live(&C, nwant, &o, true);
+    int total = F->ntables;
+    const char **texts = pool_alloc(&C, sizeof(char *) * (size_t)total * 2);
+    size_t *lens = pool_alloc(&C, sizeof(size_t) * (size_t)total * 2);
+    for (int i = 0; i < total; ++i) {  // wanted: [live twin, wanted]; removed: [live, ""]
+        bool want = i < nwant;
+        texts[2 * i] = table_text(&C, want ? F->tables[i].twin : i, &lens[2 * i]);
+        texts[2 * i + 1] = table_text(&C, want ? i : -1, &lens[2 * i + 1]);
+    }
+    scratch_reset(S);
+    for (int i = 0; i < total; ++i) {
+        if (i >= nwant && F->tables[i].live >= 0 && !F->live[F->tables[i].live].remove) continue;  // a wanted table's twin
+        char label[300];
+        snprintf(label, sizeof(label), "%s %.*s", family_name(F->tables[i].family), (int)F->tables[i].name_len,
+                 F->tables[i].name);
+        unified(&C, label, texts[2 * i], lens[2 * i], texts[2 * i + 1], lens[2 * i + 1]);
+    }
+    return make_string(S, S->scratch, S->scratch_len);
 }
 
 // ---- building rules, sets, chains and tables ----
@@ -2695,12 +3640,354 @@ static Value fw_render(SabfState *S, int argc, Value *args, int line) {
     return make_string(S, S->scratch, S->scratch_len);
 }
 
+// ---- the IR back into dicts (fw.list) ----
+// Each push_* leaves one new value on the stack.
+
+static void put_top(SabfState *S, int dict, const char *key) {  // pops the top value into dict[key]
+    set_member(S, S->stack[dict], key, S->stack[S->sp - 1]);
+    pop(S, 1);
+}
+
+static void append_top(SabfState *S, int list) {
+    list_append(S, AS_LIST(S->stack[list]), S->stack[S->sp - 1]);
+    pop(S, 1);
+}
+
+static void push_text(SabfState *S, const char *p, size_t len) {
+    push(S, make_string(S, p, len));
+}
+
+static void push_value(SabfState *S, int type, int len, const uint8_t *p) {
+    const DataType *t = &types[type];
+    if (type == T_IFNAME) {
+        push_text(S, (const char *)p, strnlen((const char *)p, 16));
+    } else if (type == T_IP4 || type == T_IP6) {
+        push(S, addr_from_bytes(S, false, type == T_IP4 ? 4 : 6, 0, p));
+    } else {
+        uint64_t v = get_int(p, len, t->host);
+        const char *name = sym_name(t->syms, (uint32_t)v);
+        if (name && (!t->bitmask || (v && !(v & (v - 1))))) push_text(S, name, strlen(name));
+        else push(S, make_int((int64_t)v));
+    }
+}
+
+// Flags as a list of names (and a number for bits without one)
+static void push_bits(SabfState *S, int type, int len, const uint8_t *p) {
+    const DataType *t = &types[type];
+    uint64_t v = get_int(p, len, t->host);
+    int list = S->sp;
+    push(S, new_list(S, 4));
+    for (const Sym *s = t->syms; s && s->name && v; ++s)
+        if (s->value && (v & s->value) == s->value) {
+            push_text(S, s->name, strlen(s->name));
+            append_top(S, list);
+            v &= ~(uint64_t)s->value;
+        }
+    if (v) {
+        push(S, make_int((int64_t)v));
+        append_top(S, list);
+    }
+}
+
+static void push_range(SabfState *S, int64_t start, int64_t stop) {
+    ObjRange *r = (ObjRange *)alloc_obj(S, sizeof(ObjRange), VAL_RANGE);
+    r->start = start;
+    r->stop = stop;
+    r->step = 1;
+    Value v;
+    v.type = VAL_RANGE;
+    v.as.obj = &r->obj;
+    push(S, v);
+}
+
+// Appends a..b to the list at slot: a value, a network or range when it's one, else the networks covering it
+static void append_span(SabfState *S, int list, int type, int len, const uint8_t *a, const uint8_t *b) {
+    if (memcmp(a, b, (size_t)len) == 0) {
+        push_value(S, type, len, a);
+        append_top(S, list);
+        return;
+    }
+    if (type != T_IP4 && type != T_IP6) {
+        const DataType *t = &types[type];
+        push_range(S, (int64_t)get_int(a, len, t->host), (int64_t)get_int(b, len, t->host) + 1);
+        append_top(S, list);
+        return;
+    }
+    int bits = len * 8, version = type == T_IP4 ? 4 : 6;
+    uint8_t cur[16], end[16];
+    memcpy(cur, a, 16);
+    for (;;) {  // the largest aligned block at cur that ends by b, until b is covered
+        int k = 0;
+        for (; k < bits; ++k) {
+            int bit = bits - 1 - k;
+            if (cur[bit / 8] & (0x80 >> (bit % 8))) break;
+            memcpy(end, cur, 16);
+            for (int j = bits - 1 - k; j < bits; ++j) end[j / 8] |= (uint8_t)(0x80 >> (j % 8));
+            if (memcmp(end, b, (size_t)len) > 0) break;
+        }
+        memcpy(end, cur, 16);
+        for (int j = bits - k; j < bits; ++j) end[j / 8] |= (uint8_t)(0x80 >> (j % 8));
+        push(S, k ? addr_from_bytes(S, true, version, bits - k, cur) : addr_from_bytes(S, false, version, 0, cur));
+        append_top(S, list);
+        if (memcmp(end, b, (size_t)len) >= 0) return;
+        memcpy(cur, end, 16);
+        increment(cur, len);
+    }
+}
+
+static void push_elems(SabfState *S, const Fw *F, const FwSet *s) {
+    int list = S->sp;
+    push(S, new_list(S, s->count));
+    for (int i = 0; s->type >= 0 && i < s->count; ++i) {
+        const Elem *e = &F->elems[s->first + i];
+        append_span(S, list, s->type, s->len, e->a, e->b);
+    }
+}
+
+static void push_true(SabfState *S, int d, const char *key) {
+    push(S, make_bool(1));
+    put_top(S, d, key);
+}
+
+// One statement as an expression dict; sets: a list with the table's set dicts (nil for anonymous ones)
+static void push_stmt(SabfState *S, const Fw *F, const Table *t, const Stmt *st, int sets) {
+    int d = S->sp;
+    push(S, new_dict(S));
+    switch (st->kind) {
+    case S_MATCH: {
+        const Field *f = &fields[st->field];
+        const DataType *ty = &types[f->type];
+        push_text(S, f->key, strlen(f->key));
+        put_top(S, d, f->kind == K_META ? "meta" : f->kind == K_CT ? "ct" : "payload");
+        const char *op = op_keys[st->op <= CMP_GE ? st->op : 0];
+        switch (st->form) {
+        case F_VALUE: push_value(S, f->type, f->len, st->a); break;
+        case F_PREFIX: push(S, addr_from_bytes(S, true, f->type == T_IP4 ? 4 : 6, st->prefix, st->a)); break;
+        case F_WILD: {
+            char buf[17];
+            snprintf(buf, sizeof(buf), "%.*s*", st->len < 15 ? st->len : 15, (const char *)st->a);
+            push_text(S, buf, strlen(buf));
+            break;
+        }
+        case F_RANGE: {
+            if (f->type == T_IP4 || f->type == T_IP6) {
+                int list = S->sp;
+                push(S, new_list(S, 2));
+                append_span(S, list, f->type, f->len, st->a, st->b);
+            } else {
+                push_range(S, (int64_t)get_int(st->a, f->len, ty->host), (int64_t)get_int(st->b, f->len, ty->host) + 1);
+            }
+            break;
+        }
+        case F_SET:
+            if (F->sets[st->set].name) push(S, AS_LIST(S->stack[sets])->items[st->set - t->first_set]);
+            else push_elems(S, F, &F->sets[st->set]);
+            break;
+        case F_ANY: {
+            uint64_t v = get_int(st->a, f->len, ty->host);
+            if (st->op == CMP_EQ && (v & (v - 1))) {
+                op = "any";
+                push_bits(S, f->type, f->len, st->a);
+            } else {
+                push_value(S, f->type, f->len, st->a);
+            }
+            break;
+        }
+        case F_MASK:
+            push(S, make_int((int64_t)get_int(st->a, f->len, ty->host)));
+            put_top(S, d, op);
+            push(S, make_int((int64_t)get_int(st->b, f->len, ty->host)));
+            op = "mask";
+            break;
+        }
+        put_top(S, d, op);
+        break;
+    }
+    case S_VERDICT: {
+        static const char *const names[] = {"drop", "accept"};
+        if (st->num == V_DROP || st->num == V_ACCEPT) push_true(S, d, names[st->num]);
+        else if (st->num == V_CONTINUE) push_true(S, d, "continue");
+        else if (st->num == V_RETURN) push_true(S, d, "return");
+        else {
+            push_text(S, st->text ? st->text : "", st->text ? st->text_len : 0);
+            put_top(S, d, st->num == V_JUMP ? "jump" : "goto");
+        }
+        break;
+    }
+    case S_COUNTER: push_true(S, d, "counter"); break;
+    case S_NOTRACK: push_true(S, d, "notrack"); break;
+    case S_MASQ: push_true(S, d, "masquerade"); break;
+    case S_LOG:
+        if (st->text) push_text(S, st->text, st->text_len);
+        else push(S, make_bool(1));
+        put_top(S, d, "log");
+        if (st->num != 4) {
+            push_text(S, log_levels[st->num], strlen(log_levels[st->num]));
+            put_top(S, d, "level");
+        }
+        break;
+    case S_REJECT: {
+        const char *name = sym_name(reject_codes(t->family, st->num), (uint32_t)st->num2);
+        if (st->num == 1) push_text(S, "tcp reset", 9);
+        else if (name && strcmp(name, "port-unreachable") != 0) push_text(S, name, strlen(name));
+        else push(S, make_bool(1));
+        put_top(S, d, "reject");
+        break;
+    }
+    case S_NAT:
+        push(S, addr_from_bytes(S, false, st->num2 == FAM_IP ? 4 : 6, 0, st->a));
+        put_top(S, d, st->num == 0 ? "snat" : "dnat");
+        if (st->prefix > 0) {
+            push(S, make_int((int64_t)get_int(st->b, 2, false)));
+            put_top(S, d, "port");
+        }
+        break;
+    case S_SET:
+        push_text(S, "mark", 4);
+        put_top(S, d, fields[st->field].kind == K_META ? "meta" : "ct");
+        push(S, make_int((int64_t)get_int(st->a, 4, true)));
+        put_top(S, d, "set");
+        break;
+    default:
+        push_text(S, st->text, st->text_len);
+        put_top(S, d, "unsupported");
+        break;
+    }
+}
+
+static void push_table(SabfState *S, const Fw *F, int ti) {
+    const Table *t = &F->tables[ti];
+    int d = S->sp;
+    push(S, new_dict(S));
+    push_text(S, t->name, t->name_len);
+    put_top(S, d, "table");
+    const char *fam = family_name(t->family);
+    push_text(S, fam, strlen(fam));
+    put_top(S, d, "family");
+    int sets = S->sp;  // every set of the table, nil for anonymous ones
+    push(S, new_list(S, t->nsets));
+    int named = S->sp;
+    push(S, new_list(S, t->nsets));
+    for (int i = t->first_set; i < t->first_set + t->nsets; ++i) {
+        const FwSet *s = &F->sets[i];
+        if (!s->name || s->type < 0) {  // anonymous, or a map or other set fw can't show (its rules say so)
+            push(S, make_nil());
+            append_top(S, sets);
+            continue;
+        }
+        int sd = S->sp;
+        push(S, new_dict(S));
+        push_text(S, s->name, s->name_len);
+        put_top(S, sd, "set");
+        if (s->type >= 0) push_text(S, types[s->type].name, strlen(types[s->type].name));
+        else push(S, make_nil());
+        put_top(S, sd, "type");
+        push(S, make_bool(s->interval));
+        put_top(S, sd, "interval");
+        push_elems(S, F, s);
+        put_top(S, sd, "elements");
+        push(S, S->stack[sd]);
+        append_top(S, sets);
+        append_top(S, named);
+    }
+    int chains = S->sp;
+    push(S, new_list(S, t->nchains));
+    for (int c = t->first_chain; c < t->first_chain + t->nchains; ++c) {
+        const Chain *ch = &F->chains[c];
+        int cd = S->sp;
+        push(S, new_dict(S));
+        push_text(S, ch->name, ch->name_len);
+        put_top(S, cd, "chain");
+        int rules = S->sp;
+        push(S, new_list(S, ch->count));
+        for (int r = ch->first; r < ch->first + ch->count; ++r) {
+            const Rule *rule = &F->rules[r];
+            int rd = S->sp;
+            push(S, new_dict(S));
+            int exprs = S->sp;
+            push(S, new_list(S, rule->count));
+            for (int i = rule->first; i < rule->first + rule->count; ++i) {
+                if (F->stmts[i].implicit) continue;
+                push_stmt(S, F, t, &F->stmts[i], sets);
+                append_top(S, exprs);
+            }
+            put_top(S, rd, "exprs");
+            if (rule->comment) {
+                push_text(S, rule->comment, rule->comment_len);
+                put_top(S, rd, "comment");
+            }
+            append_top(S, rules);
+        }
+        put_top(S, cd, "rules");
+        if (ch->hook >= 0) {
+            const char *hook = ch->hook < 5 ? hook_names[ch->hook] : "unknown";
+            push_text(S, hook, strlen(hook));
+            put_top(S, cd, "hook");
+            push_text(S, chain_types[ch->type], strlen(chain_types[ch->type]));
+            put_top(S, cd, "type");
+            push(S, make_int(ch->priority));
+            put_top(S, cd, "priority");
+            push_text(S, ch->policy == V_DROP ? "drop" : "accept", ch->policy == V_DROP ? 4 : 6);
+            put_top(S, cd, "policy");
+        }
+        append_top(S, chains);
+    }
+    put_top(S, d, "chains");
+    put_top(S, d, "sets");  // the named ones
+    pop(S, 1);               // the list of all sets
+}
+
+// fw.list(table=nil): the live tables as fw.table() builds them (all, or the one named "family
+// name" / "family:name" / "name" for inet: nil if it doesn't exist)
+static Value fw_list(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fw.list", argc, 0, 1, line);
+    Ctx C;
+    init_ctx(&C, S, "fw.list", line);
+    Fw *F = C.F;
+    int family = 0;
+    char name[257] = "";
+    if (argc && args[0].type != VAL_NIL) {
+        if (args[0].type != VAL_STRING) fail(&C, ERR_TYPE, "expected a table name such as \"inet filter\", not %s", value_type_to_string(args[0].type));
+        const char *text = AS_STRING(args[0])->chars, *sep = strpbrk(text, " :");
+        char fam[16] = "inet";
+        if (sep && (size_t)(sep - text) < sizeof(fam)) snprintf(fam, sizeof(fam), "%.*s", (int)(sep - text), text);
+        snprintf(name, sizeof(name), "%s", sep ? sep + 1 : text);
+        family = family_by_name(fam);
+        if (family < 0 || !valid_name(name, strlen(name))) fail(&C, ERR_VALUE, "expected a table name such as \"inet filter\", not \"%s\"", text);
+        guard_fw(S, family_name(family), name, line);
+    } else if (S->guard.restricted && !S->guard.all[GUARD_FW]) {
+        sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to list every firewall table (see --allow-fw), name one: fw.list(\"inet filter\")");
+    }
+    nl_open(&C);
+    request(&C, MSG_GETTABLE, NL_DUMP, 0, NULL, NULL, take_table);
+    for (int j = 0; j < F->nlive; ++j)
+        if (!family || (F->live[j].family == family && strcmp(F->live[j].name, name) == 0)) read_table(&C, j);
+    close_socket(F);
+    if (family) {
+        if (!F->ntables) return make_nil();
+        push_table(S, F, 0);
+        Value v = S->stack[S->sp - 1];
+        pop(S, 1);
+        return v;
+    }
+    int list = S->sp;
+    push(S, new_list(S, F->ntables));
+    for (int i = 0; i < F->ntables; ++i) {
+        push_table(S, F, i);
+        append_top(S, list);
+    }
+    Value v = S->stack[list];
+    S->sp = list;
+    return v;
+}
+
 void define_fw(SabfState *S) {
     static const char *const raw_params[] = {NULL, "comment"};
     static const char *const set_params[] = {NULL, "elements", "type", "interval"};
     static const char *const chain_params[] = {NULL, "rules", "hook", "type", "priority", "policy"};
     static const char *const table_params[] = {NULL, "items", "family"};
     static const char *const apply_params[] = {NULL, "mode", "keep", "takeover"};
+    static const char *const diff_params[] = {NULL, "mode", "keep"};
     static const BuiltinSpec specs[] = {
         {"accept", fw_accept, rule_params, 13, true},
         {"drop", fw_drop, rule_params, 13, true},
@@ -2718,6 +4005,8 @@ void define_fw(SabfState *S) {
         {"table", fw_table, table_params, 3, false},
         {"render", fw_render, NULL, 0, false},
         {"apply", fw_apply, apply_params, 4, false},
+        {"diff", fw_diff, diff_params, 3, false},
+        {"list", fw_list, NULL, 0, false},
     };
     define_namespace(S, "fw", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

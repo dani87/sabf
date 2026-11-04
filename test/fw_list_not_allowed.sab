@@ -1,0 +1,14 @@
+# flags: --allow-fw=filter
+# fw.list checks names and permissions before it reads anything
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: fw.list("bad name!"))
+check(lambda: fw.list("arp filter"))
+check(lambda: fw.list(42))
+check(lambda: fw.list("ip:other"))
+check(lambda: fw.diff([fw.table("other", [])]))
+fw.list()  # listing every table needs --allow-fw without a name

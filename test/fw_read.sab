@@ -1,0 +1,91 @@
+# needs: netns
+# fw.list, fw.diff and fw.apply's answer, in a new network namespace
+
+admins = fw.set("admins", ["10.0.0.0/8", "192.168.1.5", "192.168.1.6"])
+ports = fw.set("ports", [22, range(8000, 8100)])
+t = fw.table("filter", [
+    admins, ports,
+    fw.chain("input", hook="input", policy="drop", rules=[
+        fw.accept(state=["established", "related"]),
+        fw.accept(iif="lo"),
+        fw.accept(tcp=ports, src=admins),
+        fw.accept(tcp=[80, 443], counter=true, comment="web"),
+        fw.accept(proto=["tcp", "udp"], dport=53),
+        fw.drop(src=["203.0.113.0/24", "198.51.100.7"], log="bad: "),
+        fw.raw([{"log": "x ", "level": "info"}, {"drop": true}]),
+        fw.raw([{"payload": "ip ttl", "lt": 10}, {"reject": "admin-prohibited"}]),
+        fw.reject(tcp=25, reset=true),
+        fw.jump("common", iif="eth*"),
+    ]),
+    fw.chain("common", rules=[
+        fw.raw([{"meta": "mark", "eq": 5, "mask": 0xff}, {"meta": "mark", "set": 7}], comment="remark"),
+        fw.raw([{"payload": "tcp flags", "any": ["syn", "ack"]}, {"counter": true}]),
+        fw.return_(),
+    ]),
+])
+n = fw.table("nat", [
+    fw.chain("pre", hook="prerouting", type="nat", rules=[fw.dnat("10.0.0.6", tcp=8080, port=80)]),
+    fw.chain("post", hook="postrouting", type="nat", priority=105, rules=[fw.masquerade(oif="eth0")]),
+], family="ip")
+
+# apply says whether it changed anything; nothing is sent when the kernel already has it
+print(fw.apply([t, n]))  # true
+print(fw.apply([t, n]))  # false
+print(repr(fw.diff([t, n])))  # ""
+
+# fw.list gives back what fw.table built: rendering or applying it changes nothing
+live = fw.list()
+print(len(live), fw.render(live) == fw.render([t, n]))  # 2 true
+print(fw.apply(live, mode="ruleset"))  # false
+f = fw.list("filter")
+print(f["table"], f["family"], len(f["chains"]), len(f["sets"]))  # filter inet 2 2
+print(f["sets"][0])
+for r in f["chains"][0]["rules"]:
+    print(r)
+print(fw.list("ip:nat")["chains"][0])
+print(fw.list("ip nope"))  # nil
+
+# what would change, as a unified diff of the rendered tables
+t2 = fw.table("filter", [
+    admins, ports,
+    fw.chain("input", hook="input", policy="drop", rules=[
+        fw.accept(state=["established", "related"]),
+        fw.accept(iif="lo"),
+        fw.accept(tcp=ports, src=admins),
+        fw.accept(tcp=[80, 443, 8443], counter=true, comment="web"),
+        fw.accept(proto=["tcp", "udp"], dport=53),
+        fw.drop(src=["203.0.113.0/24", "198.51.100.7"], log="bad: "),
+        fw.raw([{"log": "x ", "level": "info"}, {"drop": true}]),
+        fw.raw([{"payload": "ip ttl", "lt": 10}, {"reject": "admin-prohibited"}]),
+        fw.reject(tcp=25, reset=true),
+        fw.jump("common", iif="eth*"),
+    ]),
+    fw.chain("common", rules=[fw.return_()]),
+])
+print(fw.diff([t2]))
+print(fw.diff([t2], mode="ruleset"))  # also shows ip nat going away
+print(fw.diff([fw.table("new", [], family="ip6")]))
+
+# a table written with nft: what fw can't represent is marked, and fw.apply won't send it back
+run("nft", "-f", "-", input="""
+table ip legacy {
+    map ports { type inet_service : verdict; elements = { 22 : accept } }
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        limit rate 5/second accept
+        tcp dport vmap @ports
+        ip dscp cs1 drop
+        iifname "veth*" log prefix "x " level info drop
+        udp dport 1000-2000 counter reject with icmp host-unreachable
+        reject with tcp reset
+        meta priority set 1:2
+    }
+}
+""")
+legacy = fw.list("ip legacy")
+print(fw.render([legacy]))
+print(legacy["sets"])  # []: maps are left out
+try:
+    fw.apply([legacy], takeover=true)
+except ValueError as e:
+    print(e)

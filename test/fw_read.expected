@@ -1,0 +1,99 @@
+true
+false
+""
+2 true
+false
+filter inet 2 2
+{"set": "admins", "type": "ipv4_addr", "interval": true, "elements": [10.0.0.0/8, 192.168.1.5, 192.168.1.6]}
+{"exprs": [{"ct": "state", "any": ["established", "related"]}, {"accept": true}]}
+{"exprs": [{"meta": "iifname", "eq": "lo"}, {"accept": true}]}
+{"exprs": [{"payload": "ip saddr", "eq": {"set": "admins", "type": "ipv4_addr", "interval": true, "elements": [10.0.0.0/8, 192.168.1.5, 192.168.1.6]}}, {"payload": "tcp dport", "eq": {"set": "ports", "type": "inet_service", "interval": true, "elements": [22, range(8000, 8100)]}}, {"accept": true}]}
+{"exprs": [{"payload": "tcp dport", "eq": [80, 443]}, {"counter": true}, {"accept": true}], "comment": "web"}
+{"exprs": [{"meta": "l4proto", "eq": ["tcp", "udp"]}, {"payload": "th dport", "eq": 53}, {"accept": true}]}
+{"exprs": [{"payload": "ip saddr", "eq": [198.51.100.7, 203.0.113.0/24]}, {"log": "bad: "}, {"drop": true}]}
+{"exprs": [{"log": "x ", "level": "info"}, {"drop": true}]}
+{"exprs": [{"payload": "ip ttl", "lt": 10}, {"reject": "admin-prohibited"}]}
+{"exprs": [{"payload": "tcp dport", "eq": 25}, {"reject": "tcp reset"}]}
+{"exprs": [{"meta": "iifname", "eq": "eth*"}, {"jump": "common"}]}
+{"chain": "pre", "rules": [{"exprs": [{"payload": "tcp dport", "eq": 8080}, {"dnat": 10.0.0.6, "port": 80}]}], "hook": "prerouting", "type": "nat", "priority": -100, "policy": "accept"}
+nil
+--- inet filter (live)
++++ inet filter (wanted)
+@@ -17,7 +17,7 @@
+ 		ct state established,related accept
+ 		iifname "lo" accept
+ 		ip saddr @admins tcp dport @ports accept
+-		tcp dport { 80, 443 } counter accept comment "web"
++		tcp dport { 80, 443, 8443 } counter accept comment "web"
+ 		meta l4proto { tcp, udp } th dport 53 accept
+ 		ip saddr { 198.51.100.7, 203.0.113.0/24 } log prefix "bad: " drop
+ 		log prefix "x " level info drop
+@@ -27,8 +27,6 @@
+ 	}
+ 
+ 	chain common {
+-		meta mark & 0x000000ff == 0x00000005 meta mark set 0x00000007 comment "remark"
+-		tcp flags syn,ack counter
+ 		return
+ 	}
+ }
+
+--- inet filter (live)
++++ inet filter (wanted)
+@@ -17,7 +17,7 @@
+ 		ct state established,related accept
+ 		iifname "lo" accept
+ 		ip saddr @admins tcp dport @ports accept
+-		tcp dport { 80, 443 } counter accept comment "web"
++		tcp dport { 80, 443, 8443 } counter accept comment "web"
+ 		meta l4proto { tcp, udp } th dport 53 accept
+ 		ip saddr { 198.51.100.7, 203.0.113.0/24 } log prefix "bad: " drop
+ 		log prefix "x " level info drop
+@@ -27,8 +27,6 @@
+ 	}
+ 
+ 	chain common {
+-		meta mark & 0x000000ff == 0x00000005 meta mark set 0x00000007 comment "remark"
+-		tcp flags syn,ack counter
+ 		return
+ 	}
+ }
+--- ip nat (live)
++++ ip nat (wanted)
+@@ -1,12 +0,0 @@
+-table ip nat {
+-	comment "managed by sabf"
+-	chain pre {
+-		type nat hook prerouting priority dstnat; policy accept;
+-		tcp dport 8080 dnat to 10.0.0.6:80
+-	}
+-
+-	chain post {
+-		type nat hook postrouting priority srcnat + 5; policy accept;
+-		oifname "eth0" masquerade
+-	}
+-}
+
+--- ip6 new (live)
++++ ip6 new (wanted)
+@@ -0,0 +1,3 @@
++table ip6 new {
++	comment "managed by sabf"
++}
+
+table ip legacy {
+	comment "managed by sabf"
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		[limit: not supported by fw] accept
+		[tcp dport lookup: not supported by fw]
+		[@nh,8,8 cmp: not supported by fw] drop
+		iifname "veth*" log prefix "x " level info drop
+		udp dport 1000-2000 counter reject with icmp host-unreachable
+		reject with tcp reset
+		[meta key 2 set: not supported by fw]
+	}
+}
+
+[]
+fw.apply(): table ip legacy, chain input, rule 1: fw can't apply "limit" (an expression fw.list couldn't read)

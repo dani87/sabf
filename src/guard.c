@@ -198,7 +198,7 @@ void guard_fw(SabfState *S, const char *family, const char *name, int line) {
         if (strcmp(item, name) == 0) return;
         if (strncmp(item, family, flen) == 0 && item[flen] == ' ' && strcmp(item + flen + 1, name) == 0) return;
     }
-    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change firewall table %s %.300s (see --allow-fw)", family, name);
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to use firewall table %s %.300s (see --allow-fw)", family, name);
 }
 
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
