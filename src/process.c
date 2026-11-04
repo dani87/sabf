@@ -32,6 +32,7 @@ extern char **environ;
 #define WRITE_CHUNK    65536
 #define COMMAND_SHOWN 200   // characters of the command shown in error messages
 #define STDERR_SHOWN  300   // bytes of the last stderr line shown in a CommandError
+#define KILL_GRACE    2.0   // seconds between SIGTERM and SIGKILL when a command must be stopped
 
 static Value object_value(Obj *obj, ValueType type) {
     Value v;
@@ -169,6 +170,7 @@ static void command_text(const char *args, int count, char *out, size_t size) {
 
 typedef struct {
     pid_t pid;
+    bool  group;             // the child leads its own process group (unless stream=true)
     int   in, out, err;      // our ends of the child's pipes, or -1
     bool  sigpipe_saved;
     struct sigaction old_sigpipe;
@@ -188,23 +190,60 @@ static void restore_sigpipe(Child *c) {
     }
 }
 
-// Before raising an error: closes our pipe ends, kills the child and waits for it.
-static void abandon(Child *c) {
-    close_fd(&c->in);
-    close_fd(&c->out);
-    close_fd(&c->err);
-    restore_sigpipe(c);
-    if (c->pid > 0) {
-        kill(c->pid, SIGKILL);
-        while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
-        c->pid = 0;
-    }
-}
-
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+// Waits up to `seconds` for output, reading and dropping it, so a command that's being stopped
+// neither blocks on a full pipe nor gets SIGPIPE while it cleans up.
+static void drain(Child *c, double seconds) {
+    struct pollfd fds[2];
+    int n = 0;
+    if (c->out >= 0) { fds[n].fd = c->out; fds[n].events = POLLIN; n++; }
+    if (c->err >= 0) { fds[n].fd = c->err; fds[n].events = POLLIN; n++; }
+    if (poll(fds, (nfds_t)n, (int)(seconds * 1000) + 1) <= 0) return;
+    for (int i = 0; i < n; ++i) {
+        if (!fds[i].revents) continue;
+        char sink[4096];
+        if (read(fds[i].fd, sink, sizeof(sink)) <= 0 && errno != EAGAIN && errno != EINTR)
+            close_fd(fds[i].fd == c->out ? &c->out : &c->err);
+    }
+}
+
+// Stops the child: SIGTERM to its process group (or only to it with stream=true), then SIGKILL if
+// anything is still running after KILL_GRACE seconds. Waits for the child itself.
+static void stop_child(Child *c) {
+    pid_t target = c->group ? -c->pid : c->pid;
+    bool reaped = false;
+    kill(target, SIGTERM);
+    double give_up = now() + KILL_GRACE;
+    for (;;) {
+        if (!reaped) {
+            pid_t r = waitpid(c->pid, NULL, WNOHANG);
+            reaped = r == c->pid || (r < 0 && errno == ECHILD);
+        }
+        // Once the child is gone, its group lives on while anything is still in it (EPERM: a
+        // setuid member we can't signal)
+        if (reaped && (!c->group || (kill(target, 0) != 0 && errno != EPERM))) break;
+        double left = give_up - now();
+        if (left <= 0) break;
+        drain(c, left < 0.02 ? left : 0.02);
+    }
+    if (!reaped || c->group) kill(target, SIGKILL);  // after the child is reaped, only its group
+    if (!reaped)
+        while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
+    c->pid = 0;
+}
+
+// Before raising an error: stops the child if there is one, and closes our pipe ends.
+static void abandon(Child *c) {
+    close_fd(&c->in);
+    restore_sigpipe(c);
+    if (c->pid > 0) stop_child(c);
+    close_fd(&c->out);
+    close_fd(&c->err);
 }
 
 // Milliseconds until the deadline (0 = none), for poll(); -1 waits forever.
@@ -214,10 +253,6 @@ static int wait_ms(double deadline) {
     return left <= 0 ? 0 : left > 60000 ? 60000 : (int)left + 1;
 }
 
-static void SABF_NORETURN timed_out(SabfState *S, Child *c, const char *cmd, double timeout, int line) {
-    abandon(c);
-    sabf_raise(S, ERR_TIMEOUT, line, "\"%s\" timed out after %gs", cmd, timeout);
-}
 
 // Makes sure the output buffer at S->stack[slot] has room for more, doubling it when full.
 // Checks the memory limit itself, so the child can be stopped before the error is raised.
@@ -261,6 +296,7 @@ enum { STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
 static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bool stream, const char *cwd,
                                       const char *program, char **argv, char **envp) {
     int report[2] = {STAGE_STDIN, 0};
+    if (!stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
     struct sigaction dfl;
     memset(&dfl, 0, sizeof(dfl));
     dfl.sa_handler = SIG_DFL;
@@ -288,9 +324,11 @@ static bool make_pipe(int fds[2]) {
 }
 
 // r.out, r.err, r.code, r.ok, r.cmd: the output is in the buffers at base + 2 and base + 3, the
-// arguments in the bytes at base.
-static Value run_result(SabfState *S, int base, int nargs, const size_t used[2], int code) {
+// arguments in the bytes at base. For an error's details (error=true): out, err, code (nil if the
+// command didn't finish) and cmd.
+static Value run_result(SabfState *S, int base, int nargs, const size_t used[2], Value code, bool error) {
     static const char *const names[] = {"out", "err", "code", "ok", "cmd"};
+    static const char *const error_names[] = {"out", "err", "code", "cmd"};
     S->stack[base + 2] = make_string(S, AS_STRING(S->stack[base + 2])->chars, used[0]);
     S->stack[base + 3] = make_string(S, AS_STRING(S->stack[base + 3])->chars, used[1]);
     push(S, new_list(S, nargs));
@@ -302,16 +340,49 @@ static Value run_result(SabfState *S, int base, int nargs, const size_t used[2],
     }
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 5, VAL_NAMESPACE);
     ns->name = "run";
-    ns->count = 5;
-    ns->extra = 0;
-    ns->names = (const char **)names;
+    ns->count = error ? 4 : 5;
+    ns->extra = error ? sizeof(Value) : 0;  // allocated for 5 either way
+    ns->names = (const char **)(error ? error_names : names);
     ns->values[0] = S->stack[base + 2];
     ns->values[1] = S->stack[base + 3];
-    ns->values[2] = make_int(code);
-    ns->values[3] = make_bool(code == 0);
-    ns->values[4] = S->stack[base + 4];
+    ns->values[2] = code;
+    if (error) {
+        ns->values[3] = S->stack[base + 4];
+    } else {
+        ns->values[3] = make_bool(code.type == VAL_INT && code.as.i == 0);
+        ns->values[4] = S->stack[base + 4];
+    }
     S->sp = base;
     return object_value(&ns->obj, VAL_NAMESPACE);
+}
+
+static void SABF_NORETURN raise_with(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, ...)
+    SABF_PRINTF(5, 6);
+static void SABF_NORETURN raise_with(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    sabf_raise_details(S, details, kind, line, fmt, args);
+}
+
+// Raises a CommandError or TimeoutError whose details are what the command did: e.out and e.err
+// (what it printed, possibly cut short), e.code (nil if it didn't finish) and e.cmd. The child must
+// already be stopped (abandon()).
+static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, const size_t used[2], Value code,
+                                        ErrorKind kind, int line, const char *fmt, ...) SABF_PRINTF(8, 9);
+static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, const size_t used[2], Value code,
+                                        ErrorKind kind, int line, const char *fmt, ...) {
+    char message[ERROR_MAX];  // the arguments may point into the scratch buffer, which run_result() can reuse
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(message, sizeof(message), fmt, args);
+    va_end(args);
+    raise_with(S, run_result(S, base, nargs, used, code, true), kind, line, "%s", message);
+}
+
+static void SABF_NORETURN timed_out(SabfState *S, Child *c, int base, int nargs, const size_t used[2],
+                                    const char *cmd, double timeout, int line) {
+    abandon(c);
+    command_error(S, base, nargs, used, make_nil(), ERR_TIMEOUT, line, "\"%s\" timed out after %gs", cmd, timeout);
 }
 
 // run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil, readonly=false).
@@ -367,9 +438,9 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         if (strncmp(e, "PATH=", 5) == 0) path_var = e + 5;
     char program[PATH_MAX];
     int allowed = guard_run(S, arg_text, path_var, cwd_text, program, line);
-    if (allowed < 0) sabf_raise(S, ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
     size_t used[2] = {0, 0};
-    if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S)) return run_result(S, base, nargs, used, 0);
+    if (allowed < 0) command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
+    if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S)) return run_result(S, base, nargs, used, make_int(0), false);
 
     // argv and envp point into those, from the scratch buffer (owned by S, so nothing leaks).
     scratch_reset(S);
@@ -389,6 +460,8 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     fflush(stdout);
     fflush(stderr);
     if (ok) c.pid = fork();
+    c.group = !stream;
+    if (c.pid > 0 && c.group) setpgid(c.pid, c.pid);  // the child does it too; whichever comes first
     if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream, cwd_text,
                                       allowed > 0 ? program : NULL, argv, envp);
     int saved = errno;
@@ -403,7 +476,8 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         c.pid = 0;
         close_fd(&report[0]);
         abandon(&c);
-        sabf_raise(S, ERR_COMMAND, line, "Can't start \"%s\": %s", cmd, strerror(saved));
+        command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't start \"%s\": %s", cmd,
+                      strerror(saved));
     }
 
     // The child reports a failure before exec through `report`; on success exec closes it.
@@ -414,11 +488,12 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (got == (ssize_t)sizeof(failure)) {
         abandon(&c);
         if (failure[0] == STAGE_EXEC && failure[1] == ENOENT)
-            sabf_raise(S, ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
+            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
         if (failure[0] == STAGE_CWD)
-            sabf_raise(S, ERR_COMMAND, line, "Can't run \"%s\" in %s: %s", cmd, AS_STRING(cwd)->chars,
-                       strerror(failure[1]));
-        sabf_raise(S, ERR_COMMAND, line, "Can't run \"%s\": %s", cmd, strerror(failure[1]));
+            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't run \"%s\" in %s: %s", cmd,
+                          AS_STRING(cwd)->chars, strerror(failure[1]));
+        command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't run \"%s\": %s", cmd,
+                      strerror(failure[1]));
     }
 
     // Feed the input and collect the output, all at once so no pipe can fill up and block.
@@ -441,7 +516,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         if (c.err >= 0) { fds[n].fd = c.err; fds[n].events = POLLIN; which[n++] = 2; }
         int ready = poll(fds, (nfds_t)n, wait_ms(deadline));
         if (ready < 0 && errno != EINTR) break;
-        if (deadline != 0 && now() >= deadline) timed_out(S, &c, cmd, seconds, line);
+        if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, used, cmd, seconds, line);
         for (int i = 0; ready > 0 && i < n; ++i) {
             if (!fds[i].revents) continue;
             if (which[i] == 0) {
@@ -471,11 +546,13 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         pid_t r = waitpid(c.pid, &status, deadline != 0 ? WNOHANG : 0);
         if (r == c.pid) break;
         if (r < 0 && errno != EINTR) {
-            c.pid = 0;
-            sabf_raise(S, ERR_COMMAND, line, "Can't get the exit status of \"%s\": %s", cmd, strerror(errno));
+            int saved_errno = errno;
+            c.pid = 0;  // nothing to wait for or stop
+            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't get the exit status of \"%s\": %s",
+                          cmd, strerror(saved_errno));
         }
         if (r == 0) {
-            if (now() >= deadline) timed_out(S, &c, cmd, seconds, line);
+            if (now() >= deadline) timed_out(S, &c, base, nargs, used, cmd, seconds, line);
             struct timespec ts = {0, (long)(pause * 1e9)};
             nanosleep(&ts, NULL);
             if (pause < 0.05) pause *= 2;
@@ -487,12 +564,14 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (check && code != 0) {
         char tail[STDERR_SHOWN];
         last_line(AS_STRING(S->stack[base + 3])->chars, used[1], tail, sizeof(tail));
-        if (code < 0) sabf_raise(S, ERR_COMMAND, line, "\"%s\" was killed by signal %d%s%s", cmd, -code,
-                                 tail[0] ? ": " : "", tail);
-        sabf_raise(S, ERR_COMMAND, line, "\"%s\" failed with exit code %d%s%s", cmd, code, tail[0] ? ": " : "", tail);
+        if (code < 0)
+            command_error(S, base, nargs, used, make_int(code), ERR_COMMAND, line, "\"%s\" was killed by signal %d%s%s",
+                          cmd, -code, tail[0] ? ": " : "", tail);
+        command_error(S, base, nargs, used, make_int(code), ERR_COMMAND, line, "\"%s\" failed with exit code %d%s%s",
+                      cmd, code, tail[0] ? ": " : "", tail);
     }
 
-    return run_result(S, base, nargs, used, code);
+    return run_result(S, base, nargs, used, make_int(code), false);
 }
 
 // ---- sleep() ----

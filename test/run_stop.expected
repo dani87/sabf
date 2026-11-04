@@ -1,0 +1,16 @@
+"sh -c 'echo out; echo first >&2; echo oops >&2; exit 3'" failed with exit code 3: oops
+3 "out\n" "first\noops\n"
+["sh", "-c", "echo out; echo first >&2; echo oops >&2; exit 3"]
+-9
+nil "" "" ["no-such-command-sabf-test", "x"]
+nil ["sh", "-c", "sleep 30 & echo $!; exec sleep 31"]
+background sleep gone: true
+"started\n" cleaned
+2
+finally
+after finally: 1
+raise e: 1
+bare raise: 1
+'error' has no attribute 'code'
+'error' has no attribute 'out'
+'error' has no attribute 'code'

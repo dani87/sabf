@@ -5,6 +5,7 @@
 #define SABF_LANG_H
 
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -119,6 +120,7 @@ typedef struct {
     ObjKind *kind;
     Value    message;  // string
     int      line;
+    Value    details;  // nil, or a namespace: its members are the error's too (CommandError's e.code)
 } ObjError;
 
 // A fixed set of named members, such as sys (sys.args, sys.exit).
@@ -276,6 +278,7 @@ struct SabfState {
     ObjKind *err_kind;        // the error being raised (one of `kinds`, so always rooted)
     char     err_message[ERROR_MAX];
     int      err_line;
+    Value    err_details;     // nil, or a namespace whose members the error value gets (e.code, e.out)
     Value    handling;        // the error an except block is handling, for a bare `raise`
     bool     exiting;         // sys.exit() is unwinding: try/except doesn't catch it
     int      exit_code;
@@ -301,6 +304,8 @@ struct SabfState {
 // errors (api.c)
 void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...)
     SABF_NORETURN SABF_PRINTF(4, 5);
+void sabf_raise_details(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, va_list args)
+    SABF_NORETURN;  // as sabf_raise, with S->err_details set to details
 void sabf_rethrow(SabfState *S) SABF_NORETURN;   // re-raise the error recorded in S
 
 // memory.c
