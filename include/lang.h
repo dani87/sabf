@@ -325,6 +325,8 @@ struct SabfState {
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
     int      re_cache_next;
+    Value   *constants;               // string and bytes literals, made once each (GC roots)
+    int      constant_count, constant_capacity;
     int      re_check_slot;
     int      net_check_slot;  // the global `net`, while resolving, if net.ip("...") literals can be checked
     Zone    *zones;           // time zones loaded so far (time.c), freed by sabf_free()

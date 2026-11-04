@@ -834,6 +834,24 @@ static Value eval_fstring(SabfState *S, Expr *e) {
     return string_value(out);
 }
 
+// A string or bytes literal. Strings are immutable, so each literal is made once, on its first
+// evaluation, and kept in S->constants (GC roots) for as long as the AST lives.
+static Value literal_value(SabfState *S, Expr *e) {
+    if (e->as.str.constant) return S->constants[e->as.str.constant - 1];
+    Value v = e->kind == EXPR_STRING ? make_text(S, e->as.str.chars, e->as.str.len, e->as.str.length)
+                                     : make_bytes(S, (const unsigned char *)e->as.str.chars, e->as.str.len);
+    if (S->constant_count == S->constant_capacity) {
+        int capacity = S->constant_capacity ? S->constant_capacity * 2 : 64;
+        Value *constants = realloc(S->constants, sizeof(Value) * (size_t)capacity);
+        if (!constants) sabf_raise(S, ERR_MEMORY, e->line, "Out of memory");
+        S->constants = constants;
+        S->constant_capacity = capacity;
+    }
+    S->constants[S->constant_count++] = v;
+    e->as.str.constant = S->constant_count;
+    return v;
+}
+
 static Value eval_inner(SabfState *S, Expr *e) {
     switch (e->kind) {
         case EXPR_INT:   return make_int(e->as.i);
@@ -841,11 +859,10 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_BOOL:  return make_bool(e->as.i);
         case EXPR_NIL:   return make_nil();
         case EXPR_STRING:
-            return make_text(S, e->as.str.chars, e->as.str.len, e->as.str.length);
+        case EXPR_BYTES:
+            return literal_value(S, e);
         case EXPR_FSTRING:
             return eval_fstring(S, e);
-        case EXPR_BYTES:
-            return make_bytes(S, (const unsigned char *)e->as.str.chars, e->as.str.len);
 
         case EXPR_LIST: {
             Value v = new_list(S, e->as.list.count);
