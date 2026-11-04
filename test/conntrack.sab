@@ -1,0 +1,49 @@
+# needs: netns
+# net.conntrack(...): the kernel's tracked connections, filtered on the original direction;
+# net.conntrack_drop(...) deletes them and says how many
+run("ip", "link", "set", "lo", "up")
+fs.write("/proc/sys/net/netfilter/nf_conntrack_acct", "1\n", atomic=false)  # count packets and bytes
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def show(conns):
+    return sorted([[c["family"], c["src"], c["dport"], c["state"]] for c in conns])
+
+print(net.conntrack())  # []: nothing is tracked until a rule uses ct
+# SYNs to ports 9 and 10 are dropped on the way in, so their connections stay in syn_sent
+fw.apply([fw.table("filter", [fw.chain("input", hook="input", rules=[
+    fw.accept(state=["established", "related"]), fw.drop(proto="tcp", dport=[9, 10])])])])
+for target in [["127.0.0.1", 9], ["::1", 9], ["127.0.0.1", 10]]:
+    net.tcp_check(target[0], target[1], timeout=200ms)
+
+c = net.conntrack(dport=10)[0]
+print(c["sport"] == c["reply"]["dport"], c["timeout"] > 100, c["id"] > 0)  # true true true
+for k in ["sport", "timeout", "id"]: del c[k]
+del c["reply"]["dport"]
+print(c)  # one SYN of 60 bytes so far, no reply
+
+print(show(net.conntrack()))
+print(show(net.conntrack(family="ip6")), show(net.conntrack(dst=net.ip("::1"))))
+print(len(net.conntrack(src="127.0.0.0/8", proto="tcp", state="syn_sent")), len(net.conntrack(proto=6, dport=9)))  # 2 2
+print(net.conntrack(state="established"), net.conntrack(proto="udp"), net.conntrack(src="10.0.0.0/8"))  # [] [] []
+
+check(lambda: net.conntrack_drop())  # ValueError: needs a filter or all=true
+check(lambda: net.conntrack_drop(all=true, dport=9))  # ValueError
+check(lambda: net.conntrack(state="open"))  # ValueError
+check(lambda: net.conntrack(proto="tcpp"))  # ValueError
+check(lambda: net.conntrack(family="inet"))  # ValueError
+check(lambda: net.conntrack(src="10.0.0.0/8", dst="::1"))  # ValueError
+check(lambda: net.conntrack(src="10.0.0.1/8"))  # ValueError: host bits
+check(lambda: net.conntrack(dport="9"))  # TypeError
+check(lambda: net.conntrack(9))  # TypeError
+check(lambda: net.conntrack(all=true))  # TypeError: only conntrack_drop takes all
+
+print(net.conntrack_drop(dport=9, family="ip"))  # 1
+print(show(net.conntrack()))
+print(net.conntrack_drop(dst="::1"), net.conntrack_drop(dst="::1"))  # 1 0
+print(net.conntrack_drop(all=true))  # 1
+print(net.conntrack())  # []

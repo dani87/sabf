@@ -1,0 +1,8 @@
+1
+1
+1
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/conntrack_dry_run.sab","line":4,"action":"run","args":["ip","link","set","lo","up"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/conntrack_dry_run.sab","line":5,"action":"run","args":["nft","add table inet t; add chain inet t c { type filter hook input priority 0; ct state new tcp dport 9 drop; }"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/conntrack_dry_run.sab","line":7,"action":"net.conntrack_drop","args":["dport=9"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/conntrack_dry_run.sab","line":8,"action":"net.conntrack_drop","args":["all=true"],"dry_run":true,"ms":0}

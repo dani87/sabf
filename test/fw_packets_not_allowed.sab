@@ -1,6 +1,6 @@
-# flags: --allow-fw=5 --allow-fw=log:7
+# flags: --allow-fw=5 --allow-fw=log:7 --allow-fw=conntrack
 # fw.packets checks its arguments and --allow-fw=log:N before it opens anything; a table named "5"
-# doesn't allow NFLOG group 5
+# doesn't allow NFLOG group 5, and the item "conntrack" isn't a table (that's inet:conntrack)
 def check(f):
     try:
         f()
@@ -14,3 +14,4 @@ check(lambda: fw.packets(70000))  # ValueError
 check(lambda: fw.packets(7, timeout=0))  # ValueError
 check(lambda: fw.packets(7, timeout="1m"))  # TypeError
 check(lambda: fw.packets())  # TypeError
+check(lambda: fw.list("conntrack"))  # NotAllowedError

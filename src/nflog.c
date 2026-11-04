@@ -71,7 +71,8 @@ static void put(SabfState *S, int slot, const char *key, int line) {
     pop(S, 2);
 }
 
-static const char *proto_name(int proto) {
+// The name of an IP protocol number (6: "tcp"), or NULL
+const char *ip_proto_name(int proto) {
     switch (proto) {
     case 1: return "icmp";
     case 2: return "igmp";
@@ -187,7 +188,7 @@ static Value packet_dict(SabfState *S, const uint8_t *m, size_t mlen, int line) 
         put(S, base, i ? "dst" : "src", line);
     }
 
-    const char *proto = ip.proto >= 0 ? proto_name(ip.proto) : NULL;
+    const char *proto = ip.proto >= 0 ? ip_proto_name(ip.proto) : NULL;
     push(S, proto ? make_string(S, proto, strlen(proto)) : ip.proto >= 0 ? make_int(ip.proto) : make_nil());
     put(S, base, "proto", line);
 
