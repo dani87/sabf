@@ -205,11 +205,12 @@ typedef struct {
 typedef struct ArenaBlock ArenaBlock;
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
-enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_KINDS };
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_KINDS };
 typedef struct {
     bool    restricted;           // only what's allowed below is permitted
     bool    all[GUARD_KINDS];     // allowed without a list
     char   *items[GUARD_KINDS];   // allowed commands, paths or names: resolved, NUL-separated
+                                  // (net: "PORT HOST", PORT 0 for any)
     size_t  items_len[GUARD_KINDS];
     bool    dry_run;              // commands and file changes are recorded instead of done
     int     audit_fd;             // where records go: -1 for nowhere
@@ -306,6 +307,9 @@ void define_process(SabfState *S);  // process.c: run(), sleep(), env
 void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
 void define_re(SabfState *S);       // re.c: the re namespace
+void define_net(SabfState *S);      // net.c: the net namespace
+double monotonic_seconds(void);      // time.c: CLOCK_MONOTONIC
+void   sleep_seconds(double seconds);  // process.c: flushes stdout, then sleeps (0 to 1e9 seconds)
 // re.c: patterns and matches
 bool  re_attribute(SabfState *S, Value object, const char *name, Value *out);
 Value call_re_method(SabfState *S, Value target, const char *name, Value *args, int argc,
@@ -338,6 +342,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // Checks run() may start argv0, found with the child's PATH and cwd. Returns 0 when commands aren't
 // restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
 // to the program, which the child then runs (so changing PATH can't swap it for another).
+void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);

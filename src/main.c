@@ -46,6 +46,7 @@ static const char usage[] =
     "  --allow-read[=PATHS] files and directories that may be read\n"
     "  --allow-write[=PATHS] files and directories that may be changed\n"
     "  --allow-env[=NAMES]  environment variables the script and its commands see\n"
+    "  --allow-net[=HOSTS]  hosts (host or host:port) that net.tcp_check and net.resolve may reach\n"
     "\n"
     "  --version            print the version\n"
     "\n"
@@ -85,7 +86,8 @@ static bool option(const char *arg, const char *name, const char **value) {
 }
 
 int main(int argc, char **argv) {
-    static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env"};
+    static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env",
+                                         "--allow-net"};
     SabfState *S = sabf_new();
     if (!S) {
         fprintf(stderr, "Out of memory\n");
@@ -101,7 +103,7 @@ int main(int argc, char **argv) {
             ++i;
             break;
         }
-        for (int k = 0; k < 4; ++k)
+        for (int k = 0; k < 5; ++k)
             if (option(argv[i], allow[k], &value)) what = k;
         if (what >= 0) {
             if (allow_option(S, what, value) != SABF_OK) return 1;
