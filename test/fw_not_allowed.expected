@@ -1,0 +1,6 @@
+allowed
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/fw_not_allowed.sab","line":3,"action":"fw.apply","args":["mode=tables","inet filter","ip6 filter","ip nat"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fw_not_allowed.sab","line":5,"action":"fw.apply","args":["mode=tables","inet nat"],"error":"NotAllowedError: Not allowed to change firewall table inet nat (see --allow-fw)","ms":0}
+NotAllowedError: Not allowed to change firewall table inet nat (see --allow-fw) on line 5
+[exit 1]

@@ -1,0 +1,106 @@
+# needs: netns
+# fw.apply in a new network namespace, checked against nft list ruleset
+
+admins = fw.set("admins", ["10.0.0.0/8", "192.168.1.5", "192.168.1.6"])
+ports = fw.set("ports", [22, range(8000, 8100)])
+names = fw.set("names", ["eth0"])  # nft lists a hash set's elements in hash order
+empty = fw.set("blocked6", type="ipv6_addr")
+
+t = fw.table("filter", [
+    admins, ports, names, empty,
+    fw.chain("input", hook="input", policy="drop", rules=[
+        fw.accept(state=["established", "related"]),
+        fw.drop(state="invalid"),
+        fw.accept(iif="lo"),
+        fw.accept(iif=names, tcp=ports),
+        fw.accept(tcp=22, src=admins),
+        fw.accept(tcp=[80, 443], counter=true, comment="web"),
+        fw.accept(udp=range(60000, 61000)),
+        fw.accept(proto=["tcp", "udp"], dport=53),
+        fw.accept(proto="tcp", sport=1024, dport=[25, 587]),
+        fw.accept(proto="icmp"),
+        fw.accept(proto="ipv6-icmp"),
+        fw.drop(src=empty),
+        fw.drop(src=["203.0.113.0/24", "198.51.100.7"], log="bad: "),
+        fw.drop(src="2001:db8::/32", dst="2001:db8::1", log=true),
+        fw.reject(tcp=25, reset=true),
+        fw.reject(reset=true),
+        fw.jump("common", iif="eth*"),
+        fw.reject(),
+    ]),
+    fw.chain("common", rules=[
+        fw.raw([{"ct": "status", "eq": "dnat"}, {"accept": true}]),
+        fw.raw([{"meta": "mark", "eq": 5, "mask": 0xff}, {"meta": "mark", "set": 7}], comment="remark"),
+        fw.raw([{"payload": "tcp flags", "any": ["syn", "ack"]}, {"counter": true}]),
+        fw.raw([{"payload": "ip ttl", "lt": 10}, {"drop": true}]),
+        fw.raw([{"payload": "tcp dport", "ge": 1024}, {"payload": "tcp dport", "ne": 8080}, {"continue": true}]),
+        fw.raw([{"meta": "pkttype", "eq": "broadcast"}, {"drop": true}]),
+        fw.raw([{"payload": "icmp type", "eq": "echo-request"}, {"accept": true}]),
+        fw.raw([{"payload": "ip saddr", "eq": "10.1.0.0/23"}, {"notrack": true}]),
+        fw.goto("last", oif="eth1"),
+        fw.return_(),
+    ]),
+    fw.chain("last", rules=[fw.rule(counter=true)]),
+    fw.chain("fwd", hook="forward", priority=5, rules=[fw.accept(dst=net.cidr("10.9.0.0/16"))]),
+    fw.chain("raw", hook="prerouting", priority=-300, rules=[fw.raw([{"payload": "udp dport", "eq": 123}, {"notrack": true}])]),
+])
+n = fw.table("nat", [
+    fw.chain("pre", hook="prerouting", type="nat", rules=[
+        fw.dnat("10.0.0.6", tcp=8080, port=80),
+        fw.dnat(net.ip("10.0.0.7"), udp=53),
+    ]),
+    fw.chain("post", hook="postrouting", type="nat", priority=105, rules=[
+        fw.masquerade(oif="eth0"),
+        fw.snat("192.0.2.1", src="10.0.0.0/8", oif="eth1"),
+    ]),
+], family="ip")
+six = fw.table("six", [fw.chain("in", hook="input", rules=[fw.reject(tcp=113), fw.accept(src="fe80::/10")])], family="ip6")
+
+def live():
+    return re.sub(r"counter packets \d+ bytes \d+", "counter", run("nft", "list ruleset").out)
+
+def same(tables):
+    want = fw.render(tables)
+    got = live()
+    if got != want:
+        print("DIFFERENT\n" + want + "---\n" + got)
+    return got == want
+
+fw.apply([t, n, six])
+print(same([t, n, six]))  # true
+
+# replacing our own table again is fine, and leaves the others alone
+small = fw.table("filter", [fw.chain("input", hook="input", rules=[fw.accept(tcp=22)])])
+fw.apply([small])
+print(same([n, six, small]))  # true (a replaced table is made anew, so it comes last)
+
+# a table SABF didn't make needs takeover=true
+run("nft", "add table ip foreign")
+try:
+    fw.apply([fw.table("foreign", [], family="ip")])
+except ValueError as e:
+    print(e)
+fw.apply([fw.table("foreign", [fw.chain("c")], family="ip")], takeover=true)
+print(run("nft", "list table ip foreign").out)
+
+# mode="ruleset" deletes every other table except the kept ones
+run("nft", "add table inet keepme")
+run("nft", "add table netdev keepalso")
+fw.apply([small], mode="ruleset", keep=["inet keep*", "keepalso"])
+print(run("nft", "list tables").out)
+fw.apply([], mode="ruleset")
+print(repr(live()))  # ""
+
+# the kernel's own checks: the batch is all or nothing
+loop = fw.table("loop", [fw.chain("in", hook="input", rules=[fw.jump("a")]), fw.chain("a", rules=[fw.jump("b")]),
+                         fw.chain("b", rules=[fw.jump("a")])])
+try:
+    fw.apply([small, loop])
+except OSError as e:
+    print(e)
+print(repr(live()))  # ""
+
+# a large set goes in several messages
+many = fw.set("many", [net.ip("10.0.0.0") + i * 2 for i in range(20000)])
+fw.apply([fw.table("big", [many, fw.chain("in", hook="input", rules=[fw.drop(src=many)])])])
+print(len(re.findall(r"10\.\d+\.\d+\.\d+", run("nft", "list set inet big many").out)))  # 20000

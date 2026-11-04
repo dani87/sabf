@@ -1,0 +1,5 @@
+nil
+nil
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":4,"action":"fw.apply","args":["mode=tables","inet filter"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":5,"action":"fw.apply","args":["mode=ruleset","inet filter","ip nat"],"dry_run":true,"ms":0}

@@ -1,0 +1,17 @@
+true
+true
+fw.apply(): table ip foreign exists and wasn't made by SABF; pass takeover=true to replace it
+table ip foreign {
+	comment "managed by sabf"
+	chain c {
+	}
+}
+
+table inet keepme
+table netdev keepalso
+table inet filter
+
+""
+fw.apply(): the kernel refused rule 1 in chain b of table inet loop: Too many links (chains jump to each other in a loop, or nest too deep)
+""
+20000

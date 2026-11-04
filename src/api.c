@@ -100,6 +100,7 @@ void sabf_free(SabfState *S) {
     free(S->globals);
     free(S->scratch);
     guard_free(S);
+    fw_free(S);
     free(S);
 }
 

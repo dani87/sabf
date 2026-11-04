@@ -4,7 +4,9 @@
 # The expected output is stdout, then "[stderr]" + stderr if any, then "[exit N]" if non-zero.
 # A first line "# flags: ..." gives sabf options for that test. In stderr, the parts of audit records
 # that change from run to run (time, pid, uid, ms) are replaced with fixed values. Tests run with
-# TZ=Europe/Berlin and the zone files in test/zoneinfo.
+# TZ=Europe/Berlin and the zone files in test/zoneinfo. A test with a line "# needs: netns" runs in a
+# new network namespace (unshare -rn, or sudo -n unshare -n) with nft on the PATH, and is skipped
+# where that isn't possible.
 #
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
@@ -15,14 +17,23 @@ cd "$(dirname "$0")" || exit 1
 export TZDIR=test/zoneinfo TZ=Europe/Berlin
 
 update=0
+netns=""
+if command -v nft >/dev/null; then
+  if unshare -rn nft list ruleset >/dev/null 2>&1; then netns="unshare -rn"
+  elif unshare -n nft list ruleset >/dev/null 2>&1; then netns="unshare -n"
+  elif sudo -n unshare -n nft list ruleset >/dev/null 2>&1; then
+    netns="sudo -n --preserve-env=TZ,TZDIR,ASAN_OPTIONS,UBSAN_OPTIONS unshare -n"
+  fi
+fi
 [ "$1" = "--update" ] && update=1
 
 run_case() {
-  local errfile status flags
+  local errfile status flags wrap=""
   errfile=$(mktemp)
   flags=$(sed -n '1s/^# flags: //p' "$1")
-  # shellcheck disable=SC2086  # the flags are split on purpose
-  ./sabf $flags "$1" 2>"$errfile"
+  grep -q '^# needs: netns' "$1" && wrap=$netns
+  # shellcheck disable=SC2086  # the flags and wrapper are split on purpose
+  $wrap ./sabf $flags "$1" 2>"$errfile"
   status=$?
   if [ -s "$errfile" ]; then
     echo "[stderr]"
@@ -34,8 +45,13 @@ run_case() {
 
 pass=0
 fail=0
+skip=0
 for file in test/*.sab; do
   [ -e "$file" ] || continue
+  if [ -z "$netns" ] && grep -q '^# needs: netns' "$file"; then
+    skip=$((skip + 1))
+    continue
+  fi
   expected="${file%.sab}.expected"
 
   if [ $update -eq 1 ]; then
@@ -60,5 +76,7 @@ if [ $update -eq 1 ]; then
   exit 0
 fi
 
-echo "$pass passed, $fail failed"
+summary="$pass passed, $fail failed"
+[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft)"
+echo "$summary"
 [ $fail -eq 0 ]

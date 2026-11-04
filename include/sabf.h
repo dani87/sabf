@@ -58,6 +58,7 @@ int sabf_exit_code(const SabfState *S);
 #define SABF_ALLOW_WRITE 2   // item: as for SABF_ALLOW_READ
 #define SABF_ALLOW_ENV   3   // item: the name of an environment variable
 #define SABF_ALLOW_NET   4   // item: "host" or "host:port" ("[::1]:80"), matched against the name a script uses
+#define SABF_ALLOW_FW    5   // item: a firewall table name ("sabf"), or family and name ("inet sabf")
 int sabf_restrict(SabfState *S);
 // item NULL allows everything of that kind. Returns SABF_OK, or SABF_ERROR (see sabf_error()) for a
 // command that can't be found or a path that can't be resolved.

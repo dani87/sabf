@@ -656,6 +656,26 @@ static const char *ip_error(const char *s, size_t len, char *buf, size_t size) {
     return buf;
 }
 
+// For fw.c: text as an address or, with a '/', a network (strict), into *a (its Obj header unused).
+// Returns VAL_IP or VAL_NET, or VAL_NIL with a message in err.
+ValueType addr_from_text(const char *s, size_t len, ObjAddr *a, char *err, size_t size) {
+    int version, prefix;
+    U128 v;
+    const char *why;
+    if (memchr(s, '/', len)) {
+        if (parse_network(s, len, true, &version, &prefix, &v, err, size)) return VAL_NIL;
+    } else {
+        if (ip_error(s, len, err, size)) return VAL_NIL;
+        parse_address(s, len, &version, &v, &why);
+        prefix = bits_of(version);
+    }
+    a->version = (uint8_t)version;
+    a->prefix = (uint8_t)prefix;
+    a->hi = v.hi;
+    a->lo = v.lo;
+    return prefix == bits_of(version) && !memchr(s, '/', len) ? VAL_IP : VAL_NET;
+}
+
 // net.ip(text): an IPv4 or IPv6 address
 Value native_net_ip(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "net.ip", argc, 1, 1, line);

@@ -1,0 +1,131 @@
+ipv4_addr true inet_service true ifname
+table inet filter {
+	comment "managed by sabf"
+	set admins {
+		type ipv4_addr
+		flags interval
+		elements = { 10.0.0.0/8, 192.168.1.5-192.168.1.6 }
+	}
+
+	set ports {
+		type inet_service
+		flags interval
+		elements = { 22, 8000-8099 }
+	}
+
+	set names {
+		type ifname
+		elements = { "eth0", "wg0" }
+	}
+
+	set blocked6 {
+		type ipv6_addr
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname "lo" accept
+		iifname @names tcp dport @ports accept
+		ip saddr @admins tcp dport 22 accept
+		tcp dport { 80, 443 } counter accept comment "web"
+		udp dport 60000-60999 accept
+		meta l4proto { tcp, udp } th dport 53 accept
+		tcp sport 1024 tcp dport { 25, 587 } accept
+		meta l4proto icmp accept
+		meta l4proto ipv6-icmp accept
+		ip6 saddr @blocked6 drop
+		ip saddr { 198.51.100.7, 203.0.113.0/24 } log prefix "bad: " drop
+		ip6 saddr 2001:db8::/32 ip6 daddr 2001:db8::1 log drop
+		tcp dport 25 reject with tcp reset
+		meta l4proto tcp reject with tcp reset
+		iifname "eth*" jump common
+		reject
+	}
+
+	chain common {
+		ct status dnat accept
+		meta mark & 0x000000ff == 0x00000005 meta mark set 0x00000007 comment "remark"
+		tcp flags syn,ack counter
+		ip ttl < 10 drop
+		tcp dport >= 1024 tcp dport != 8080 continue
+		meta pkttype broadcast drop
+		icmp type echo-request accept
+		ip saddr 10.1.0.0/23 notrack
+		oifname "eth1" goto last
+		return
+	}
+
+	chain last {
+		counter
+	}
+
+	chain fwd {
+		type filter hook forward priority filter + 5; policy accept;
+		ip daddr 10.9.0.0/16 accept
+	}
+
+	chain raw {
+		type filter hook prerouting priority raw; policy accept;
+		udp dport 123 notrack
+	}
+}
+table ip nat {
+	comment "managed by sabf"
+	chain pre {
+		type nat hook prerouting priority dstnat; policy accept;
+		tcp dport 8080 dnat to 10.0.0.6:80
+		udp dport 53 dnat to 10.0.0.7
+	}
+
+	chain post {
+		type nat hook postrouting priority srcnat + 5; policy accept;
+		oifname "eth0" masquerade
+		oifname "eth1" ip saddr 10.0.0.0/8 snat to 192.0.2.1
+	}
+}
+table ip6 six {
+	comment "managed by sabf"
+	chain in {
+		type filter hook input priority filter; policy accept;
+		tcp dport 113 reject
+		ip6 saddr fe80::/10 accept
+	}
+}
+
+ValueError: fw.accept(): give tcp= or udp=, not both (for both: proto=["tcp", "udp"], dport=...)
+ValueError: fw.accept(): tcp= and udp= stand for proto= and dport=; don't combine them
+ValueError: fw.accept(): sport= and dport= need proto="tcp" or "udp" (or use tcp= / udp=)
+ValueError: fw.accept(): tcp dport: 70000 is out of range for a port (0 to 65535)
+ValueError: fw.accept(): src is IPv4 but dst is IPv6
+ValueError: fw.accept(): src: a list can't mix IPv4 and IPv6 (use one rule for each)
+ValueError: fw.accept(): src: 10.0.0.1/8 has host bits set (the network is 10.0.0.0/8; strict=false allows it)
+ValueError: fw.accept(): src: "example.com" is not a valid IP address
+ValueError: fw.accept(): ct state: unknown ct state "sleepy"
+TypeError: fw.accept(): counter must be true or false
+TypeError: fw.accept() takes only keyword arguments (tcp=22, src=...)
+TypeError: fw.jump() takes 1 positional argument (0 given)
+ValueError: fw.raw(): expression 1: unknown field meta "nonsense"
+ValueError: fw.raw(): expression 1: ip saddr: missing a comparison (eq, ne, lt, le, gt, ge or any)
+ValueError: fw.raw(): expression 2: nothing can come after a verdict (accept, drop, reject, jump...)
+ValueError: fw.raw(): expression 1: unknown expression "bogus"
+ValueError: fw.set(): set x: an empty set needs type= ("ipv4_addr", "inet_service"...)
+ValueError: fw.set(): unknown type (ipv4_addr, ipv6_addr, inet_service, ifname, mark, inet_proto...)
+ValueError: fw.set(): invalid set name "bad name!" (letters, digits, _ - and ., starting with a letter or _)
+ValueError: fw.chain(): chain c: hook must be prerouting, input, forward, output or postrouting
+ValueError: fw.chain(): chain c: policy must be "accept" or "drop"
+ValueError: fw.chain(): chain c: a route chain needs the output hook
+ValueError: fw.reject(): reset=true only works for tcp
+ValueError: fw.chain(): chain c: type, priority and policy need a hook
+ValueError: fw.table(): table inet t: jump to nowhere: no such chain
+ValueError: fw.table(): table inet t: two chains are named c
+ValueError: fw.table(): table inet t, chain c, rule 1, expression 1: dnat needs a chain of type nat
+ValueError: fw.table(): table inet t, chain c, rule 1, expression 1: two different sets are named admins
+ValueError: fw.table(): table t: family must be inet, ip or ip6
+TypeError: fw.table(): items must be chains and sets (from fw.chain() and fw.set()), not int
+ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: ip6 saddr can't match in an ip table
+TypeError: fw.render(): expected a table (from fw.table()), not int
+ValueError: fw.render(): table inet filter is given twice
+ValueError: fw.apply(): mode must be "tables" or "ruleset"
+ValueError: fw.apply(): keep= goes with mode="ruleset"

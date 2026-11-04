@@ -19,6 +19,8 @@ jobs:
         cc: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
+      - name: Install nft (the fw tests compare against it in a network namespace)
+        run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
 
@@ -39,6 +41,8 @@ jobs:
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
+      - name: Install nft (the fw tests compare against it in a network namespace)
+        run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
@@ -48,7 +52,7 @@ jobs:
     container: alpine:3.20
     steps:
       - name: Install toolchain
-        run: apk add --no-cache build-base bash file
+        run: apk add --no-cache build-base bash file nftables
       - uses: actions/checkout@v4
       - name: Build & test
         run: make test CFLAGS="-Wall -Werror -std=c99 -Os" LDFLAGS="-static -s"
