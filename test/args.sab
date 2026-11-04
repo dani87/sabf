@@ -1,0 +1,68 @@
+# args: command-line parsing (argv= stands in for the command line)
+specs = [
+    args.positional("hosts", many=true, help="where to deploy"),
+    args.option("port", "-p", default=22, help="SSH port"),
+    args.option("timeout", default=30s, help="how long to wait"),
+    args.option("env", short="-e", choices=["dev", "prod"], default="dev"),
+    args.option("tag", many=true),
+    args.option("ratio", default=0.5),
+    args.option("user"),
+    args.flag("verbose", "-v", help="say more"),
+    args.flag("dry_run"),
+]
+print(specs[1])  # {"kind": "option", "name": "port", "short": "-p", "help": "SSH port", "many": false, "required": false, "default": 22}
+
+a = args.parse("Deploy.", specs, argv=["web1", "-vp", "2222", "--timeout", "2m", "web2", "--tag=a", "--tag", "b",
+                                       "--ratio", "1", "--dry-run", "--no-verbose", "--", "-x"])
+print(a.hosts, a.port, a.timeout, a.env, a.tag, a.ratio, a.user, a.verbose, a.dry_run)
+# ["web1", "web2", "-x"] 2222 120 dev ["a", "b"] 1.0 nil false true
+
+# Defaults, short options with attached values, units
+b = args.parse(nil, specs, argv=["h", "-eprod", "-p22", "--timeout=1.5h", "--user", "root"])
+print(b.hosts, b.port, b.timeout, b.env, b.tag, b.user, b.verbose)  # ["h"] 22 5400 prod [] root false
+
+# A many option's default list isn't changed by parsing
+s = args.option("tag", many=true, default=["x"])
+print(args.parse(nil, [s], argv=["--tag", "y"]).tag, s["default"])  # ["y"] ["x"]
+print(args.parse(nil, [s], argv=[]).tag)                            # ["x"]
+
+# Positionals: the many one takes what the others leave
+c = args.parse(nil, [args.positional("src"), args.positional("files", many=true), args.positional("dest"),
+                     args.positional("mode", default="x")], argv=["a", "b", "c", "d"])
+print(c.src, c.files, c.dest, c.mode)  # a ["b", "c"] d x
+c = args.parse(nil, [args.positional("src"), args.positional("mode", default="x")], argv=["a", "b"])
+print(c.src, c.mode)  # a b
+
+# Negative numbers and "-" are values, not options
+c = args.parse(nil, [args.positional("n", default=3), args.option("k", default=0), args.positional("file", default="-")],
+               argv=["-5", "--k", "-1", "-"])
+print(c.n, c.k, c.file)  # -5 -1 -
+print(args.parse(nil, [args.option("size", default=0)], argv=["--size", "1MiB"]).size)  # 1048576
+print(args.parse(nil, [args.option("n", default=0)], argv=["--n=1e3"]).n)  # 1000
+
+# Numeric choices, required options
+d = args.parse(nil, [args.option("level", choices=[1, 2, 3]), args.option("name", required=true)],
+               argv=["--name", "x", "--level", "2"])
+print(d.level, d.name)  # 2 x
+
+# Flags with default=true, and the last of repeated options wins
+e = args.parse(nil, [args.flag("color", default=true), args.option("o", "-o")], argv=["--no-color", "-o", "1", "-o", "2"])
+print(e.color, e.o)  # false 2
+
+# sys.args is the default argv
+print(args.parse(nil, [args.positional("rest", many=true, default=[])]).rest)  # []
+
+# Mistakes in the specs are ordinary errors
+for f in [lambda: args.option("dry-run"), lambda: args.option("help"), lambda: args.option("x", "-h"),
+          lambda: args.option("x", "p"), lambda: args.option("x", default=true),
+          lambda: args.option("x", default=1, many=true), lambda: args.option("x", "-p", short="-q"),
+          lambda: args.flag("x", default=1), lambda: args.option("x", choices=[]),
+          lambda: args.option("x", choices=["a"], default="b"),
+          lambda: args.parse(nil, [1]), lambda: args.parse(nil, [args.flag("a", "-a"), args.option("b", "-a")]),
+          lambda: args.parse(nil, [args.flag("a"), args.flag("a")]),
+          lambda: args.parse(nil, [args.positional("a", many=true), args.positional("b", many=true)]),
+          lambda: args.parse(nil, [], argv=[1])]:
+    try:
+        f()
+    except Error as err:
+        print(err.kind.name + ":", err)

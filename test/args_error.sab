@@ -1,0 +1,7 @@
+# args: a bad command line prints the usage and the problem to stderr and exits 2; except can't catch it
+try:
+    args.parse(nil, [args.positional("host"), args.option("port", "-p", default=22)], argv=["web1", "-p", "ssh"])
+except:
+    print("not reached")
+finally:
+    print("finally runs")

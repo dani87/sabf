@@ -303,6 +303,7 @@ static Value run_result(SabfState *S, int base, int nargs, const size_t used[2],
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 5, VAL_NAMESPACE);
     ns->name = "run";
     ns->count = 5;
+    ns->extra = 0;
     ns->names = (const char **)names;
     ns->values[0] = S->stack[base + 2];
     ns->values[1] = S->stack[base + 3];

@@ -126,7 +126,8 @@ typedef struct {
     Obj          obj;
     const char  *name;
     int          count;
-    const char **names;   // static strings
+    const char **names;   // static strings, or in the extra bytes after values[]
+    size_t       extra;   // bytes allocated after values[] (args.parse keeps its names there)
     Value        values[];
 } ObjNamespace;
 
@@ -323,6 +324,9 @@ void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
+void define_args(SabfState *S);     // args.c: the args namespace
+// parser.c: a number literal (units and a leading sign allowed) as an int or float; false with a message
+bool parse_number_text(const char *text, size_t len, Value *out, char *err, size_t err_size);
 double monotonic_seconds(void);      // time.c: CLOCK_MONOTONIC
 void   sleep_seconds(double seconds);  // process.c: flushes stdout, then sleeps (0 to 1e9 seconds)
 // re.c: patterns and matches
