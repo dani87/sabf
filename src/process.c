@@ -496,6 +496,12 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
 
 // ---- sleep() ----
 
+void sleep_seconds(double seconds) {
+    fflush(stdout);
+    struct timespec ts = {(time_t)seconds, (long)((seconds - floor(seconds)) * 1e9)};
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+}
+
 static Value native_sleep(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "sleep", argc, 1, 1, line);
     if (args[0].type != VAL_INT && args[0].type != VAL_FLOAT)
@@ -503,9 +509,7 @@ static Value native_sleep(SabfState *S, int argc, Value *args, int line) {
     double seconds = as_float(args[0]);
     if (!(seconds >= 0)) sabf_raise(S, ERR_VALUE, line, "sleep() length must be non-negative");
     if (seconds > 1e9) sabf_raise(S, ERR_OVERFLOW, line, "sleep() length is too large");
-    fflush(stdout);
-    struct timespec ts = {(time_t)seconds, (long)((seconds - floor(seconds)) * 1e9)};
-    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    sleep_seconds(seconds);
     return make_nil();
 }
 

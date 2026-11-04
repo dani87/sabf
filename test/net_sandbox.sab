@@ -1,0 +1,4 @@
+# flags: --allow-net=127.0.0.1:1,localhost
+print(net.tcp_check("127.0.0.1", 1), "127.0.0.1" in net.resolve("LOCALHOST."))  # false true
+print(net.resolve("127.0.0.1"))  # ["127.0.0.1"]: an allowed host can be looked up
+net.tcp_check("127.0.0.1", 2)    # NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net) on line 4

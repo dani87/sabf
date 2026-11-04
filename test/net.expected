@@ -1,0 +1,18 @@
+false false
+["127.0.0.1"] ["::1"]
+true
+3 3
+now
+wait_for() timed out after 50ms (2 checks)
+Timed out after 50ms waiting for db on db:5432 (2 checks)
+OSError
+IndexError: List index out of range: 0 (size: 0)
+ValueError: net.tcp_check() port must be 1 to 65535, not 0
+TypeError: net.tcp_check() port must be an int, not string
+ValueError: net.tcp_check(): invalid host name ""
+ValueError: net.tcp_check() timeout must be more than 0 and at most 1000000 seconds
+TypeError: net.tcp_check() host must be a string, not int
+ValueError: wait_for() timeout must be at least 0 and at most 1e9 seconds
+ValueError: wait_for() interval must be more than 0 and at most 1e9 seconds
+TypeError: wait_for() what must be a string, not int
+TypeError: 'int' is not callable

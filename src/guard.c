@@ -7,6 +7,7 @@
 
 #define _XOPEN_SOURCE 700  // readlink, clock_gettime
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -29,7 +30,7 @@
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
-static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env"};
+static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net"};
 
 // ---- paths ----
 
@@ -159,6 +160,61 @@ int guard_run(SabfState *S, const char *argv0, const char *path_var, const char 
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to run \"%.300s\" (see --allow-run)", argv0);
 }
 
+// A host as compared: lower case, without a trailing dot or IPv6 brackets. False if it's too long.
+static bool normalize_host(const char *host, size_t len, char *out) {
+    if (len >= 2 && host[0] == '[' && host[len - 1] == ']') {
+        host++;
+        len -= 2;
+    }
+    if (len > 1 && host[len - 1] == '.') len--;
+    if (len == 0 || len > 253) return false;
+    for (size_t i = 0; i < len; ++i) out[i] = (char)tolower((unsigned char)host[i]);
+    out[len] = 0;
+    return true;
+}
+
+void guard_net(SabfState *S, const char *host, int port, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_NET]) return;
+    char name[256];
+    if (normalize_host(host, strlen(host), name)) {
+        for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
+             item += strlen(item) + 1) {
+            char *rest;
+            long allowed = strtol(item, &rest, 10);
+            if (strcmp(rest + 1, name) == 0 && (port == 0 || allowed == 0 || allowed == port)) return;
+        }
+    }
+    if (port) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s:%d (see --allow-net)", host, port);
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to look up %.300s (see --allow-net)", host);
+}
+
+// "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
+static bool parse_net_item(const char *item, char *out, size_t size) {
+    const char *colon = strrchr(item, ':');
+    size_t host_len = strlen(item);
+    long port = 0;
+    if (item[0] == '[') {
+        const char *close = strchr(item, ']');
+        if (!close || (close[1] && close[1] != ':')) return false;
+        host_len = (size_t)(close + 1 - item);
+        colon = close[1] ? close + 1 : NULL;
+    } else if (colon && strchr(item, ':') != colon) {
+        colon = NULL;  // several colons: an IPv6 address without a port
+    } else if (colon) {
+        host_len = (size_t)(colon - item);
+    }
+    if (colon) {
+        char *end;
+        port = strtol(colon + 1, &end, 10);
+        if (*end || end == colon + 1 || port < 1 || port > 65535) return false;
+    }
+    char host[256];
+    if (host_len > 255 || !normalize_host(item, host_len, host)) return false;
+    snprintf(out, size, "%ld %s", port, host);
+    return true;
+}
+
 static bool add_item(Guard *G, int kind, const char *text) {
     size_t n = strlen(text) + 1;
     char *items = realloc(G->items[kind], G->items_len[kind] + n);
@@ -204,6 +260,17 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         return SABF_OK;
     }
     char real[PATH_MAX];
+    if (what == GUARD_NET) {
+        if (!parse_net_item(item, real, sizeof(real))) {
+            snprintf(S->error, sizeof(S->error), "--allow-net: expected host or host:port, not %.300s", item);
+            return SABF_ERROR;
+        }
+        if (!add_item(G, what, real)) {
+            snprintf(S->error, sizeof(S->error), "Out of memory");
+            return SABF_ERROR;
+        }
+        return SABF_OK;
+    }
     bool found = what == GUARD_RUN ? find_command(item, getenv("PATH"), NULL, real) : resolve(item, true, real);
     if (!found) {
         snprintf(S->error, sizeof(S->error), what == GUARD_RUN ? "--allow-run: command not found: %.300s"
@@ -309,11 +376,6 @@ static void utc_date(int64_t secs, int *year, int *month, int *day, int *rest) {
     civil_from_days(days, year, month, day);
 }
 
-static double monotonic(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
-}
 
 void audit_begin(SabfState *S, const char *action, int line) {
     Guard *G = &S->guard;
@@ -340,7 +402,7 @@ void audit_begin(SabfState *S, const char *action, int line) {
     put_json(G, action, strlen(action));
     put_text(G, ",\"args\":[");
     G->nargs = 0;
-    G->started = monotonic();
+    G->started = monotonic_seconds();
     G->pending = true;
 }
 
@@ -384,7 +446,7 @@ void audit_arg_value(SabfState *S, Value v) {
 static bool finish(Guard *G) {
     G->pending = false;
     char ms[48];
-    snprintf(ms, sizeof(ms), ",\"ms\":%.3f}\n", (monotonic() - G->started) * 1000);
+    snprintf(ms, sizeof(ms), ",\"ms\":%.3f}\n", (monotonic_seconds() - G->started) * 1000);
     put_text(G, ms);
     if (G->record_len == RECORD_MAX) G->record[RECORD_MAX - 1] = '\n';
     int fd = G->audit_fd >= 0 ? G->audit_fd : 2;

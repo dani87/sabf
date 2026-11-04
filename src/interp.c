@@ -1995,6 +1995,55 @@ static Value native_repr(SabfState *S, int argc, Value *args, int line) {
     return make_string(S, S->scratch, S->scratch_len);
 }
 
+// A number of seconds as it would be written: 2m, 90s, 1.5s, 500ms
+static void format_duration(char *buf, size_t size, double s) {
+    if (s == floor(s) && s >= 3600 && fmod(s, 3600) == 0) snprintf(buf, size, "%.0fh", s / 3600);
+    else if (s == floor(s) && s >= 60 && fmod(s, 60) == 0) snprintf(buf, size, "%.0fm", s / 60);
+    else if (s < 1 && s * 1000 == floor(s * 1000)) snprintf(buf, size, "%.0fms", s * 1000);
+    else snprintf(buf, size, "%.15gs", s);
+}
+
+static double seconds_param(SabfState *S, const char *what, Value v, double fallback, bool zero_ok, int line) {
+    if (v.type == VAL_NIL) return fallback;
+    if (v.type != VAL_INT && v.type != VAL_FLOAT)
+        sabf_raise(S, ERR_TYPE, line, "wait_for() %s must be a number of seconds, not %s", what,
+                   value_type_to_string(v.type));
+    double s = as_float(v);
+    if (!(zero_ok ? s >= 0 : s > 0) || s > 1e9)
+        sabf_raise(S, ERR_VALUE, line, "wait_for() %s must be %s 0 and at most 1e9 seconds", what,
+                   zero_ok ? "at least" : "more than");
+    return s;
+}
+
+// wait_for(fn, timeout=60s, interval=1s, what=nil): calls fn() now and then every interval until it
+// returns something truthy, and returns that. At the deadline it raises TimeoutError. An error
+// from fn stops the wait.
+static Value native_wait_for(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "wait_for", argc, 1, 4, line);
+    double timeout = seconds_param(S, "timeout", argc > 1 ? args[1] : make_nil(), 60, true, line);
+    double interval = seconds_param(S, "interval", argc > 2 ? args[2] : make_nil(), 1, false, line);
+    Value what = argc > 3 ? args[3] : make_nil();
+    if (what.type != VAL_NIL && what.type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "wait_for() what must be a string, not %s", value_type_to_string(what.type));
+    double deadline = monotonic_seconds() + timeout;
+    int base = S->sp;
+    for (long checks = 1;; ++checks) {
+        Value v = call_value(S, args[0], &S->stack[base], 0, NULL, 0, line);
+        S->sp = base;
+        if (is_truthy(v)) return v;
+        double left = deadline - monotonic_seconds();
+        if (left <= 0) {
+            char took[32];
+            format_duration(took, sizeof(took), timeout);
+            if (what.type == VAL_STRING)
+                sabf_raise(S, ERR_TIMEOUT, line, "Timed out after %s waiting for %.300s (%ld checks)", took,
+                           AS_STRING(what)->chars, checks);
+            sabf_raise(S, ERR_TIMEOUT, line, "wait_for() timed out after %s (%ld checks)", took, checks);
+        }
+        sleep_seconds(interval < left ? interval : left);
+    }
+}
+
 static Value native_exit(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "exit", argc, 0, 1, line);
     S->exit_code = 0;
@@ -2142,10 +2191,13 @@ void define_builtins(SabfState *S) {
     define_native(S, "all", native_all);
     define_native(S, "abs", native_abs);
     define_builtin(S, "round", native_round, round_params, 2, false);
+    static const char *const wait_params[] = {NULL, "timeout", "interval", "what"};
+    define_builtin(S, "wait_for", native_wait_for, wait_params, 4, false);
     define_native(S, "repr", native_repr);
     define_process(S);
     define_fs(S);
     define_json(S);
     define_re(S);
     define_time(S);
+    define_net(S);
 }

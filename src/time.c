@@ -871,12 +871,16 @@ static Value time_utcnow(SabfState *S, int argc, Value *args, int line) {
     return new_time(S, ts.tv_sec, ts.tv_nsec, NULL, 0, line);
 }
 
+double monotonic_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 static Value time_monotonic(SabfState *S, int argc, Value *args, int line) {
     (void)args;
     expect_argc(S, "time.monotonic", argc, 0, 0, line);
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return make_float((double)ts.tv_sec + ts.tv_nsec / 1e9);
+    return make_float(monotonic_seconds());
 }
 
 // seconds (int or float) as whole seconds and nanoseconds

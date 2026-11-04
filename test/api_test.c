@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "sabf.h"
@@ -168,6 +171,44 @@ static void test_dry_run_and_audit(void) {
     CHECK(lines == 3);
 }
 
+// net.tcp_check against a port we listen on, and --allow-net
+static void test_tcp_check(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    CHECK(fd >= 0 && bind(fd, (struct sockaddr *)&addr, len) == 0 && listen(fd, 4) == 0 &&
+          getsockname(fd, (struct sockaddr *)&addr, &len) == 0);
+    int port = ntohs(addr.sin_port);
+    char source[512];
+    snprintf(source, sizeof(source),
+             "if not net.tcp_check(\"127.0.0.1\", %d): boom()\n"
+             "if wait_for(lambda: net.tcp_check(\"127.0.0.1\", %d, timeout=1s), timeout=5s) != true: boom()\n"
+             "if \"127.0.0.1\" not in net.resolve(\"127.0.0.1\"): boom()\n", port, port);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, source) == SABF_OK);
+    sabf_free(S);
+
+    S = sabf_new();
+    char item[32];
+    snprintf(item, sizeof(item), "127.0.0.1:%d", port);
+    CHECK(sabf_allow(S, SABF_ALLOW_NET, item) == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_NET, "db.example.") == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_NET, "[::1]:80") == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_NET, "db:0") == SABF_ERROR);
+    CHECK(sabf_allow(S, SABF_ALLOW_NET, "[::1]x") == SABF_ERROR);
+    CHECK(sabf_run(S, source) == SABF_OK);  // resolve is allowed by any item with that host
+    CHECK(sabf_run(S, "net.tcp_check(\"127.0.0.1\", 1)") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to connect to 127.0.0.1:1 (see --allow-net) on line 1") == 0);
+    CHECK(sabf_run(S, "net.tcp_check(\"DB.Example\", 5432, timeout=10ms)\nnet.tcp_check(\"[::1]\", 80, timeout=10ms)") == SABF_OK);
+    CHECK(sabf_run(S, "net.resolve(\"localhost\")") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to look up localhost (see --allow-net) on line 1") == 0);
+    sabf_free(S);
+    close(fd);
+}
+
 int main(void) {
     test_separate_states();
     test_globals_persist_and_errors_recover();
@@ -179,6 +220,7 @@ int main(void) {
     test_exit_and_args();
     test_permissions();
     test_dry_run_and_audit();
+    test_tcp_check();
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;

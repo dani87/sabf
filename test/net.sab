@@ -1,0 +1,42 @@
+# net.tcp_check, net.resolve and wait_for. Nothing listens on port 1; api_test checks an open port.
+
+print(net.tcp_check("127.0.0.1", 1), net.tcp_check("[::1]", 1, timeout=200ms))  # false false
+print(net.resolve("127.0.0.1"), net.resolve("[::1]"))  # ["127.0.0.1"] ["::1"]
+print("127.0.0.1" in net.resolve("localhost"))  # true
+
+# wait_for returns the first truthy result
+tries = []
+def third():
+    tries.append(1)
+    return len(tries) if len(tries) == 3 else 0
+print(wait_for(third, interval=10ms), len(tries))  # 3 3
+print(wait_for(lambda: "now", timeout=0))      # now
+
+# ...or raises TimeoutError, with a description if given
+for what in [nil, "db on db:5432"]:
+    try:
+        wait_for(lambda: net.tcp_check("127.0.0.1", 1), timeout=50ms, interval=1m, what=what)
+    except TimeoutError as e:
+        print(e)  # wait_for() timed out after 50ms (2 checks) / Timed out after 50ms waiting for db on db:5432 (2 checks)
+
+# An unknown host is an OSError (the message comes from the C library)
+try:
+    net.resolve("no-such-host.invalid.")
+except OSError as e:
+    print("OSError")
+
+# Errors from the function stop the wait
+try:
+    wait_for(lambda: [][0], timeout=1h)
+except IndexError as e:
+    print("IndexError:", e)
+
+for bad in [lambda: net.tcp_check("127.0.0.1", 0), lambda: net.tcp_check("127.0.0.1", "80"),
+            lambda: net.tcp_check("", 80), lambda: net.tcp_check("127.0.0.1", 80, timeout=0),
+            lambda: net.tcp_check(80, 80),
+            lambda: wait_for(lambda: 1, timeout=-1), lambda: wait_for(lambda: 1, interval=0),
+            lambda: wait_for(lambda: 1, what=5), lambda: wait_for(5)]:
+    try:
+        bad()
+    except Error as e:
+        print(e.kind.name + ":", e)
