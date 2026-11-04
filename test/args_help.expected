@@ -1,0 +1,19 @@
+usage: args_help.sab [-h] [-p PORT] [--timeout TIMEOUT] [-e ENV] [--tag TAG]... --key KEY [--description-of-the-change DESCRIPTION_OF_THE_CHANGE] [-v] [--dry-run] hosts [hosts ...] [mode]
+
+Deploy the app to the given hosts.
+
+arguments:
+  hosts              where to deploy
+  mode               how to restart (default: rolling)
+
+options:
+  -h, --help         show this help and exit
+  -p, --port PORT    SSH port (default: 22)
+  --timeout TIMEOUT  how long to wait (default: 30)
+  -e, --env ENV      target (one of: dev, prod) (default: dev)
+  --tag TAG
+  --key KEY          the SSH key
+  --description-of-the-change DESCRIPTION_OF_THE_CHANGE
+                     a long name
+  -v, --verbose      say more
+  --dry-run

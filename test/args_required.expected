@@ -1,0 +1,4 @@
+[stderr]
+usage: args_required.sab [-h] -d DEST src
+args_required.sab: error: --dest is required
+[exit 2]

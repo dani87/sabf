@@ -1,0 +1,28 @@
+{"kind": "option", "name": "port", "short": "-p", "help": "SSH port", "many": false, "required": false, "default": 22}
+["web1", "web2", "-x"] 2222 120 dev ["a", "b"] 1.0 nil false true
+["h"] 22 5400 prod [] root false
+["y"] ["x"]
+["x"]
+a ["b", "c"] d x
+a b
+-5 -1 -
+1048576
+1000
+2 x
+false 2
+[]
+ValueError: args.option() name must be a name like "dry_run" (it becomes --dry-run and a.dry_run), not "dry-run"
+ValueError: args.option(): --help is built in
+ValueError: args.option(): -h is built in (it shows the help)
+ValueError: args.option() short name must be a dash and a letter, like "-p", not "p"
+TypeError: args.option(): for true/false, use args.flag()
+TypeError: args.option() default must be a list with many=true, not int
+TypeError: args.option() got the short name twice
+TypeError: args.flag() default must be true or false, not int
+TypeError: args.option() choices must be a non-empty list
+ValueError: args.option() default must be one of the choices
+TypeError: args.parse() needs a list of args.positional(), args.option() and args.flag(), but item 0 is int
+ValueError: args.parse(): -a is given twice
+ValueError: args.parse(): "a" is given twice
+ValueError: args.parse(): only one positional argument can take many values
+TypeError: args.parse() argv must hold strings, but item 0 is int

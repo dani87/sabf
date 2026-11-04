@@ -131,7 +131,8 @@ static void free_obj(SabfState *S, Obj *obj) {
             sabf_realloc(S, obj, sizeof(ObjError), 0);
             break;
         case VAL_NAMESPACE:
-            sabf_realloc(S, obj, sizeof(ObjNamespace) + sizeof(Value) * ((ObjNamespace *)obj)->count, 0);
+            sabf_realloc(S, obj, sizeof(ObjNamespace) + sizeof(Value) * ((ObjNamespace *)obj)->count +
+                                          ((ObjNamespace *)obj)->extra, 0);
             break;
         case VAL_PATTERN:
             sabf_realloc(S, obj, sizeof(ObjPattern) + ((ObjPattern *)obj)->size, 0);

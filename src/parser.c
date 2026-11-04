@@ -365,29 +365,44 @@ static bool mul_overflows(uint64_t a, uint64_t b, uint64_t limit) {
     return b != 0 && a > limit / b;
 }
 
+// strtod() on len bytes that aren't NUL-terminated
+static double text_to_double(const char *s, int len) {
+    char buf[128];
+    if (len < (int)sizeof(buf)) {
+        memcpy(buf, s, (size_t)len);
+        buf[len] = 0;
+        return strtod(buf, NULL);
+    }
+    char *copy = malloc((size_t)len + 1);
+    if (!copy) return 0;  // over 127 characters of number and no memory left: not worth a path of its own
+    memcpy(copy, s, (size_t)len);
+    copy[len] = 0;
+    double x = strtod(copy, NULL);
+    free(copy);
+    return x;
+}
+
+#define NUMBER_ERROR(...) (snprintf(err, err_size, __VA_ARGS__), false)
+
 // 30s, 500ms, 1.5h, 5GB, 512MiB: durations become seconds (an int, or a float for ms or a
 // float number) and sizes become a whole number of bytes, worked out exactly in decimal.
-static Expr *parse_unit_number(Parser *P, Token tok, int number_len, bool negative) {
-    const char *unit = tok.start + number_len;
-    int unit_len = tok.length - number_len;
+static bool unit_number(const char *s, int len, int number_len, bool is_float, bool negative, Value *out, char *err,
+                        size_t err_size) {
+    const char *unit = s + number_len;
+    int unit_len = len - number_len;
     size_t u = 0, count = sizeof(units) / sizeof(units[0]);
     while (u < count && !(strlen(units[u].name) == (size_t)unit_len && memcmp(units[u].name, unit, unit_len) == 0))
         u++;
     if (u == count) {
-        if (!isalpha((unsigned char)unit[0]))
-            sabf_raise(P->S, ERR_SYNTAX, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
-        sabf_raise(P->S, ERR_SYNTAX, tok.line,
-                   "Unknown unit '%.*s' in '%.*s' (durations: ms s m h d w; sizes: B KB MB GB TB KiB MiB GiB TiB)",
-                   unit_len, unit, tok.length, tok.start);
+        if (!isalpha((unsigned char)unit[0])) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
+        return NUMBER_ERROR("Unknown unit '%.*s' in '%.*s' (durations: ms s m h d w; sizes: B KB MB GB TB KiB MiB GiB TiB)",
+                            unit_len, unit, len, s);
     }
-    Expr *e;
-    if (!units[u].size && (tok.type == TOK_FLOAT || u == 0)) {
-        double x = strtod(copy_text(P, tok.start, number_len), NULL);
+    if (!units[u].size && (is_float || u == 0)) {
+        double x = text_to_double(s, number_len);
         x = u == 0 ? x / 1000 : x * (double)units[u].factor;
-        e = new_expr(P, EXPR_FLOAT, tok.line);
-        e->as.f = negative ? -x : x;
-        advance(P);
-        return e;
+        *out = make_float(negative ? -x : x);
+        return true;
     }
 
     // digits * 10^exponent * factor, exactly: the digits without the point, and the exponent
@@ -395,14 +410,14 @@ static Expr *parse_unit_number(Parser *P, Token tok, int number_len, bool negati
     uint64_t digits = 0, limit = (uint64_t)INT64_MAX;
     int exponent = 0;
     bool point = false;
-    const char *p = tok.start, *end = tok.start + number_len;
+    const char *p = s, *end = s + number_len;
     for (; p < end && *p != 'e' && *p != 'E'; ++p) {
         if (*p == '.') {
             point = true;
             continue;
         }
         if (mul_overflows(digits, 10, limit) || digits * 10 > limit - (uint64_t)(*p - '0'))
-            sabf_raise(P->S, ERR_SYNTAX, tok.line, "Number too large: '%.*s'", tok.length, tok.start);
+            return NUMBER_ERROR("Number too large: '%.*s'", len, s);
         digits = digits * 10 + (uint64_t)(*p - '0');
         if (point) exponent--;
     }
@@ -410,81 +425,96 @@ static Expr *parse_unit_number(Parser *P, Token tok, int number_len, bool negati
         long e10 = strtol(p + 1, NULL, 10);  // saturates; anything past +-1000 fails below anyway
         exponent += e10 > 1000 ? 1000 : e10 < -1000 ? -1000 : (int)e10;
     }
-    if (mul_overflows(digits, (uint64_t)units[u].factor, limit))
-        sabf_raise(P->S, ERR_SYNTAX, tok.line, "Number too large: '%.*s'", tok.length, tok.start);
+    if (mul_overflows(digits, (uint64_t)units[u].factor, limit)) return NUMBER_ERROR("Number too large: '%.*s'", len, s);
     uint64_t value = digits * (uint64_t)units[u].factor;
     for (; exponent > 0 && value != 0; --exponent) {
-        if (mul_overflows(value, 10, limit))
-            sabf_raise(P->S, ERR_SYNTAX, tok.line, "Number too large: '%.*s'", tok.length, tok.start);
+        if (mul_overflows(value, 10, limit)) return NUMBER_ERROR("Number too large: '%.*s'", len, s);
         value *= 10;
     }
     for (; exponent < 0 && value != 0; ++exponent) {
-        if (value % 10 != 0)
-            sabf_raise(P->S, ERR_SYNTAX, tok.line, "'%.*s' isn't a whole number of bytes", tok.length, tok.start);
+        if (value % 10 != 0) return NUMBER_ERROR("'%.*s' isn't a whole number of bytes", len, s);
         value /= 10;
     }
-    e = new_expr(P, EXPR_INT, tok.line);
-    e->as.i = negative ? -(int64_t)value : (int64_t)value;
-    advance(P);
-    return e;
+    *out = make_int(negative ? -(int64_t)value : (int64_t)value);
+    return true;
 }
 
-static Expr *parse_number(Parser *P, bool negative) {
-    Token tok = P->current;
-    Expr *e;
-    bool prefixed = tok.length > 1 && tok.start[0] == '0' && strchr("xXoObB", tok.start[1]) &&
-                    !(tok.length == 2 && tok.start[1] == 'B');  // 0B is zero bytes, not a binary prefix
+// The value of a number literal as the lexer scans it (digits, a point, an exponent, then any
+// letters as a unit), negated if `negative`, which is what lets -9223372036854775808 be written.
+// On failure, returns false with the message in err.
+static bool number_literal(const char *s, int len, bool negative, Value *out, char *err, size_t err_size) {
+    if (len == 0 || !isdigit((unsigned char)s[0])) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
+    bool prefixed = len > 1 && s[0] == '0' && strchr("xXoObB", s[1]) && !(len == 2 && s[1] == 'B');  // 0B: zero bytes
     if (!prefixed) {  // where the digits end and a unit may start
         int n = 0;
-        while (n < tok.length && (isdigit((unsigned char)tok.start[n]) || tok.start[n] == '.')) n++;
-        if (n < tok.length && (tok.start[n] == 'e' || tok.start[n] == 'E') && tok.type == TOK_FLOAT &&
-            n + 1 < tok.length && (isdigit((unsigned char)tok.start[n + 1]) || strchr("+-", tok.start[n + 1]))) {
+        bool is_float = false;
+        while (n < len && isdigit((unsigned char)s[n])) n++;
+        if (n < len && s[n] == '.') {
+            is_float = true;
+            n++;
+            while (n < len && isdigit((unsigned char)s[n])) n++;
+        }
+        if (n + 1 < len && (s[n] == 'e' || s[n] == 'E') &&
+            (isdigit((unsigned char)s[n + 1]) ||
+             (n + 2 < len && strchr("+-", s[n + 1]) && isdigit((unsigned char)s[n + 2])))) {
+            is_float = true;
             n += 2;
-            while (n < tok.length && isdigit((unsigned char)tok.start[n])) n++;
+            while (n < len && isdigit((unsigned char)s[n])) n++;
         }
-        if (n < tok.length) {
-            if (n > 1 && tok.start[0] == '0' && isdigit((unsigned char)tok.start[1]))
-                sabf_raise(P->S, ERR_SYNTAX, tok.line,
-                           "Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
-            return parse_unit_number(P, tok, n, negative);
+        if (n < len) {
+            if (n > 1 && s[0] == '0' && isdigit((unsigned char)s[1]))
+                return NUMBER_ERROR("Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
+            return unit_number(s, len, n, is_float, negative, out, err, err_size);
         }
-    }
-    if (tok.type == TOK_FLOAT) {
-        e = new_expr(P, EXPR_FLOAT, tok.line);
-        e->as.f = strtod(copy_text(P, tok.start, tok.length), NULL);
-        if (negative) e->as.f = -e->as.f;
-        advance(P);
-        return e;
+        if (is_float) {
+            double x = text_to_double(s, len);
+            *out = make_float(negative ? -x : x);
+            return true;
+        }
     }
 
     int base = 10, i = 0;
-    if (tok.length > 1 && tok.start[0] == '0') {
-        switch (tok.start[1]) {
+    if (len > 1 && s[0] == '0') {
+        switch (s[1]) {
             case 'x': case 'X': base = 16; i = 2; break;
             case 'o': case 'O': base = 8;  i = 2; break;
             case 'b': case 'B': base = 2;  i = 2; break;
-            default:
-                sabf_raise(P->S, ERR_SYNTAX, tok.line,
-                           "Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
+            default: return NUMBER_ERROR("Leading zeros are not allowed in numbers; use 0o for octal (0o755)");
         }
-        if (i == tok.length) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
+        if (i == len) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
     }
 
     // Accumulate the magnitude; it may reach 2^63 only when negated.
     uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
     uint64_t value = 0;
-    for (; i < tok.length; ++i) {
-        int d = digit_value(tok.start[i]);
-        if (d >= base) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Invalid number '%.*s'", tok.length, tok.start);
-        if (value > (limit - d) / base) sabf_raise(P->S, ERR_SYNTAX, tok.line, "Integer overflow");
+    for (; i < len; ++i) {
+        int d = digit_value(s[i]);
+        if (d >= base) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
+        if (value > (limit - d) / base) return NUMBER_ERROR("Integer overflow");
         value = value * base + d;
     }
+    *out = make_int(negative ? (value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value) : (int64_t)value);
+    return true;
+}
 
-    e = new_expr(P, EXPR_INT, tok.line);
-    if (negative)
-        e->as.i = value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value;
-    else
-        e->as.i = (int64_t)value;
+// A whole string as a number literal with an optional sign: "30s", "-5", "0x50", "2GiB". Used by
+// args for option values.
+bool parse_number_text(const char *text, size_t len, Value *out, char *err, size_t err_size) {
+    bool negative = len > 0 && text[0] == '-';
+    size_t skip = len > 0 && (text[0] == '-' || text[0] == '+');
+    if (len - skip > 1000) return NUMBER_ERROR("Invalid number '%.40s...'", text);
+    return number_literal(text + skip, (int)(len - skip), negative, out, err, err_size);
+}
+
+static Expr *parse_number(Parser *P, bool negative) {
+    Token tok = P->current;
+    Value v;
+    char err[ERROR_MAX];
+    if (!number_literal(tok.start, tok.length, negative, &v, err, sizeof(err)))
+        sabf_raise(P->S, ERR_SYNTAX, tok.line, "%s", err);
+    Expr *e = new_expr(P, v.type == VAL_FLOAT ? EXPR_FLOAT : EXPR_INT, tok.line);
+    if (v.type == VAL_FLOAT) e->as.f = v.as.f;
+    else e->as.i = v.as.i;
     advance(P);
     return e;
 }

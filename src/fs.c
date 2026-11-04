@@ -853,6 +853,7 @@ static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 8, VAL_NAMESPACE);
     ns->name = "stat";
     ns->count = 8;
+    ns->extra = 0;
     ns->names = names;
     ns->values[0] = make_int((int64_t)st.st_size);
     ns->values[1] = make_int((int64_t)(st.st_mode & 07777));

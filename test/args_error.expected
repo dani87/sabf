@@ -1,0 +1,5 @@
+finally runs
+[stderr]
+usage: args_error.sab [-h] [-p PORT] host
+args_error.sab: error: --port: expected a number, not "ssh"
+[exit 2]

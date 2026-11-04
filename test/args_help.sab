@@ -1,0 +1,15 @@
+# args: --help prints the generated help to stdout and exits 0
+specs = [
+    args.positional("hosts", many=true, help="where to deploy"),
+    args.positional("mode", default="rolling", help="how to restart"),
+    args.option("port", "-p", default=22, help="SSH port"),
+    args.option("timeout", default=30s, help="how long to wait"),
+    args.option("env", short="-e", choices=["dev", "prod"], default="dev", help="target"),
+    args.option("tag", many=true),
+    args.option("key", required=true, help="the SSH key"),
+    args.option("description_of_the_change", help="a long name"),
+    args.flag("verbose", "-v", help="say more"),
+    args.flag("dry_run"),
+]
+args.parse("Deploy the app to the given hosts.", specs, argv=["web1", "-v", "--help", "--nope"])
+print("not reached")

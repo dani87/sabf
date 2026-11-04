@@ -1,0 +1,2 @@
+# args: a missing required option
+a = args.parse("Copy a file.", [args.positional("src"), args.option("dest", "-d", required=true)], argv=["a"])

@@ -2108,6 +2108,7 @@ void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, 
         S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)(count + nconstants), VAL_NAMESPACE);
     ns->name = name;
     ns->count = count + nconstants;
+    ns->extra = 0;
     ns->names = names;
     for (int i = 0; i < count; ++i) ns->values[i] = S->stack[base + i];
     for (int i = 0; i < nconstants; ++i) {
@@ -2158,6 +2159,7 @@ static void define_sys(SabfState *S) {
                                                  VAL_NAMESPACE);
     ns->name = "sys";
     ns->count = 3;
+    ns->extra = 0;
     ns->names = (const char **)names;
     ns->values[0] = S->args;
     ns->values[1] = S->stack[S->sp - 1];
@@ -2208,4 +2210,5 @@ void define_builtins(SabfState *S) {
     define_re(S);
     define_time(S);
     define_net(S);
+    define_args(S);
 }
