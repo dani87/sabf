@@ -6,3 +6,6 @@ print(fw.apply([t]))  # true
 print(fw.apply([t, fw.table("nat", [], family="ip")], mode="ruleset", keep=["inet docker*"]))  # true
 print(fw.apply([t], confirm=60s))  # true: recorded, and nothing waits for confirmation
 print(fw.confirm())  # false
+# fw.ban / fw.unban: recorded; a set that isn't there (its fw.apply was skipped) would still get the ban
+print(fw.ban("filter", "banned", "203.0.113.7", timeout=1d))  # true
+print(fw.unban("ip filter", "banned", net.ip("203.0.113.7")))  # true

@@ -86,6 +86,7 @@ enum { FAM_INET = 1, FAM_IP = 2, FAM_ARP = 3, FAM_NETDEV = 5, FAM_BRIDGE = 7, FA
 #define SET_KEY_TYPE 4
 #define SET_KEY_LEN 5
 #define SET_ID 10
+#define SET_TIMEOUT 11
 #define SET_USERDATA 13
 #define ELEMS_TABLE 1
 #define ELEMS_SET 2
@@ -93,6 +94,8 @@ enum { FAM_INET = 1, FAM_IP = 2, FAM_ARP = 3, FAM_NETDEV = 5, FAM_BRIDGE = 7, FA
 #define ELEMS_SET_ID 4
 #define ELEM_KEY 1
 #define ELEM_FLAGS 3
+#define ELEM_TIMEOUT 4
+#define ELEM_EXPIRATION 5
 #define LIST_ELEM 1
 #define EXPR_NAME 1
 #define EXPR_DATA 2
@@ -105,6 +108,7 @@ enum { FAM_INET = 1, FAM_IP = 2, FAM_ARP = 3, FAM_NETDEV = 5, FAM_BRIDGE = 7, FA
 #define SET_F_ANON 1
 #define SET_F_CONST 2
 #define SET_F_INTERVAL 4
+#define SET_F_TIMEOUT 0x10
 #define ELEM_F_END 1
 
 enum { CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE };
@@ -283,7 +287,8 @@ typedef struct {
 } Chain;
 
 typedef struct {
-    uint8_t a[16], b[16];  // one key (a == b) or the range a..b
+    uint8_t  a[16], b[16];      // one key (a == b) or the range a..b
+    uint64_t timeout, expires;  // milliseconds, in a set with a timeout (decoded; 0: none)
 } Elem;
 
 typedef struct {
@@ -293,6 +298,7 @@ typedef struct {
     int         table, rule;  // rule: the rule an anonymous set belongs to
     int         type, len;  // type -1: one fw can't show (a map, a concatenation...)
     bool        interval;
+    uint64_t    timeout;   // milliseconds: elements expire (fw.ban adds them); 0: none
     int         first, count;  // in Fw.elems
 } FwSet;
 
@@ -813,6 +819,7 @@ static void finish_elems(Ctx *C, int set) {
     Fw *F = C->F;
     FwSet *s = &F->sets[set];
     Elem *e = F->elems + s->first;
+    if (s->count == 0) return;  // (elems may still be NULL)
     qsort(e, (size_t)s->count, sizeof(Elem), elem_cmp);
     int out = 0;
     for (int i = 0; i < s->count; ++i) {
@@ -862,6 +869,7 @@ static int new_set(Ctx *C, const char *field, int type, int len, Value list, int
         }
         GROW(C, F->elems, F->nelems, F->celems);
         Elem *e = &F->elems[F->nelems++];
+        memset(e, 0, sizeof(*e));
         memcpy(e->a, v.a, 16);
         memcpy(e->b, v.form == F_VALUE ? v.a : v.b, 16);
         F->sets[idx].count++;
@@ -879,14 +887,26 @@ static int type_by_name(const char *name) {
 
 static bool same_set(const Fw *F, int x, int y) {
     const FwSet *a = &F->sets[x], *b = &F->sets[y];
-    return a->type == b->type && a->interval == b->interval && a->count == b->count &&
+    return a->type == b->type && a->interval == b->interval && a->timeout == b->timeout && a->count == b->count &&
            memcmp(F->elems + a->first, F->elems + b->first, sizeof(Elem) * (size_t)a->count) == 0;
+}
+
+#define TIMEOUT_MAX (3650.0 * 86400)
+
+// A timeout in seconds (a number, not a bool) as milliseconds; what ("set a: ") starts the messages
+static uint64_t timeout_ms(Ctx *C, Value v, const char *what) {
+    if (v.type == VAL_BOOL || !is_number(v))
+        fail(C, ERR_TYPE, "%stimeout takes seconds (timeout=1h), not %s", what, value_type_to_string(v.type));
+    double secs = as_float(v);
+    if (!(secs > 0 && secs <= TIMEOUT_MAX)) fail(C, ERR_VALUE, "%stimeout must be more than 0 and at most 3650d", what);
+    uint64_t ms = (uint64_t)(secs * 1000 + 0.5);
+    return ms ? ms : 1;
 }
 
 // A set dict from fw.set(): checked and added to the table being compiled. A set already in the
 // table under that name is reused if it's the same, and an error if it isn't.
 static int named_set(Ctx *C, Value d) {
-    static const char *const keys[] = {"set", "type", "interval", "elements", NULL};
+    static const char *const keys[] = {"set", "type", "interval", "elements", "timeout", NULL};
     check_keys(C, d, "a set", keys);
     ObjString *name = name_arg(C, member(d, "set"), "set");
     Value tv = member(d, "type"), iv = member(d, "interval"), ev = member(d, "elements");
@@ -900,8 +920,14 @@ static int named_set(Ctx *C, Value d) {
         fail(C, ERR_VALUE, "set %s: a set of %s can't be an interval set", name->chars, types[type].what);
     char field[NAME_MAX_ + 8];
     snprintf(field, sizeof(field), "set %s", name->chars);
+    char what[NAME_MAX_ + 10];
+    snprintf(what, sizeof(what), "%s: ", field);
+    uint64_t timeout = has(d, "timeout") ? timeout_ms(C, member(d, "timeout"), what) : 0;
+    if (timeout && AS_LIST(ev)->count)
+        fail(C, ERR_VALUE, "set %s: a set with a timeout gets its elements from fw.ban(), not elements=", name->chars);
     int idx = new_set(C, field, type, types[type].len, ev, iv.as.i ? 1 : 0);
     Fw *F = C->F;
+    F->sets[idx].timeout = timeout;
     F->sets[idx].name = name->chars;
     F->sets[idx].name_len = name->len;
     if (C->table < 0) return idx;
@@ -1726,6 +1752,17 @@ static void out_priority(SabfState *S, const Chain *ch) {
     if (d) outf(S, " %c %d", d < 0 ? '-' : '+', abs(d));
 }
 
+// Milliseconds as nft prints them: 1h, 1d2h, 59m59s989ms
+static void out_duration(SabfState *S, uint64_t ms) {
+    static const struct { uint64_t ms; const char *unit; } units[] = {
+        {86400000, "d"}, {3600000, "h"}, {60000, "m"}, {1000, "s"}, {1, "ms"}};
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); ++i)
+        if (ms >= units[i].ms) {
+            outf(S, "%llu%s", (unsigned long long)(ms / units[i].ms), units[i].unit);
+            ms %= units[i].ms;
+        }
+}
+
 static void render_table(SabfState *S, const Fw *F, const Table *t) {
     outf(S, "table %s %.*s {\n", family_name(t->family), (int)t->name_len, t->name);
     if (t->comment) outf(S, "\tcomment \"%.*s\"\n", (int)t->comment_len, t->comment);
@@ -1736,8 +1773,12 @@ static void render_table(SabfState *S, const Fw *F, const Table *t) {
         if (block) out(S, "\n");
         block = true;
         outf(S, "\tset %.*s {\n\t\ttype %s\n", (int)s->name_len, s->name, s->type < 0 ? "(not supported by fw)" : types[s->type].name);
-        if (s->interval) out(S, "\t\tflags interval\n");
-        if (s->count) {
+        if (s->interval) out(S, s->timeout ? "\t\tflags interval,timeout\n" : "\t\tflags interval\n");
+        if (s->timeout) {  // its elements come and go by themselves (fw.ban), so they're left out
+            out(S, "\t\ttimeout ");
+            out_duration(S, s->timeout);
+            out(S, "\n");
+        } else if (s->count) {
             out(S, "\t\telements = ");
             out_elems(S, F, s);
             out(S, "\n");
@@ -2034,9 +2075,19 @@ static void attr_comment(Ctx *C, int type, const char *text, size_t len) {
 typedef struct {
     size_t msg, list;  // the open NEWSETELEM message and its element list (msg 0: none)
     int    count, set;
+    int    type, flags;  // of the messages, if not MSG_NEWSETELEM / NL_CREATE (flags -1: none)
+    bool   began;        // an element was added (the first decides the end key 0)
 } ElemMsg;
 
-static void add_key(Ctx *C, ElemMsg *em, const uint8_t *key, bool end) {
+static void attr_u64(Ctx *C, int type, uint64_t v) {
+    uint8_t b[8];
+    for (int i = 7; i >= 0; --i, v >>= 8) b[i] = (uint8_t)v;
+    attr(C, type, b, 8, false);
+}
+
+// Adds a key to the open element message (starting one when needed): an interval's end, or a key with
+// its timeout and time left in milliseconds (0: the set's own)
+static void add_key(Ctx *C, ElemMsg *em, const uint8_t *key, bool end, uint64_t timeout, uint64_t expires) {
     const FwSet *s = &C->F->sets[em->set];
     const Table *t = &C->F->tables[s->table];
     if (em->msg && em->count >= ELEMS_PER_MSG) {
@@ -2045,7 +2096,8 @@ static void add_key(Ctx *C, ElemMsg *em, const uint8_t *key, bool end) {
         em->msg = 0;
     }
     if (!em->msg) {
-        em->msg = msg_begin(C, MSG_NEWSETELEM, NL_CREATE, t->family, M_SET, em->set);
+        em->msg = msg_begin(C, em->type ? em->type : MSG_NEWSETELEM, em->flags < 0 ? 0 : em->flags ? em->flags : NL_CREATE,
+                            t->family, M_SET, em->set);
         attr_str(C, ELEMS_TABLE, t->name, t->name_len);
         if (s->name) attr_str(C, ELEMS_SET, s->name, s->name_len);
         else attr_str(C, ELEMS_SET, "__set%d", 7);
@@ -2056,8 +2108,26 @@ static void add_key(Ctx *C, ElemMsg *em, const uint8_t *key, bool end) {
     size_t el = nest(C, LIST_ELEM);
     data_value(C, ELEM_KEY, key, (size_t)s->len);
     if (end) attr_u32(C, ELEM_FLAGS, ELEM_F_END);
+    if (timeout) attr_u64(C, ELEM_TIMEOUT, timeout);
+    if (expires) attr_u64(C, ELEM_EXPIRATION, expires);
     nest_end(C, el);
     em->count++;
+}
+
+// One element: a key, or in an interval set a start key and the end key after it (b + 1), after a
+// first end key 0 when it doesn't start at zero (as nft sends them; adding it again changes nothing)
+static void add_elem(Ctx *C, ElemMsg *em, const Elem *e, uint64_t timeout, uint64_t expires) {
+    static const uint8_t zero[16];
+    const FwSet *s = &C->F->sets[em->set];
+    bool interval = s->interval;
+    int len = s->len;
+    if (interval && !em->began && memcmp(e->a, zero, 16) != 0)
+        add_key(C, em, zero, true, 0, 0);
+    em->began = true;
+    uint8_t key[16];
+    memcpy(key, e->b, 16);
+    add_key(C, em, e->a, false, timeout, expires);
+    if (interval && increment(key, len)) add_key(C, em, key, true, 0, 0);
 }
 
 static void encode_set(Ctx *C, int si) {
@@ -2068,10 +2138,12 @@ static void encode_set(Ctx *C, int si) {
     attr_str(C, SET_TABLE, t->name, t->name_len);
     if (s->name) attr_str(C, SET_NAME, s->name, s->name_len);
     else attr_str(C, SET_NAME, "__set%d", 7);
-    attr_u32(C, SET_FLAGS, (s->name ? 0 : SET_F_ANON | SET_F_CONST) | (s->interval ? SET_F_INTERVAL : 0));
+    attr_u32(C, SET_FLAGS, (s->name ? 0 : SET_F_ANON | SET_F_CONST) | (s->interval ? SET_F_INTERVAL : 0) |
+                               (s->timeout ? SET_F_TIMEOUT : 0));
     attr_u32(C, SET_KEY_TYPE, types[s->type].id);
     attr_u32(C, SET_KEY_LEN, (uint32_t)s->len);
     attr_u32(C, SET_ID, (uint32_t)si + 1);
+    if (s->timeout) attr_u64(C, SET_TIMEOUT, s->timeout);
     if (types[s->type].host) {  // nft's NFTNL_UDATA_SET_KEYBYTEORDER: host byte order
         char ud[6] = {0, 4, 1, 0, 0, 0};
         uint32_t one = 1;
@@ -2081,15 +2153,24 @@ static void encode_set(Ctx *C, int si) {
     msg_end(C, m);
     // elements, in chunks: an interval [a, b] is a start key a and an end key b + 1, after a first
     // end key 0 when the first range doesn't start at zero (as nft sends them)
-    static const uint8_t zero[16];
-    ElemMsg em = {0, 0, 0, si};
-    if (s->interval && s->count && memcmp(F->elems[s->first].a, zero, 16) != 0) add_key(C, &em, zero, true);
-    for (int i = 0; i < s->count; ++i) {
-        const Elem *e = &C->F->elems[C->F->sets[si].first + i];
-        uint8_t key[16];
-        memcpy(key, e->b, 16);
-        add_key(C, &em, e->a, false);
-        if (C->F->sets[si].interval && increment(key, C->F->sets[si].len)) add_key(C, &em, key, true);
+    ElemMsg em = {.set = si};
+    const FwSet *from = s;
+    if (s->timeout) {  // fw.apply: the elements the live set of that name has, while they fit
+        from = NULL;
+        if (t->twin >= 0) {
+            const Table *tw = &F->tables[t->twin];
+            for (int i = tw->first_set; i < tw->first_set + tw->nsets; ++i) {
+                const FwSet *o = &F->sets[i];
+                if (o->name && o->timeout && o->type == s->type && o->len == s->len && o->name_len == s->name_len &&
+                    memcmp(o->name, s->name, s->name_len) == 0)
+                    from = o;
+            }
+        }
+    }
+    for (int i = 0; from && i < from->count; ++i) {
+        const Elem *e = &C->F->elems[from->first + i];
+        if (!C->F->sets[si].interval && memcmp(e->a, e->b, 16) != 0) continue;
+        add_elem(C, &em, e, e->timeout, e->expires);
     }
     if (em.msg) {
         nest_end(C, em.list);
@@ -2347,6 +2428,12 @@ static bool next_attr(Attrs *it, int *type, const uint8_t **data, size_t *dlen) 
     return true;
 }
 
+static uint64_t be64(const uint8_t *p, size_t len) {
+    uint64_t v = 0;
+    for (size_t i = 0; i < 8 && len == 8; ++i) v = v << 8 | p[i];
+    return v;
+}
+
 static uint32_t be32(const uint8_t *p, size_t len) {
     return len >= 4 ? ntohl(get_u32(p)) : 0;
 }
@@ -2398,11 +2485,13 @@ static void take_set(Ctx *C, const uint8_t *p, size_t len) {
     const char *name = NULL;
     size_t name_len = 0;
     uint32_t flags = 0, key_type = 0, key_len = 0;
+    uint64_t timeout = 0;
     while (next_attr(&it, &type, &d, &dlen)) {
         if (type == SET_NAME) name = keep_str(C, d, dlen, &name_len);
         else if (type == SET_FLAGS) flags = be32(d, dlen);
         else if (type == SET_KEY_TYPE) key_type = be32(d, dlen);
         else if (type == SET_KEY_LEN) key_len = be32(d, dlen);
+        else if (type == SET_TIMEOUT) timeout = be64(d, dlen);
     }
     if (!name) return;
     GROW(C, F->sets, F->nsets, F->csets);
@@ -2415,14 +2504,17 @@ static void take_set(Ctx *C, const uint8_t *p, size_t len) {
     }
     s->table = F->cur;
     s->rule = -1;
-    s->type = (flags & 0xc8) || key_len > 16 ? -1 : type_by_id(key_type, key_len);  // maps, objects, concatenations
+    // maps, objects, concatenations, and timeouts set only per element
+    s->type = (flags & 0xc8) || key_len > 16 || ((flags & SET_F_TIMEOUT) && !timeout) ? -1 : type_by_id(key_type, key_len);
     s->len = (int)key_len;
     s->interval = (flags & SET_F_INTERVAL) != 0;
+    s->timeout = flags & SET_F_TIMEOUT ? timeout : 0;
     s->first = F->nelems;
 }
 
 static void take_elems(Ctx *C, const uint8_t *p, size_t len) {
     Fw *F = C->F;
+    uint64_t timeout = F->sets[F->cur].timeout;
     size_t llen;
     const uint8_t *list = find_attr(p + NL_HDR + NFGEN_HDR, len - NL_HDR - NFGEN_HDR, ELEMS_LIST, &llen);
     Attrs it = attrs_of(list, list ? llen : 0);
@@ -2440,6 +2532,12 @@ static void take_elems(Ctx *C, const uint8_t *p, size_t len) {
         memset(e, 0, sizeof(*e));
         if (v) memcpy(e->a, v, vlen < 16 ? vlen : 16);
         e->b[0] = fl && (be32(fl, flen) & ELEM_F_END) ? 1 : 0;  // sorted out in finish_set
+        size_t tlen, xlen;
+        const uint8_t *t = find_attr(d, dlen, ELEM_TIMEOUT, &tlen), *x = find_attr(d, dlen, ELEM_EXPIRATION, &xlen);
+        if (timeout && !e->b[0]) {
+            e->timeout = t ? be64(t, tlen) : timeout;
+            e->expires = x ? be64(x, xlen) : 0;
+        }
     }
 }
 
@@ -2459,6 +2557,10 @@ static void finish_set(Fw *F, int si) {
     FwSet *s = &F->sets[si];
     Elem *e = &F->elems[s->first];
     int n = F->nelems - s->first, out = 0;
+    if (n == 0) {  // (elems may still be NULL)
+        s->count = 0;
+        return;
+    }
     if (!s->interval) {
         for (int i = 0; i < n; ++i) memcpy(e[i].b, e[i].a, 16);
         qsort(e, (size_t)n, sizeof(Elem), elem_cmp);
@@ -2467,28 +2569,29 @@ static void finish_set(Fw *F, int si) {
     }
     qsort(e, (size_t)n, sizeof(Elem), key_end_cmp);
     int start = -1;
-    uint8_t first[16] = {0};
+    Elem first;  // the open range's start key (with its timeout)
+    memset(&first, 0, sizeof(first));
     for (int i = 0; i < n; ++i) {
         if (e[i].b[0]) {  // an end key closes the open range
             if (start < 0) continue;
             Elem *o = &e[out++];
-            memcpy(o->a, first, 16);
+            *o = first;
             memcpy(o->b, e[i].a, 16);
             decrement(o->b, s->len);
             start = -1;
         } else {
             if (start >= 0) {  // two starts in a row: the first was a single key
                 Elem *o = &e[out++];
-                memcpy(o->a, first, 16);
-                memcpy(o->b, first, 16);
+                *o = first;
+                memcpy(o->b, first.a, 16);
             }
-            memcpy(first, e[i].a, 16);
+            first = e[i];
             start = i;
         }
     }
     if (start >= 0) {  // open to the end of the key space
         Elem *o = &e[out++];
-        memcpy(o->a, first, 16);
+        *o = first;
         memset(o->b, 0, 16);
         memset(o->b, 0xff, (size_t)s->len);
     }
@@ -2959,8 +3062,8 @@ static void describe_msg(const Fw *F, const Msg *m, char *buf, size_t size) {
 
 // Sends the batch in F->buf and reads the answers: only the last message asks for an ack, and the
 // kernel reports every message that failed. Returns 0, or ERESTART if the ruleset changed since
-// it was read (the batch carries that generation).
-static int run_batch(Ctx *C, uint32_t begin_seq, uint32_t last_seq) {
+// it was read (the batch carries that generation), or the error pass if that's the one.
+static int run_batch(Ctx *C, uint32_t begin_seq, uint32_t last_seq, int pass) {
     Fw *F = C->F;
     nl_send(C);
     int first = 0;
@@ -2987,7 +3090,7 @@ static int run_batch(Ctx *C, uint32_t begin_seq, uint32_t last_seq) {
             if (seq == last_seq || (seq == begin_seq && err)) done = true;
         }
     }
-    if (!first || first == ERESTART) return first;
+    if (!first || first == ERESTART || first == pass) return first;
     char what[400];
     uint32_t i = first_seq - begin_seq;
     if (i < (uint32_t)F->nmsgs) describe_msg(F, &F->msgs[i], what, sizeof(what));
@@ -3087,9 +3190,27 @@ static uint32_t read_live(Ctx *C, int nwant, const Opts *o, bool decode_removed)
     return gen;
 }
 
-// read_live, but an error comes back as false (recorded in S) instead of being raised, and doesn't
+typedef struct {
+    int         nwant, family, si;
+    const Opts *o;
+    const char *table;
+    const ObjString *name;
+    uint32_t    gen;
+} Attempt;
+
+static void attempt_read_live(Ctx *C, Attempt *a) {
+    a->gen = read_live(C, a->nwant, a->o, false);
+}
+
+static int ban_set(Ctx *C, int family, const char *table, const ObjString *name, bool elems);
+
+static void attempt_ban(Ctx *C, Attempt *a) {
+    a->si = ban_set(C, a->family, a->table, a->name, false);
+}
+
+// fn(C, a), but an error comes back as false (recorded in S) instead of being raised, and doesn't
 // count as the change failing in the audit record
-static bool try_read_live(Ctx *C, int nwant, const Opts *o, uint32_t *gen) {
+static bool attempt(Ctx *C, void (*fn)(Ctx *, Attempt *), Attempt *a) {
     SabfState *S = C->S;
     bool pending = S->guard.pending;
     jmp_buf on_error, *outer = S->error_jmp;
@@ -3104,10 +3225,17 @@ static bool try_read_live(Ctx *C, int nwant, const Opts *o, uint32_t *gen) {
         close_socket(C->F);
         return false;
     }
-    *gen = read_live(C, nwant, o, false);
+    fn(C, a);
     S->error_jmp = outer;
     S->guard.pending = pending;
     return true;
+}
+
+static bool try_read_live(Ctx *C, int nwant, const Opts *o, uint32_t *gen) {
+    Attempt a = {.nwant = nwant, .o = o};
+    bool ok = attempt(C, attempt_read_live, &a);
+    *gen = a.gen;
+    return ok;
 }
 
 // Table ti as fw.render shows it, kept in the pool ("" for -1)
@@ -3284,8 +3412,9 @@ static bool taken(int msg, int a, int depth) {
     case MSG_NEWCHAIN: bits = 1u << 1 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 7 | 1u << 8 | 1u << 10 | 1u << 12; break;
     case MSG_NEWRULE: bits = 1u << 1 | 1u << 2 | 1u << 4 | 1u << 5 | 1u << 7; break;
     case MSG_NEWSET: bits = 0x3feu | 1u << 11 | 1u << 12 | 1u << 13 | 1u << 15 | 1u << 17 | 1u << 18; break;
-    case MSG_NEWSETELEM:  // the element list, then each element (not its expiration, which counts down)
-        bits = depth == 0 ? 1u << 1 | 1u << 2 | 1u << 3 : depth == 1 ? ~0u : 0x7deu;
+    case MSG_NEWSETELEM:  // the element list, then each element (its expiration: the time left when
+        // saved), and depth 3 for an interval's end key, which takes no timeout or expiration
+        bits = depth == 0 ? 1u << 1 | 1u << 2 | 1u << 3 : depth == 1 ? ~0u : depth == 2 ? 0x7feu : 0x7ceu;
         break;
     case MSG_NEWOBJ: bits = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 8; break;
     case MSG_NEWFLOWTABLE: bits = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 7; break;
@@ -3294,8 +3423,7 @@ static bool taken(int msg, int a, int depth) {
     return a < 32 && (bits >> a & 1);
 }
 
-// Copies the attributes in p[0..len), leaving out the dropped ones; in set elements (depth 2 under the
-// element list) the expiration, which counts down
+// Copies the attributes in p[0..len), leaving out the ones a create message doesn't take
 static void snap_attrs(Ctx *C, int msg, const uint8_t *p, size_t len, int depth) {
     for (size_t off = 0; off + 4 <= len;) {
         uint16_t n = get_u16(p + off), type = get_u16(p + off + 2);
@@ -3306,8 +3434,9 @@ static void snap_attrs(Ctx *C, int msg, const uint8_t *p, size_t len, int depth)
         if (!taken(msg, t, depth)) {
             // left out
         } else if (msg == MSG_NEWSETELEM && ((depth == 0 && t == ELEMS_LIST) || depth == 1)) {
-            size_t a = snap_open(C, type, 0xffff);
-            snap_attrs(C, msg, p + off + 4, n - 4u, depth + 1);
+            size_t a = snap_open(C, type, 0xffff), flen;
+            const uint8_t *fl = depth == 1 ? find_attr(p + off + 4, n - 4u, ELEM_FLAGS, &flen) : NULL;
+            snap_attrs(C, msg, p + off + 4, n - 4u, fl && (be32(fl, flen) & ELEM_F_END) ? 3 : depth + 1);
             snap_close(C, a, false);
         } else {
             snap_put(C, p + off, padded);
@@ -3420,7 +3549,7 @@ static int send_saved(Ctx *C) {
     put_u16(F->buf + F->last_msg + 6, (uint16_t)(get_u16((const uint8_t *)F->buf + F->last_msg + 6) | NL_ACK));
     m = msg_begin(C, BATCH_END, 0, 0, M_BATCH, 0);
     msg_end(C, m);
-    return run_batch(C, begin_seq, last_seq);
+    return run_batch(C, begin_seq, last_seq, 0);
 }
 
 static void roll_back(Ctx *C) {
@@ -3664,7 +3793,7 @@ static int send_watched(Ctx *C, const Paths *P, uint32_t begin_seq, uint32_t las
         sabf_rethrow(S);
     }
     nl_open(C);
-    int r = run_batch(C, begin_seq, last_seq);
+    int r = run_batch(C, begin_seq, last_seq, 0);
     close_socket(C->F);
     S->error_jmp = outer;
     if (r && watched) ask_watcher(C, P, "cancel\n", answer, sizeof(answer), true);
@@ -4119,9 +4248,9 @@ static int infer_type(Ctx *C, Value v) {
     }
 }
 
-// fw.set(name, elements=nil, type=nil, interval=nil)
+// fw.set(name, elements=nil, type=nil, interval=nil, timeout=nil)
 static Value fw_set(SabfState *S, int argc, Value *args, int line) {
-    expect_argc(S, "fw.set", argc, 1, 4, line);
+    expect_argc(S, "fw.set", argc, 1, 5, line);
     Ctx C;
     init_ctx(&C, S, "fw.set", line);
     ObjString *name = name_arg(&C, args[0], "set");
@@ -4157,6 +4286,7 @@ static Value fw_set(SabfState *S, int argc, Value *args, int line) {
     set_member(S, S->stack[base], "interval", make_bool(iv));
     push(S, elems.type == VAL_LIST ? list_copy(S, AS_LIST(elems)) : new_list(S, 0));
     set_member(S, S->stack[base], "elements", S->stack[base + 2]);
+    if (argc > 4 && args[4].type != VAL_NIL) set_member(S, S->stack[base], "timeout", args[4]);
     named_set(&C, S->stack[base]);
     Value set = S->stack[base];
     S->sp = base;
@@ -4339,6 +4469,11 @@ static void append_span(SabfState *S, int list, int type, int len, const uint8_t
     }
 }
 
+// Milliseconds as seconds: an int when whole
+static Value seconds_value(uint64_t ms) {
+    return ms % 1000 == 0 ? make_int((int64_t)(ms / 1000)) : make_float((double)ms / 1000);
+}
+
 static void push_elems(SabfState *S, const Fw *F, const FwSet *s) {
     int list = S->sp;
     push(S, new_list(S, s->count));
@@ -4488,8 +4623,15 @@ static void push_table(SabfState *S, const Fw *F, int ti) {
         put_top(S, sd, "type");
         push(S, make_bool(s->interval));
         put_top(S, sd, "interval");
-        push_elems(S, F, s);
-        put_top(S, sd, "elements");
+        if (s->timeout) {  // its elements are bans (fw.bans), not part of the table's definition
+            push(S, new_list(S, 0));
+            put_top(S, sd, "elements");
+            push(S, seconds_value(s->timeout));
+            put_top(S, sd, "timeout");
+        } else {
+            push_elems(S, F, s);
+            put_top(S, sd, "elements");
+        }
         push(S, S->stack[sd]);
         append_top(S, sets);
         append_top(S, named);
@@ -4543,6 +4685,18 @@ static void push_table(SabfState *S, const Fw *F, int ti) {
 
 // fw.list(table=nil): the live tables as fw.table() builds them (all, or the one named "family
 // name" / "family:name" / "name" for inet: nil if it doesn't exist)
+// A table named as "inet filter", "inet:filter" or "filter" (inet): its family, and its name in name
+static int table_arg(Ctx *C, Value v, char name[257]) {
+    if (v.type != VAL_STRING) fail(C, ERR_TYPE, "expected a table name such as \"inet filter\", not %s", value_type_to_string(v.type));
+    const char *text = AS_STRING(v)->chars, *sep = strpbrk(text, " :");
+    char fam[16] = "inet";
+    if (sep && (size_t)(sep - text) < sizeof(fam)) snprintf(fam, sizeof(fam), "%.*s", (int)(sep - text), text);
+    snprintf(name, 257, "%s", sep ? sep + 1 : text);
+    int family = family_by_name(fam);
+    if (family < 0 || !valid_name(name, strlen(name))) fail(C, ERR_VALUE, "expected a table name such as \"inet filter\", not \"%s\"", text);
+    return family;
+}
+
 static Value fw_list(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fw.list", argc, 0, 1, line);
     Ctx C;
@@ -4551,13 +4705,7 @@ static Value fw_list(SabfState *S, int argc, Value *args, int line) {
     int family = 0;
     char name[257] = "";
     if (argc && args[0].type != VAL_NIL) {
-        if (args[0].type != VAL_STRING) fail(&C, ERR_TYPE, "expected a table name such as \"inet filter\", not %s", value_type_to_string(args[0].type));
-        const char *text = AS_STRING(args[0])->chars, *sep = strpbrk(text, " :");
-        char fam[16] = "inet";
-        if (sep && (size_t)(sep - text) < sizeof(fam)) snprintf(fam, sizeof(fam), "%.*s", (int)(sep - text), text);
-        snprintf(name, sizeof(name), "%s", sep ? sep + 1 : text);
-        family = family_by_name(fam);
-        if (family < 0 || !valid_name(name, strlen(name))) fail(&C, ERR_VALUE, "expected a table name such as \"inet filter\", not \"%s\"", text);
+        family = table_arg(&C, args[0], name);
         guard_fw(S, family_name(family), name, line);
     } else if (S->guard.restricted && !S->guard.all[GUARD_FW]) {
         sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to list every firewall table (see --allow-fw), name one: fw.list(\"inet filter\")");
@@ -4585,13 +4733,213 @@ static Value fw_list(SabfState *S, int argc, Value *args, int line) {
     return v;
 }
 
+// ---- bans: the elements of a set with a timeout, changed in place ----
+
+// Reads set name of table family/name (as table 0) and, if elems, its elements; it must be a set with
+// a timeout. -1 if the table or set isn't there. Leaves the socket open.
+static int ban_set(Ctx *C, int family, const char *table, const ObjString *name, bool elems) {
+    Fw *F = C->F;
+    nl_open(C);
+    request(C, MSG_GETTABLE, NL_DUMP, 0, NULL, NULL, take_table);
+    int j = 0;
+    while (j < F->nlive && (F->live[j].family != family || strcmp(F->live[j].name, table) != 0)) ++j;
+    if (j == F->nlive) return -1;
+    GROW(C, F->tables, F->ntables, F->ctables);
+    Table *t = &F->tables[F->ntables++];
+    memset(t, 0, sizeof(*t));
+    t->family = family;
+    t->name = F->live[j].name;
+    t->name_len = strlen(t->name);
+    t->live = j;
+    t->twin = -1;
+    F->cur = 0;
+    request(C, MSG_GETSET, NL_DUMP, family, table, NULL, take_set);
+    int si = 0;
+    while (si < F->nsets && (!F->sets[si].name || F->sets[si].name_len != name->len ||
+                             memcmp(F->sets[si].name, name->chars, name->len) != 0))
+        ++si;
+    if (si == F->nsets) return -1;
+    F->tables[0].nsets = F->nsets;
+    if (!F->sets[si].timeout)
+        fail(C, ERR_VALUE, "set %s in table %s %s has no timeout; bans go in a set made with fw.set(..., timeout=)",
+             name->chars, family_name(family), table);
+    if (F->sets[si].type < 0) fail(C, ERR_VALUE, "set %s in table %s %s is a kind of set fw doesn't support", name->chars,
+                                   family_name(family), table);
+    if (elems) {
+        F->cur = si;
+        F->sets[si].first = F->nelems;
+        request(C, MSG_GETSETELEM, NL_DUMP, family, table, F->sets[si].kname, take_elems);
+        finish_set(F, si);
+    }
+    return si;
+}
+
+static void no_set(Ctx *C, int family, const char *table, const ObjString *name) {
+    for (int j = 0; j < C->F->nlive; ++j)
+        if (C->F->live[j].family == family && strcmp(C->F->live[j].name, table) == 0)
+            fail(C, ERR_VALUE, "table %s %s has no set %s", family_name(family), table, name->chars);
+    fail(C, ERR_VALUE, "there's no table %s %s", family_name(family), table);
+}
+
+enum { BAN_ADD, BAN_REPLACE, BAN_DELETE };
+
+// One batch: adds element e to set si (an error if it's there), replaces it, or deletes it. Returns 0,
+// or the error pass.
+static int send_elem(Ctx *C, int si, const Elem *e, uint64_t timeout, int how, int pass) {
+    static const uint8_t zero[16];
+    Fw *F = C->F;
+    F->len = 0;
+    F->nmsgs = 0;
+    size_t m = msg_begin(C, BATCH_BEGIN, 0, 0, M_BATCH, 0);
+    msg_end(C, m);
+    uint32_t begin_seq = F->seq;
+    ElemMsg em = {.set = si, .type = MSG_DELSETELEM, .flags = -1, .began = true};
+    if (how != BAN_ADD) add_elem(C, &em, e, 0, 0);
+    if (em.msg) {
+        nest_end(C, em.list);
+        msg_end(C, em.msg);
+    }
+    if (how != BAN_DELETE) {
+        // an interval set's end key 0 may be there already; the element itself may not (NL_EXCL)
+        if (F->sets[si].interval && memcmp(e->a, zero, 16) != 0) {
+            ElemMsg z = {.set = si};
+            add_key(C, &z, zero, true, 0, 0);
+            nest_end(C, z.list);
+            msg_end(C, z.msg);
+        }
+        ElemMsg a = {.set = si, .flags = NL_CREATE | NL_EXCL, .began = true};
+        add_elem(C, &a, e, timeout, 0);
+        nest_end(C, a.list);
+        msg_end(C, a.msg);
+    }
+    uint32_t last_seq = F->seq;
+    put_u16(F->buf + F->last_msg + 6, (uint16_t)(get_u16((const uint8_t *)F->buf + F->last_msg + 6) | NL_ACK));
+    m = msg_begin(C, BATCH_END, 0, 0, M_BATCH, 0);
+    msg_end(C, m);
+    return run_batch(C, begin_seq, last_seq, pass);
+}
+
+// fw.ban(table, set, elem, timeout=nil) / fw.unban(table, set, elem): elem into or out of a set with a
+// timeout. fw.ban returns false if elem was there (its timeout starts again), fw.unban if it wasn't.
+static Value change_ban(SabfState *S, int argc, Value *args, int line, bool ban) {
+    const char *fname = ban ? "fw.ban" : "fw.unban";
+    expect_argc(S, fname, argc, 3, ban ? 4 : 3, line);
+    Ctx C;
+    init_ctx(&C, S, fname, line);
+    Fw *F = C.F;
+    char table[257], text[300];
+    int family = table_arg(&C, args[0], table);
+    ObjString *name = name_arg(&C, args[1], "set");
+    uint64_t timeout = ban && argc > 3 && args[3].type != VAL_NIL ? timeout_ms(&C, args[3], "") : 0;
+    audit_begin(S, fname, line);
+    int n = snprintf(text, sizeof(text), "%s %s", family_name(family), table);
+    audit_arg(S, text, (size_t)n);
+    audit_arg(S, name->chars, name->len);
+    audit_arg_value(S, args[2]);
+    if (timeout) {
+        n = snprintf(text, sizeof(text), "timeout=%g", (double)timeout / 1000);
+        audit_arg(S, text, (size_t)n);
+    }
+    guard_fw(S, family_name(family), table, line);
+    int si = 0;
+    Attempt at = {.family = family, .table = table, .name = name};
+    bool read = attempt(&C, attempt_ban, &at);
+    si = at.si;
+    // a dry run that can't read the firewall, or where the set isn't there (the fw.apply making it was
+    // skipped too), can't tell: it would change something
+    if (!read && S->guard.dry_run && S->err_kind == S->kinds[ERR_PERMISSION] && dry_run_skip(S)) return make_bool(1);
+    if (!read) sabf_rethrow(S);
+    if (si < 0 && dry_run_skip(S)) {
+        close_socket(F);
+        return make_bool(1);
+    }
+    if (si < 0) no_set(&C, family, table, name);
+    const FwSet *s = &F->sets[si];
+    snprintf(text, sizeof(text), "set %s", name->chars);
+    Val v;
+    parse_val(&C, text, s->type, s->len, args[2], &v, true);
+    if (v.form != F_VALUE && !s->interval) {
+        char d[64];
+        describe(args[2], d, sizeof(d));
+        fail(&C, ERR_VALUE, "%s: %s is a range, and the set isn't an interval set", text, d);
+    }
+    Elem e;
+    memset(&e, 0, sizeof(e));
+    memcpy(e.a, v.a, 16);
+    memcpy(e.b, v.form == F_VALUE ? v.a : v.b, 16);
+    if (dry_run_skip(S)) {
+        close_socket(F);
+        return make_bool(1);
+    }
+    bool done;
+    if (ban) {
+        int r = send_elem(&C, si, &e, timeout, BAN_ADD, EEXIST);
+        if (r == EEXIST && send_elem(&C, si, &e, timeout, BAN_REPLACE, ENOENT) == ENOENT) {
+            char d[64];
+            describe(args[2], d, sizeof(d));
+            fail(&C, ERR_VALUE, "%s: %s overlaps an element that's there", text, d);
+        }
+        done = r == 0;
+    } else {
+        done = send_elem(&C, si, &e, 0, BAN_DELETE, ENOENT) == 0;
+    }
+    close_socket(F);
+    audit_end(S, AUDIT_NO_CODE);
+    return make_bool(done);
+}
+
+static Value fw_ban(SabfState *S, int argc, Value *args, int line) {
+    return change_ban(S, argc, args, line, true);
+}
+
+static Value fw_unban(SabfState *S, int argc, Value *args, int line) {
+    return change_ban(S, argc, args, line, false);
+}
+
+// fw.bans(table, set): the elements of a set with a timeout, as [{"elem", "timeout", "expires"}] (seconds)
+static Value fw_bans(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fw.bans", argc, 2, 2, line);
+    Ctx C;
+    init_ctx(&C, S, "fw.bans", line);
+    Fw *F = C.F;
+    char table[257];
+    int family = table_arg(&C, args[0], table);
+    ObjString *name = name_arg(&C, args[1], "set");
+    guard_fw(S, family_name(family), table, line);
+    int si = ban_set(&C, family, table, name, true);
+    close_socket(F);
+    if (si < 0) no_set(&C, family, table, name);
+    const FwSet *s = &F->sets[si];
+    int list = S->sp;
+    push(S, new_list(S, s->count));
+    for (int i = 0; i < s->count; ++i) {
+        const Elem *e = &F->elems[s->first + i];
+        int d = S->sp;
+        push(S, new_dict(S));
+        int span = S->sp;  // one value, or the networks covering a range that isn't one
+        push(S, new_list(S, 1));
+        append_span(S, span, s->type, s->len, e->a, e->b);
+        if (AS_LIST(S->stack[span])->count == 1) S->stack[span] = AS_LIST(S->stack[span])->items[0];
+        put_top(S, d, "elem");
+        push(S, seconds_value(e->timeout));
+        put_top(S, d, "timeout");
+        push(S, seconds_value(e->expires));
+        put_top(S, d, "expires");
+        append_top(S, list);
+    }
+    Value v = S->stack[list];
+    S->sp = list;
+    return v;
+}
+
 void define_fw(SabfState *S) {
     static const char *const raw_params[] = {NULL, "comment"};
-    static const char *const set_params[] = {NULL, "elements", "type", "interval"};
+    static const char *const set_params[] = {NULL, "elements", "type", "interval", "timeout"};
     static const char *const chain_params[] = {NULL, "rules", "hook", "type", "priority", "policy"};
     static const char *const table_params[] = {NULL, "items", "family"};
     static const char *const apply_params[] = {NULL, "mode", "keep", "takeover", "confirm"};
     static const char *const diff_params[] = {NULL, "mode", "keep"};
+    static const char *const ban_params[] = {NULL, NULL, NULL, "timeout"};
     static const BuiltinSpec specs[] = {
         {"accept", fw_accept, rule_params, 13, true},
         {"drop", fw_drop, rule_params, 13, true},
@@ -4604,7 +4952,7 @@ void define_fw(SabfState *S) {
         {"snat", fw_snat, nat_params, 14, true},
         {"dnat", fw_dnat, nat_params, 14, true},
         {"raw", fw_raw, raw_params, 2, false},
-        {"set", fw_set, set_params, 4, false},
+        {"set", fw_set, set_params, 5, false},
         {"chain", fw_chain, chain_params, 6, false},
         {"table", fw_table, table_params, 3, false},
         {"render", fw_render, NULL, 0, false},
@@ -4613,6 +4961,9 @@ void define_fw(SabfState *S) {
         {"rollback", fw_rollback, NULL, 0, false},
         {"diff", fw_diff, diff_params, 3, false},
         {"list", fw_list, NULL, 0, false},
+        {"ban", fw_ban, ban_params, 4, false},
+        {"unban", fw_unban, NULL, 0, false},
+        {"bans", fw_bans, NULL, 0, false},
     };
     define_namespace(S, "fw", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

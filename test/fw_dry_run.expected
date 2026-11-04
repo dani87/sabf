@@ -2,7 +2,11 @@ true
 true
 true
 false
+true
+true
 [stderr]
 {"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":5,"action":"fw.apply","args":["mode=tables","inet filter"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":6,"action":"fw.apply","args":["mode=ruleset","inet filter","ip nat"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":7,"action":"fw.apply","args":["mode=tables","inet filter","confirm=60"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":10,"action":"fw.ban","args":["inet filter","banned","203.0.113.7","timeout=86400"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fw_dry_run.sab","line":11,"action":"fw.unban","args":["ip filter","banned","203.0.113.7"],"dry_run":true,"ms":0}

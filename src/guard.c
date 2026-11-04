@@ -462,6 +462,14 @@ void audit_arg_value(SabfState *S, Value v) {
     case VAL_FLOAT: snprintf(num, sizeof(num), "%.17g", v.as.f); break;
     case VAL_BOOL: snprintf(num, sizeof(num), "%s", v.as.i ? "true" : "false"); break;
     case VAL_NIL: snprintf(num, sizeof(num), "null"); break;
+    case VAL_IP:
+    case VAL_NET: {  // as text, a network with its prefix
+        char text[64];
+        size_t n = addr_text(AS_ADDR(v), text);
+        if (v.type == VAL_NET) n += (size_t)snprintf(text + n, sizeof(text) - n, "/%d", AS_ADDR(v)->prefix);
+        audit_arg(S, text, n);
+        return;
+    }
     default: audit_arg(S, value_type_to_string(v.type), strlen(value_type_to_string(v.type))); return;
     }
     if (G->record_len > ARGS_MAX) return;
