@@ -1,0 +1,17 @@
+<window 1s> 1 600 1.5
+1 2 1
+2 0
+2 ["203.0.113.7", 10.0.0.1]
+3
+1 1 ["203.0.113.7"]
+0 0
+0 true false
+ValueError: window() span must be more than 0 and at most 3650d
+TypeError: window() takes seconds (window(10m)), not bool
+TypeError: window() takes seconds (window(10m)), not string
+TypeError: A list can't be a dict key (use a string, number, bool, nil or IP address)
+TypeError: add() takes 1 argument(s), got 0
+TypeError: add() takes no keyword arguments
+AttributeError: A window has no method 'nope'
+AttributeError: 'window' has no attribute 'size'
+TypeError: json.text() can't encode a value of type window

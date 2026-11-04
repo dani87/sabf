@@ -188,6 +188,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_IP:     return "ip";
         case VAL_NET:    return "network";
         case VAL_FILE:   return "file";
+        case VAL_WINDOW: return "window";
         default:         return "unknown";
     }
 }
@@ -243,6 +244,7 @@ int values_equal(Value a, Value b) {
         case VAL_NAMESPACE:
         case VAL_MATCH:
         case VAL_FILE:
+        case VAL_WINDOW:
             return a.as.obj == b.as.obj;
         case VAL_TIME:  // the same instant, whatever the zone
             return time_compare(a, b) == 0;
@@ -586,6 +588,16 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             format_inner(S, AS_FILE(v)->path, true, guard);
             append_cstr(S, AS_FILE(v)->append ? " a>" : " r>");
             return;
+        case VAL_WINDOW: {
+            char text[64];  // the span in seconds, as an int when whole
+            double span = AS_WINDOW(v)->span;
+            if (span == (double)(int64_t)span) snprintf(text, sizeof(text), "%lld", (long long)span);
+            else format_float(span, text, sizeof(text));
+            append_cstr(S, "<window ");
+            append_cstr(S, text);
+            append_cstr(S, "s>");
+            return;
+        }
         case VAL_NAMESPACE:
             append_cstr(S, "<namespace ");
             append_cstr(S, AS_NAMESPACE(v)->name);

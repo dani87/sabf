@@ -1,0 +1,12 @@
+true r false
+"a"
+"bc"
+"new 1"
+"z"
+true true
+z nil
+["old 1", "old 2", "a", "bc"]
+ValueError: fs.follow() timeout must be more than 0
+TypeError: fs.follow() timeout takes seconds (timeout=10m), not string
+FileNotFoundError
+IsADirectoryError

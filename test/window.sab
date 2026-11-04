@@ -1,0 +1,32 @@
+# window(span): counts hits per key within the last span seconds ("5 failures in 10 minutes")
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+w = window(1s)
+print(w, w.span, window(10m).span, window(1.5).span)  # <window 1s> 1 600 1.5
+print(w.add("203.0.113.7"), w.add("203.0.113.7"), w.add(net.ip("10.0.0.1")))  # 1 2 1
+print(w.count("203.0.113.7"), w.count("nobody"))  # 2 0: count doesn't add
+print(len(w), w.keys())  # 2 [203.0.113.7, 10.0.0.1]
+sleep(0.6)
+print(w.add("203.0.113.7"))  # 3
+sleep(0.6)
+print(w.count("203.0.113.7"), len(w), w.keys())  # 1 1 [203.0.113.7]: the older hits are gone
+w.reset("203.0.113.7")
+print(w.count("203.0.113.7"), len(w))  # 0 0
+w.add(1)
+w.add("b")
+w.reset()
+print(len(w), w == w, w == window(1s))  # 0 true false
+
+check(lambda: window(0))  # ValueError
+check(lambda: window(true))  # TypeError
+check(lambda: window("1m"))  # TypeError
+check(lambda: w.add([1]))  # TypeError: not a dict key
+check(lambda: w.add())  # TypeError
+check(lambda: w.add("a", n=2))  # TypeError
+check(lambda: w.nope())  # AttributeError
+check(lambda: w.size)  # AttributeError
+check(lambda: json.text(w))  # TypeError

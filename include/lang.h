@@ -24,7 +24,7 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -182,6 +182,10 @@ typedef struct {
     bool    append;   // mode "a"; otherwise "r"
     bool    open;     // false after close() or at the end of the file
     bool    eof;      // reached the end: reads give nil / "" instead of an error
+    bool    follow;   // fs.follow: waits at the end for more, and reopens the path when it's replaced
+    double  idle;     // fs.follow(timeout=): seconds without new data before it ends (0: never)
+    uint64_t dev, ino;  // fs.follow: the file being read, and the bytes read from it
+    int64_t off;
     char   *buf;
     size_t  start, end, cap;
 } ObjFile;
@@ -201,11 +205,20 @@ typedef struct {
     uint64_t hi, lo;   // the address, big-endian as a 128-bit number; IPv4 in the low 32 bits
 } ObjAddr;
 
+// A sliding-window counter from window(span) (window.c)
+typedef struct {
+    Obj     obj;
+    double  span;   // seconds
+    double  swept;  // when every key's old hits were last dropped (monotonic seconds)
+    Value   hits;   // a dict: key -> list of its hits' monotonic times, oldest first
+} ObjWindow;
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
                         (v).type == VAL_TIME || (v).type == VAL_FILE || (v).type == VAL_IP || (v).type == VAL_NET || \
+                        (v).type == VAL_WINDOW || \
                         (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
@@ -221,6 +234,7 @@ typedef struct {
 #define AS_TIME(v)     ((ObjTime *)(v).as.obj)
 #define AS_ADDR(v)     ((ObjAddr *)(v).as.obj)
 #define AS_FILE(v)     ((ObjFile *)(v).as.obj)
+#define AS_WINDOW(v)   ((ObjWindow *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -420,6 +434,11 @@ bool        file_attribute(SabfState *S, Value v, const char *name, Value *out);
 Value       call_file_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                              const char *const *kwnames, int kwcount, int line);
 void        free_file(SabfState *S, ObjFile *f);  // closes it; for the collector
+void        define_window(SabfState *S);  // window.c: window()
+bool        window_attribute(SabfState *S, Value v, const char *name, Value *out);
+int64_t     window_length(SabfState *S, Value v);  // the keys with recent hits; v rooted
+Value       call_window_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                               const char *const *kwnames, int kwcount, int line);
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 
