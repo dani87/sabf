@@ -167,3 +167,28 @@ TypeError: fw.apply(): confirm takes seconds (confirm=60s), not string
 TypeError: fw.apply(): confirm takes seconds (confirm=60s), not bool
 TypeError: fw.confirm() takes 0 argument(s), got 1
 false false
+table inet t {
+	comment "managed by sabf"
+	set a {
+		type ipv4_addr
+		timeout 1h
+	}
+
+	set b {
+		type ipv6_addr
+		flags interval,timeout
+		timeout 1d1h1m1s500ms
+	}
+}
+
+ValueError: fw.set(): set a: a set with a timeout gets its elements from fw.ban(), not elements=
+ValueError: fw.set(): set a: timeout must be more than 0 and at most 3650d
+ValueError: fw.set(): set a: timeout must be more than 0 and at most 3650d
+TypeError: fw.set(): set a: timeout takes seconds (timeout=1h), not string
+ValueError: fw.table(): table inet t: two different sets are named a
+ValueError: fw.ban(): expected a table name such as "inet filter", not "bad name!"
+ValueError: fw.ban(): invalid set name "a b" (letters, digits, _ - and ., starting with a letter or _)
+ValueError: fw.ban(): timeout must be more than 0 and at most 3650d
+TypeError: fw.ban() takes 3 to 4 arguments, got 2
+TypeError: fw.unban() takes no keyword arguments
+TypeError: fw.bans(): expected a table name such as "inet filter", not int

@@ -126,3 +126,17 @@ check(lambda: fw.apply([t], confirm="1m"))
 check(lambda: fw.apply([t], confirm=true))
 check(lambda: fw.confirm(1))
 print(fw.confirm(), fw.rollback())  # false false
+
+# a set with a timeout: its elements come from fw.ban(), and fw.render leaves them out
+print(fw.render([fw.table("t", [fw.set("a", type="ipv4_addr", timeout=1h), fw.set("b", type="ipv6_addr", interval=true, timeout=90061.5)])]))
+check(lambda: fw.set("a", ["10.0.0.1"], timeout=1h))
+check(lambda: fw.set("a", type="ipv4_addr", timeout=0))
+check(lambda: fw.set("a", type="ipv4_addr", timeout=3651d))
+check(lambda: fw.set("a", type="ipv4_addr", timeout="1h"))
+check(lambda: fw.table("t", [fw.set("a", type="ipv4_addr", timeout=1h), fw.set("a", type="ipv4_addr")]))
+check(lambda: fw.ban("bad name!", "a", "10.0.0.1"))
+check(lambda: fw.ban("filter", "a b", "10.0.0.1"))
+check(lambda: fw.ban("filter", "a", "10.0.0.1", timeout=-1))
+check(lambda: fw.ban("filter", "a"))
+check(lambda: fw.unban("filter", "a", "10.0.0.1", timeout=1))
+check(lambda: fw.bans(1, "a"))

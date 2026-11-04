@@ -1,0 +1,73 @@
+# needs: netns
+# fw.ban / fw.unban / fw.bans: elements of a set with a timeout, added and removed in place; they
+# expire by themselves, and fw.apply keeps them when it replaces the table
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def bans(set):
+    return [[b["elem"], b["timeout"], b["expires"] > b["timeout"] - 5] for b in fw.bans("filter", set)]
+
+banned = fw.set("banned", type="ipv4_addr", timeout=1h)
+nets = fw.set("nets", type="ipv4_addr", interval=true, timeout=10m)
+plain = fw.set("plain", ["192.0.2.1"])
+odd = fw.set("odd", type="ipv6_addr", interval=true, timeout=90061.5)
+t = fw.table("filter", [plain, odd, fw.chain("input", hook="input", rules=[fw.drop(src=banned), fw.drop(src=nets)])])
+print(fw.apply([t]))  # true
+print(run("nft", "list ruleset").out == fw.render([t]))  # true: as nft lists them
+
+print(fw.ban("filter", "banned", "203.0.113.7"))  # true: banned for the set's hour
+print(fw.ban("filter", "banned", net.ip("203.0.113.8"), timeout=2h))  # true
+print(fw.ban("filter", "banned", "203.0.113.7"))  # false: it was there, and its hour starts again
+print(fw.ban("inet filter", "nets", "198.51.100.0/24"))  # true: networks in an interval set
+print(fw.ban("inet filter", "nets", net.cidr("198.51.100.0/24")))  # false
+print(fw.ban("inet filter", "nets", "10.0.0.1", timeout=90s))  # true
+print(bans("banned"))  # [[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
+print(bans("nets"))  # [[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
+
+check(lambda: fw.ban("filter", "nets", "198.51.100.128/25"))  # ValueError: overlaps
+check(lambda: fw.ban("filter", "banned", "10.0.0.0/8"))  # ValueError: not an interval set
+check(lambda: fw.ban("filter", "banned", "2001:db8::1"))  # ValueError: not an IPv4 address
+check(lambda: fw.ban("filter", "plain", "10.0.0.1"))  # ValueError: no timeout
+check(lambda: fw.ban("filter", "nope", "10.0.0.1"))  # ValueError: no such set
+check(lambda: fw.ban("ip filter", "banned", "10.0.0.1"))  # ValueError: no such table
+check(lambda: fw.bans("filter", "plain"))  # ValueError: no timeout
+
+# nft shows them; fw.render, fw.diff and fw.list leave them out, so re-applying the same table changes
+# nothing (and keeps the bans)
+print("203.0.113.8 timeout 2h expires" in run("nft", "list set inet filter banned").out)  # true
+print(fw.apply([t]))  # false
+print(repr(fw.diff([t])))  # ""
+s = fw.list("filter")["sets"]
+for x in s[1:]: print(x)
+
+# a changed table keeps the bans with the time they have left (and their own timeouts)
+t2 = fw.table("filter", [fw.chain("input", hook="input", rules=[
+    fw.drop(src=fw.set("banned", type="ipv4_addr", timeout=30m)), fw.drop(src=nets)])])
+print(fw.apply([t2]))  # true
+print(bans("banned"))  # [[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
+print(bans("nets"))  # [[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
+print("203.0.113.7 timeout 1h expires" in run("nft", "list set inet filter banned").out)  # true
+
+print(fw.unban("filter", "banned", "203.0.113.7"))  # true
+print(fw.unban("filter", "banned", "203.0.113.7"))  # false: not there
+print(fw.unban("filter", "nets", "198.51.100.0/25"))  # false: only the whole network is there
+print(fw.unban("filter", "nets", "198.51.100.0/24"))  # true
+print(bans("banned"), bans("nets"))  # [[203.0.113.8, 7200, true]] [[10.0.0.1, 90, true]]
+
+# they expire
+fw.ban("filter", "banned", "203.0.113.9", timeout=300ms)
+print(len(fw.bans("filter", "banned")))  # 2
+sleep(1)
+print(len(fw.bans("filter", "banned")))  # 1
+
+# a rollback puts back the bans the table had, with the time they had left
+fw.ban("filter", "banned", "203.0.113.10")
+print(fw.apply([fw.table("filter", [fw.chain("input")])], confirm=60s))  # true
+print(fw.list("filter")["sets"])  # []
+print(fw.rollback())  # true
+print(bans("banned"))  # [[203.0.113.8, 7200, true], [203.0.113.10, 1800, true]]
+print(bans("nets"))  # [[10.0.0.1, 90, true]]

@@ -1,0 +1,39 @@
+true
+true
+true
+true
+false
+true
+false
+true
+[[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
+[[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
+ValueError: fw.ban(): set nets: "198.51.100.128/25" overlaps an element that's there
+ValueError: fw.ban(): set banned: "10.0.0.0/8" is a range, and the set isn't an interval set
+ValueError: fw.ban(): set banned: expected an IPv4 address, not 2001:db8::1
+ValueError: fw.ban(): set plain in table inet filter has no timeout; bans go in a set made with fw.set(..., timeout=)
+ValueError: fw.ban(): table inet filter has no set nope
+ValueError: fw.ban(): there's no table ip filter
+ValueError: fw.bans(): set plain in table inet filter has no timeout; bans go in a set made with fw.set(..., timeout=)
+true
+false
+""
+{"set": "odd", "type": "ipv6_addr", "interval": true, "elements": [], "timeout": 90061.5}
+{"set": "banned", "type": "ipv4_addr", "interval": false, "elements": [], "timeout": 3600}
+{"set": "nets", "type": "ipv4_addr", "interval": true, "elements": [], "timeout": 600}
+true
+[[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
+[[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
+true
+true
+false
+false
+true
+[[203.0.113.8, 7200, true]] [[10.0.0.1, 90, true]]
+2
+1
+true
+[]
+true
+[[203.0.113.8, 7200, true], [203.0.113.10, 1800, true]]
+[[10.0.0.1, 90, true]]
