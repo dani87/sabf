@@ -1,5 +1,6 @@
 # flags: --dry-run
-# fw.apply under --dry-run: recorded on stderr, nothing sent to the kernel (so no root needed)
+# fw.apply under --dry-run: recorded on stderr, nothing sent to the kernel (so no root needed). It still
+# reads the live tables to say whether anything would change; when it can't read them it says true.
 t = fw.table("filter", [fw.chain("input", hook="input", policy="drop", rules=[fw.accept(tcp=22)])])
-print(fw.apply([t]))  # nil
-print(fw.apply([t, fw.table("nat", [], family="ip")], mode="ruleset", keep=["inet docker*"]))  # nil
+print(fw.apply([t]))  # true
+print(fw.apply([t, fw.table("nat", [], family="ip")], mode="ruleset", keep=["inet docker*"]))  # true

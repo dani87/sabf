@@ -90,6 +90,18 @@ static Value new_addr(SabfState *S, ValueType type, int version, int prefix, U12
     return v;
 }
 
+// An address (net false) or a network from big-endian bytes, 4 for IPv4 or 16 for IPv6 (fw.list)
+Value addr_from_bytes(SabfState *S, bool net, int version, int prefix, const uint8_t *p) {
+    uint64_t hi = 0, lo = 0;
+    if (version == 4) {
+        for (int i = 0; i < 4; ++i) lo = (lo << 8) | p[i];
+    } else {
+        for (int i = 0; i < 8; ++i) hi = (hi << 8) | p[i];
+        for (int i = 8; i < 16; ++i) lo = (lo << 8) | p[i];
+    }
+    return new_addr(S, net ? VAL_NET : VAL_IP, version, net ? prefix : bits_of(version), u128(hi, lo));
+}
+
 static U128 addr_value(const ObjAddr *a) {
     return u128(a->hi, a->lo);
 }

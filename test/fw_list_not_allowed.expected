@@ -1,0 +1,8 @@
+ValueError: fw.list(): expected a table name such as "inet filter", not "bad name!"
+ValueError: fw.list(): expected a table name such as "inet filter", not "arp filter"
+TypeError: fw.list(): expected a table name such as "inet filter", not int
+NotAllowedError: Not allowed to use firewall table ip other (see --allow-fw)
+NotAllowedError: Not allowed to use firewall table inet other (see --allow-fw)
+[stderr]
+NotAllowedError: Not allowed to list every firewall table (see --allow-fw), name one: fw.list("inet filter") on line 14
+[exit 1]

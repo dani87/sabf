@@ -347,6 +347,7 @@ void fw_free(SabfState *S);
 Value   native_net_ip(SabfState *S, int argc, Value *args, int line);
 Value   native_net_cidr(SabfState *S, int argc, Value *args, int line);
 ValueType addr_from_text(const char *s, size_t len, ObjAddr *a, char *err, size_t size);  // VAL_IP, VAL_NET or VAL_NIL
+Value addr_from_bytes(SabfState *S, bool net, int version, int prefix, const uint8_t *p);
 size_t  addr_text(const ObjAddr *a, char *buf);  // the address without a prefix; buf has 46 bytes
 void    format_addr(SabfState *S, Value v);      // to S->scratch
 bool    addr_equal(Value a, Value b);
@@ -398,7 +399,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
 // to the program, which the child then runs (so changing PATH can't swap it for another).
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
-void guard_fw(SabfState *S, const char *family, const char *name, int line);  // changing a firewall table
+void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);

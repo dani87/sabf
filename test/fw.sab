@@ -99,3 +99,22 @@ check(lambda: fw.render([42]))
 check(lambda: fw.render([t, t]))
 check(lambda: fw.apply([t], mode="everything"))
 check(lambda: fw.apply([t], keep=["x"]))
+
+# reject codes are the family's names (icmpx in inet, icmp in ip, icmpv6 in ip6); log levels as nft names them
+codes = fw.table("codes", [fw.chain("c", rules=[
+    fw.raw([{"log": "x ", "level": "info"}, {"drop": true}]),
+    fw.raw([{"log": true, "level": "warn"}, {"drop": true}]),
+    fw.raw([{"reject": "host-unreachable"}]),
+    fw.raw([{"reject": "port-unreachable"}]),
+    fw.raw([{"payload": "udp dport", "ge": 1000}, {"payload": "udp dport", "le": 2000}, {"accept": true}]),  # as nft lists it
+    fw.raw([{"reject": "tcp reset"}]),
+])])
+v4 = fw.table("codes4", [fw.chain("c", rules=[fw.raw([{"reject": "host-prohibited"}]), fw.reject(reset=true),
+                                             fw.raw([{"reject": "tcp reset"}])])], family="ip")
+v6 = fw.table("codes6", [fw.chain("c", rules=[fw.raw([{"reject": "addr-unreachable"}]), fw.reject()])], family="ip6")
+print(fw.render([codes, v4, v6]))
+check(lambda: fw.raw([{"log": true, "level": "loud"}]))
+check(lambda: fw.raw([{"drop": true, "level": "info"}]))
+print(fw.raw([{"reject": "host-prohibited"}]))  # fine until it goes into a table that isn't ip
+check(lambda: fw.table("t", [fw.chain("c", rules=[fw.raw([{"reject": "no-route"}])])], family="ip"))
+check(lambda: fw.raw([{"payload": "udp dport", "eq": 53}, {"reject": "tcp reset"}]))

@@ -129,3 +129,35 @@ TypeError: fw.render(): expected a table (from fw.table()), not int
 ValueError: fw.render(): table inet filter is given twice
 ValueError: fw.apply(): mode must be "tables" or "ruleset"
 ValueError: fw.apply(): keep= goes with mode="ruleset"
+table inet codes {
+	comment "managed by sabf"
+	chain c {
+		log prefix "x " level info drop
+		log drop
+		reject with icmpx host-unreachable
+		reject
+		udp dport 1000-2000 accept
+		meta l4proto tcp reject with tcp reset
+	}
+}
+table ip codes4 {
+	comment "managed by sabf"
+	chain c {
+		reject with icmp host-prohibited
+		reject with tcp reset
+		reject with tcp reset
+	}
+}
+table ip6 codes6 {
+	comment "managed by sabf"
+	chain c {
+		reject with icmpv6 addr-unreachable
+		reject
+	}
+}
+
+ValueError: fw.raw(): expression 1: unknown log level "loud" (emerg alert crit err warn notice info debug audit)
+ValueError: fw.raw(): expression 1: {"drop": ...} takes no other keys
+{"exprs": [{"reject": "host-prohibited"}]}
+ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: reject takes true, "tcp reset" or an icmp code (net-unreachable, host-unreachable, prot-unreachable, port-unreachable, net-prohibited, host-prohibited, admin-prohibited)
+ValueError: fw.raw(): expression 2: reject with tcp reset: the rule already matches protocol udp
