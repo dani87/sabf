@@ -118,3 +118,11 @@ check(lambda: fw.raw([{"drop": true, "level": "info"}]))
 print(fw.raw([{"reject": "host-prohibited"}]))  # fine until it goes into a table that isn't ip
 check(lambda: fw.table("t", [fw.chain("c", rules=[fw.raw([{"reject": "no-route"}])])], family="ip"))
 check(lambda: fw.raw([{"payload": "udp dport", "eq": 53}, {"reject": "tcp reset"}]))
+
+# fw.apply(confirm=) takes seconds; nothing is waiting for confirmation here
+check(lambda: fw.apply([t], confirm=0))
+check(lambda: fw.apply([t], confirm=2d))
+check(lambda: fw.apply([t], confirm="1m"))
+check(lambda: fw.apply([t], confirm=true))
+check(lambda: fw.confirm(1))
+print(fw.confirm(), fw.rollback())  # false false

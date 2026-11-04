@@ -16,13 +16,18 @@ cd "$(dirname "$0")" || exit 1
 # Time zones come from test/zoneinfo, and the local zone is Berlin, so tests don't depend on the machine
 export TZDIR=test/zoneinfo TZ=Europe/Berlin
 
+# fw.apply(confirm=) keeps its watcher's socket here instead of /run/sabf
+SABF_RUNTIME_DIR=$(mktemp -d /tmp/sabf-test.XXXXXX)  # short: it holds a socket
+export SABF_RUNTIME_DIR
+trap 'rm -rf "$SABF_RUNTIME_DIR"' EXIT
+
 update=0
 netns=""
 if command -v nft >/dev/null; then
   if unshare -rn nft list ruleset >/dev/null 2>&1; then netns="unshare -rn"
   elif unshare -n nft list ruleset >/dev/null 2>&1; then netns="unshare -n"
   elif sudo -n unshare -n nft list ruleset >/dev/null 2>&1; then
-    netns="sudo -n --preserve-env=TZ,TZDIR,ASAN_OPTIONS,UBSAN_OPTIONS unshare -n"
+    netns="sudo -n --preserve-env=TZ,TZDIR,SABF_RUNTIME_DIR,ASAN_OPTIONS,UBSAN_OPTIONS unshare -n"
   fi
 fi
 [ "$1" = "--update" ] && update=1
