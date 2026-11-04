@@ -18,14 +18,18 @@ void sabf_rethrow(SabfState *S) {
     longjmp(*S->error_jmp, 1);
 }
 
+void sabf_raise_details(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, va_list args) {
+    vsnprintf(S->err_message, ERROR_MAX, fmt, args);
+    S->err_kind = S->kinds[kind];  // NULL only while sabf_new() creates the kinds
+    S->err_line = line;
+    S->err_details = details;
+    sabf_rethrow(S);
+}
+
 void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    vsnprintf(S->err_message, ERROR_MAX, fmt, args);
-    va_end(args);
-    S->err_kind = S->kinds[kind];  // NULL only while sabf_new() creates the kinds
-    S->err_line = line;
-    sabf_rethrow(S);
+    sabf_raise_details(S, make_nil(), kind, line, fmt, args);
 }
 
 void define_global(SabfState *S, const char *name, Value value) {
@@ -67,6 +71,7 @@ SabfState *sabf_new(void) {
     S->return_value.type = VAL_NIL;
 
     S->handling.type = VAL_NIL;
+    S->err_details.type = VAL_NIL;
     S->args.type = VAL_NIL;
     S->env.type = VAL_NIL;
     S->guard.audit_fd = -1;
@@ -132,6 +137,7 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     S->frame_count = 0;
     S->return_value = make_nil();
     S->handling = make_nil();
+    S->err_details = make_nil();
     return status;
 }
 

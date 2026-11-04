@@ -1,0 +1,83 @@
+# run(): errors carry what the command did, and a timeout stops the command's whole process group
+
+# A failed command: e.code, e.out, e.err (all of it, not only the last line in the message), e.cmd
+try:
+    run("sh", "-c", "echo out; echo first >&2; echo oops >&2; exit 3")
+except CommandError as e:
+    print(e)                               # "sh -c 'echo out; echo first >&2; echo oops >&2; exit 3'" failed with exit code 3: oops
+    print(e.code, repr(e.out), repr(e.err))  # 3 "out\n" "first\noops\n"
+    print(e.cmd)                           # ["sh", "-c", "echo out; echo first >&2; echo oops >&2; exit 3"]
+try:
+    run("sh", "-c", "kill -9 $$")
+except CommandError as e:
+    print(e.code)  # -9
+
+# A command that never ran: code is nil
+try:
+    run("no-such-command-sabf-test", "x")
+except CommandError as e:
+    print(e.code, repr(e.out), repr(e.err), e.cmd)  # nil "" "" ["no-such-command-sabf-test", "x"]
+
+# A timeout: what was printed before it, and nothing it started survives
+try:
+    run("sh", "-c", "sleep 30 & echo $!; exec sleep 31", timeout=300ms)
+except TimeoutError as e:
+    print(e.code, e.cmd)  # nil ["sh", "-c", "sleep 30 & echo $!; exec sleep 31"]
+    stat = "/proc/" + e.out.strip() + "/stat"
+    print("background sleep gone:", not fs.exists(stat) or fs.read(stat).split()[2] == "Z")  # true
+
+# SIGTERM first, so the command can clean up
+dir = run("mktemp", "-d").out.strip()
+try:
+    run("sh", "-c", "trap 'echo cleaned > " + dir + "/f; exit 1' TERM; echo started; while :; do sleep 0.05; done",
+        timeout=300ms)
+except TimeoutError as e:
+    print(repr(e.out), fs.read(dir + "/f").strip())  # "started\n" cleaned
+fs.rm(dir, recursive=true)
+
+# SIGKILL 2s later if it ignores SIGTERM
+started = time.monotonic()
+try:
+    run("sh", "-c", "trap '' TERM; sleep 30", timeout=200ms)
+except TimeoutError as e:
+    print(round(time.monotonic() - started))  # 2
+
+# The details survive finally, raise e and a bare raise; other errors and your own have none
+def f():
+    try:
+        run("false")
+    finally:
+        print("finally")
+try:
+    f()
+except CommandError as e:
+    print("after finally:", e.code)  # 1
+try:
+    try:
+        run("false")
+    except CommandError as e:
+        raise e
+except CommandError as e:
+    print("raise e:", e.code)  # 1
+try:
+    try:
+        run("false")
+    except CommandError:
+        raise
+except CommandError as e:
+    print("bare raise:", e.code)  # 1
+for f in [lambda: CommandError("mine").code, lambda: TimeoutError("mine").out]:
+    try:
+        f()
+    except AttributeError as a:
+        print(a)
+try:
+    try:
+        run("false")
+    except CommandError:
+        int("x")
+except ValueError as e:
+    try:
+        print(e.code)
+    except AttributeError as a:
+        print(a)  # 'error' has no attribute 'code'

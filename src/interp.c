@@ -362,6 +362,11 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
         ObjError *err = AS_ERROR(object);
         if (strcmp(name, "message") == 0) return err->message;
         if (strcmp(name, "line") == 0) return make_int(err->line);
+        if (err->details.type == VAL_NAMESPACE) {
+            ObjNamespace *ns = AS_NAMESPACE(err->details);
+            for (int i = 0; i < ns->count; ++i)
+                if (strcmp(ns->names[i], name) == 0) return ns->values[i];
+        }
         if (strcmp(name, "kind") == 0) {
             Value v;
             v.type = VAL_KIND;
@@ -696,6 +701,7 @@ static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t
     err->kind = kind;
     err->message = S->stack[S->sp - 1];
     err->line = line;
+    err->details = make_nil();
     pop(S, 1);
     Value v;
     v.type = VAL_ERROR;
@@ -1334,6 +1340,7 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
             }
 
             Value err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+            AS_ERROR(err)->details = S->err_details;
             push(S, err);
             if (h->target) assign(S, h->target, err, h->line);
             Value outer_handling = S->handling;
@@ -1354,8 +1361,11 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
         int line = S->err_line;
         bool exiting = S->exiting;
         S->exiting = false;
+        push(S, S->err_details);
 
         ExecStatus finally_status = exec_block(S, st->as.try_.finally_block);
+        S->err_details = S->stack[S->sp - 1];
+        pop(S, 1);
         if (finally_status != EXEC_NORMAL) return finally_status;  // as in Python, this drops the error
 
         S->err_kind = kind;
@@ -1383,8 +1393,10 @@ static void SABF_NORETURN exec_raise(SabfState *S, Stmt *st) {
     if (v.type == VAL_KIND) {
         S->err_kind = AS_KIND(v);
         S->err_message[0] = '\0';
+        S->err_details = make_nil();
     } else if (v.type == VAL_ERROR) {
         S->err_kind = AS_ERROR(v)->kind;
+        S->err_details = AS_ERROR(v)->details;
         snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(AS_ERROR(v)->message)->chars);
     } else {
         sabf_raise(S, ERR_TYPE, line, "raise needs an error, such as raise ValueError(\"...\")");
