@@ -234,6 +234,9 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             if (S->re_check_slot >= 0 && e->as.method.object->kind == EXPR_GLOBAL &&
                 e->as.method.object->as.var.slot == S->re_check_slot)
                 re_check_call(S, e, S->re_check_slot);
+            if (S->net_check_slot >= 0 && e->as.method.object->kind == EXPR_GLOBAL &&
+                e->as.method.object->as.var.slot == S->net_check_slot)
+                net_check_call(S, e);
             break;
         case EXPR_ATTR:
             resolve_expr(S, scope, e->as.attr.object);
@@ -343,8 +346,8 @@ static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl) {
     decl->local_count = scope.locals.count;
 }
 
-// Whether the script might rebind the global `re` (conservatively: any assignment to that name,
-// anywhere, or `global re`), in which case re.f("literal") can't be checked in advance.
+// Whether the script might rebind the global `re` or `net` (conservatively: any assignment to that
+// name, anywhere, or `global re`), in which case re.f("literal") can't be checked in advance.
 static bool target_is(const Expr *target, const char *name) {
     if (target->kind == EXPR_LIST) {
         for (int i = 0; i < target->as.list.count; ++i)
@@ -406,6 +409,10 @@ void resolve_program(SabfState *S, Program *program) {
     Value re = S->globals[slot];
     bool check = re.type == VAL_NAMESPACE && strcmp(AS_NAMESPACE(re)->name, "re") == 0 && !assigns(&program->body, "re");
     S->re_check_slot = check ? slot : -1;
+    slot = global_slot(S, "net", 3);
+    Value net = S->globals[slot];
+    check = net.type == VAL_NAMESPACE && strcmp(AS_NAMESPACE(net)->name, "net") == 0 && !assigns(&program->body, "net");
+    S->net_check_slot = check ? slot : -1;
     resolve_block(S, NULL, &program->body);
-    S->re_check_slot = -1;
+    S->re_check_slot = S->net_check_slot = -1;
 }

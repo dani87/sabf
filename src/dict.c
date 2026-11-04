@@ -87,6 +87,9 @@ static uint32_t key_hash(SabfState *S, Value key) {
         case VAL_BYTES:
             return (uint32_t)siphash13(S->hash_seed, (const unsigned char *)AS_STRING(key)->chars,
                                        AS_STRING(key)->len);
+        case VAL_IP:
+        case VAL_NET:
+            return (uint32_t)mix64(addr_hash_bits(key) ^ S->hash_seed[1]);
         default:  // VAL_NIL
             return 0x6e696c;
     }
@@ -105,6 +108,7 @@ static bool keys_equal(Value a, Value b) {
     }
     if (a.type != b.type) return false;  // also rejects removed entries (VAL_UNDEF)
     if (a.type == VAL_NIL) return true;
+    if (a.type == VAL_IP || a.type == VAL_NET) return addr_equal(a, b);
     ObjString *x = AS_STRING(a), *y = AS_STRING(b);
     return x->len == y->len && memcmp(x->chars, y->chars, x->len) == 0;
 }
@@ -112,9 +116,10 @@ static bool keys_equal(Value a, Value b) {
 void check_key(SabfState *S, Value key, int line) {
     switch (key.type) {
         case VAL_INT: case VAL_FLOAT: case VAL_BOOL: case VAL_NIL: case VAL_STRING: case VAL_BYTES:
+        case VAL_IP: case VAL_NET:
             return;
         default:
-            sabf_raise(S, ERR_TYPE, line, "A %s can't be a dict key (use a string, number, bool or nil)",
+            sabf_raise(S, ERR_TYPE, line, "A %s can't be a dict key (use a string, number, bool, nil or IP address)",
                        value_type_to_string(key.type));
     }
 }

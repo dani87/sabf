@@ -169,6 +169,10 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
         Value out;
         if (time_binary(S, op, left, right, &out, line)) return out;
     }
+    if (left.type == VAL_IP || right.type == VAL_IP) {
+        Value out;
+        if (addr_binary(S, op, left, right, &out, line)) return out;
+    }
     if (!is_number(left) || !is_number(right)) unsupported(S, op, left, right, line);
 
     bool is_float = left.type == VAL_FLOAT || right.type == VAL_FLOAT;
@@ -246,6 +250,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         return dict_get(S, AS_DICT(container), item, &ignored);
     }
     if (container.type == VAL_STRING || container.type == VAL_BYTES) return string_contains(S, item, container, line);
+    if (container.type == VAL_NET) return addr_contains(item, container);
     sabf_raise(S, ERR_TYPE, line, "A %s doesn't support 'in'", value_type_to_string(container.type));
 }
 
@@ -287,6 +292,8 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         c = (a->count > b->count) - (a->count < b->count);
     } else if (left.type == VAL_TIME && right.type == VAL_TIME) {
         c = time_compare(left, right);
+    } else if ((left.type == VAL_IP || left.type == VAL_NET) && right.type == left.type) {
+        c = addr_compare(left, right);
     } else {
         sabf_raise(S, ERR_TYPE, line, "Cannot order %s and %s",
                    value_type_to_string(left.type), value_type_to_string(right.type));
@@ -381,6 +388,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
     if (object.type == VAL_TIME) {
         Value v;
         if (time_attribute(S, object, name, &v)) return v;
+    }
+    if (object.type == VAL_IP || object.type == VAL_NET) {
+        Value v;
+        if (addr_attribute(S, object, name, &v)) return v;
     }
     if (object.type == VAL_FILE) {
         Value v;
@@ -565,6 +576,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         return call_string_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_PATTERN || target.type == VAL_MATCH)
         return call_re_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_IP || target.type == VAL_NET)
+        return call_addr_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
@@ -631,6 +644,10 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
         return v;
     }
     if (object.type == VAL_MATCH) return re_match_index(S, object, index, line);
+    if (object.type == VAL_NET) {
+        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
+        return net_item(S, object, index.as.i, line);
+    }
     sabf_raise(S, ERR_TYPE, line, "A %s can't be indexed", value_type_to_string(object.type));
 }
 
@@ -1117,6 +1134,7 @@ static void iter_start(SabfState *S, Iter *it, Value v, int line) {
     it->i = 0;
     if (v.type == VAL_DICT) it->version = AS_DICT(v)->version;
     else if (v.type == VAL_RANGE) it->n = range_length(AS_RANGE(v));
+    else if (v.type == VAL_NET) it->n = net_count(v);
     else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES && v.type != VAL_FILE)
         sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
 }
@@ -1144,6 +1162,10 @@ static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
         case VAL_RANGE:
             if (it->i >= it->n) return false;
             *item = make_int(AS_RANGE(it->v)->start + it->i++ * AS_RANGE(it->v)->step);
+            return true;
+        case VAL_NET:  // a new IP: root it before allocating anything else
+            if (it->i >= it->n) return false;
+            *item = net_item(S, it->v, it->i++, line);
             return true;
         default: {  // strings can't change, so the offset in it->i stays valid
             ObjString *str = AS_STRING(it->v);
@@ -1510,7 +1532,8 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
     if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
     if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
-    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts and ranges");
+    if (arg.type == VAL_NET) return make_int(net_length(S, arg, line));
+    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts, ranges and networks");
 }
 
 static Value native_str(SabfState *S, int argc, Value *args, int line) {
