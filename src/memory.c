@@ -75,7 +75,7 @@ static void mark_obj(SabfState *S, Obj *obj) {
     if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
         obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
         obj->type != VAL_DICT && obj->type != VAL_PATTERN && obj->type != VAL_MATCH &&
-        obj->type != VAL_FILE) return;
+        obj->type != VAL_FILE && obj->type != VAL_WINDOW) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -151,6 +151,9 @@ static void free_obj(SabfState *S, Obj *obj) {
             free_file(S, (ObjFile *)obj);
             sabf_realloc(S, obj, sizeof(ObjFile), 0);
             break;
+        case VAL_WINDOW:
+            sabf_realloc(S, obj, sizeof(ObjWindow), 0);
+            break;
         default:
             break;
     }
@@ -196,6 +199,8 @@ void sabf_collect(SabfState *S) {
             mark_value(S, ((ObjPattern *)obj)->source);
         } else if (obj->type == VAL_FILE) {
             mark_value(S, ((ObjFile *)obj)->path);
+        } else if (obj->type == VAL_WINDOW) {
+            mark_value(S, ((ObjWindow *)obj)->hits);
         } else if (obj->type == VAL_MATCH) {
             mark_value(S, ((ObjMatch *)obj)->string);
             mark_value(S, ((ObjMatch *)obj)->pattern);

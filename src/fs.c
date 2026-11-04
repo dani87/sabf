@@ -1014,6 +1014,10 @@ static ObjFile *new_file(SabfState *S, Value path, bool binary, bool append) {
     f->append = append;
     f->open = true;
     f->eof = false;
+    f->follow = false;
+    f->idle = 0;
+    f->dev = f->ino = 0;
+    f->off = 0;
     f->buf = NULL;
     f->start = f->end = f->cap = 0;
     return f;
@@ -1070,6 +1074,45 @@ static Value fs_open(SabfState *S, int argc, Value *args, int line) {
     return v;
 }
 
+// fs.follow(path, from_start=false, timeout=nil): the lines added to a file, like tail -F: at the end
+// it waits for more, and follows the path when the file is rotated or truncated. It starts at the end
+// unless from_start, and ends after timeout seconds without new data (never without one).
+static Value fs_follow(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.follow", argc, 1, 3, line);
+    const char *path = fs_path_arg(S, "fs.follow", args[0], line);
+    bool from_start = argc > 1 && is_truthy(args[1]);
+    double idle = 0;
+    if (argc > 2 && args[2].type != VAL_NIL) {
+        if (args[2].type == VAL_BOOL || !is_number(args[2]))
+            sabf_raise(S, ERR_TYPE, line, "fs.follow() timeout takes seconds (timeout=10m), not %s",
+                       value_type_to_string(args[2].type));
+        idle = as_float(args[2]);
+        if (!(idle > 0 && idle <= 1e9)) sabf_raise(S, ERR_VALUE, line, "fs.follow() timeout must be more than 0");
+    }
+    ObjFile *f = new_file(S, args[0], false, false);
+    Value v = object_value(&f->obj, VAL_FILE);
+    push(S, v);
+    guard_read(S, path, true, line);
+    f->buf = sabf_realloc(S, NULL, 0, FILE_BUFFER);
+    f->cap = FILE_BUFFER;
+    f->fd = open_file(S, path, O_RDONLY | O_CLOEXEC);
+    if (f->fd < 0) os_error(S, line, errno, "%s", path);
+    struct stat st;
+    if (fstat(f->fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        close_fd(f);
+        os_error(S, line, EISDIR, "%s", path);
+    }
+    f->follow = true;
+    f->idle = idle;
+    f->dev = (uint64_t)st.st_dev;
+    f->ino = (uint64_t)st.st_ino;
+    if (!from_start) {
+        off_t end = lseek(f->fd, 0, SEEK_END);
+        f->off = end > 0 ? (int64_t)end : 0;
+    }
+    pop(S, 1);
+    return v;
+}
 
 // Called by the collector
 void free_file(SabfState *S, ObjFile *f) {
@@ -1086,10 +1129,8 @@ static void check_open(SabfState *S, ObjFile *f, bool for_append, int line) {
                    f->append ? "adding to (mode \"a\"), not reading" : "reading, not writing (use mode \"a\")");
 }
 
-// Reads more into the buffer, keeping buf[start..end); false at the end of the file (which closes it).
-// May allocate: the file must be rooted.
-static bool fill(SabfState *S, ObjFile *f, int line) {
-    if (f->fd < 0) return false;
+// Makes room after buf[end], keeping buf[start..end). May allocate: the file must be rooted.
+static void make_room(SabfState *S, ObjFile *f, int line) {
     if (f->start == f->end) f->start = f->end = 0;
     if (f->end == f->cap) {
         if (f->start > 0) {
@@ -1102,9 +1143,67 @@ static bool fill(SabfState *S, ObjFile *f, int line) {
             f->cap *= 2;
         }
     }
+}
+
+// fs.follow at the end of the file: waits until it grows, is truncated (read again from its start)
+// or the path names another file (rotated: that one is read from its start, and a last line without
+// "\n" in the old one ends there). False once timeout passes without any of that.
+static bool follow_wait(SabfState *S, ObjFile *f, int line) {
+    const char *path = AS_STRING(f->path)->chars;
+    double deadline = f->idle > 0 ? monotonic_seconds() + f->idle : 0;
+    for (;;) {
+        struct stat st;
+        if (fstat(f->fd, &st) == 0 && (int64_t)st.st_size != f->off) {
+            if ((int64_t)st.st_size < f->off) {
+                lseek(f->fd, 0, SEEK_SET);
+                f->off = 0;
+            }
+            return true;
+        }
+        if (stat(path, &st) == 0 && ((uint64_t)st.st_dev != f->dev || (uint64_t)st.st_ino != f->ino)) {
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            struct stat old;
+            if (fd >= 0 && fstat(f->fd, &old) == 0 && (int64_t)old.st_size > f->off) {
+                close(fd);  // the old file got more first: read that
+                return true;
+            }
+            if (fd >= 0 && fstat(fd, &st) == 0) {
+                close(f->fd);
+                f->fd = fd;
+                f->dev = (uint64_t)st.st_dev;
+                f->ino = (uint64_t)st.st_ino;
+                f->off = 0;
+                if (f->end > f->start && f->buf[f->end - 1] != '\n') {
+                    make_room(S, f, line);
+                    f->buf[f->end++] = '\n';
+                }
+                return true;
+            }
+            if (fd >= 0) close(fd);
+        }
+        double wait = 0.25;
+        if (deadline > 0) {
+            double left = deadline - monotonic_seconds();
+            if (left <= 0) return false;
+            if (left < wait) wait = left;
+        }
+        sleep_seconds(wait);
+    }
+}
+
+// Reads more into the buffer, keeping buf[start..end); false at the end of the file (which closes it).
+// May allocate: the file must be rooted.
+static bool fill(SabfState *S, ObjFile *f, int line) {
+    if (f->fd < 0) return false;
+    make_room(S, f, line);
     ssize_t n;
     do {
         n = read(f->fd, f->buf + f->end, f->cap - f->end);
+        if (n == 0 && f->follow && follow_wait(S, f, line)) {
+            make_room(S, f, line);
+            n = -1;
+            errno = EINTR;  // read again
+        }
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
         int err = errno;
@@ -1117,6 +1216,7 @@ static bool fill(SabfState *S, ObjFile *f, int line) {
         return false;
     }
     f->end += (size_t)n;
+    f->off += n;
     return true;
 }
 
@@ -1236,6 +1336,7 @@ Value call_file_method(SabfState *S, Value target, const char *name, Value *args
 
 static const char *const mkdir_params[] = {NULL, "mode"};
 static const char *const open_params[] = {NULL, "mode", "binary"};
+static const char *const follow_params[] = {NULL, "from_start", "timeout"};
 
 void define_fs(SabfState *S) {
     static const BuiltinSpec specs[] = {
@@ -1243,6 +1344,7 @@ void define_fs(SabfState *S) {
         {"read_bytes", fs_read_bytes, NULL, 0, false},
         {"lines", fs_lines, NULL, 0, false},
         {"open", fs_open, open_params, 3, false},
+        {"follow", fs_follow, follow_params, 3, false},
         {"write", fs_write, write_params, 4, false},
         {"append", fs_append, NULL, 0, false},
         {"exists", fs_exists, NULL, 0, false},

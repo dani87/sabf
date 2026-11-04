@@ -397,6 +397,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
         Value v;
         if (file_attribute(S, object, name, &v)) return v;
     }
+    if (object.type == VAL_WINDOW) {
+        Value v;
+        if (window_attribute(S, object, name, &v)) return v;
+    }
     if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
         const char *kind_name = AS_KIND(object)->name;
         return make_string(S, kind_name, strlen(kind_name));
@@ -580,6 +584,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         return call_addr_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_WINDOW) return call_window_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
         static const char *const names[] = {"key", "reverse"};
         bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
@@ -1533,7 +1538,8 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
     if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
     if (arg.type == VAL_NET) return make_int(net_length(S, arg, line));
-    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts, ranges and networks");
+    if (arg.type == VAL_WINDOW) return make_int(window_length(S, arg));
+    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts, ranges, networks and windows");
 }
 
 static Value native_str(SabfState *S, int argc, Value *args, int line) {
@@ -2247,4 +2253,5 @@ void define_builtins(SabfState *S) {
     define_net(S);
     define_args(S);
     define_fw(S);
+    define_window(S);
 }

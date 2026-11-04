@@ -1,0 +1,39 @@
+# fs.follow: reads a file like tail -F, waiting at the end for more; it reopens the path when the file is
+# replaced (log rotation) and starts again from the top when it's truncated
+tmp = run("mktemp", "-d").out.strip()
+log = fs.join(tmp, "app.log")
+fs.write(log, "old 1\nold 2\n")
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# a writer in the background: appends, rotates (mv + a new file), then truncates
+writer = """
+sleep 0.3; printf 'a\\nb' >> "$1"; sleep 0.3; printf 'c\\n' >> "$1"
+mv "$1" "$1.1"; printf 'new 1\\n' > "$1"; sleep 0.5
+: > "$1"; sleep 0.5; printf 'z\\n' >> "$1"
+"""
+run("sh", "-c", "(" + writer + ") >/dev/null 2>&1 &", "sh", log)
+start = time.monotonic()
+f = fs.follow(log, timeout=1.5)
+print(f.path == log, f.mode, f.binary)  # true r false
+for line in f:          # starts at the end: the old lines are skipped
+    print(repr(line))   # "a" / "bc" (the line carried on) / "new 1" / "z"
+print(f.closed, time.monotonic() - start >= 1.5)  # true true: it ended after 1.5s without new data
+
+# from_start=true reads what's there first
+f = fs.follow(log, from_start=true, timeout=0.1)
+print(f.readline(), f.readline())  # z nil
+print(list(fs.follow(fs.join(tmp, "app.log.1"), from_start=true, timeout=100ms)))  # ["old 1", "old 2", "a", "bc"]
+
+check(lambda: fs.follow(log, timeout=0))  # ValueError
+check(lambda: fs.follow(log, timeout="1m"))  # TypeError
+for bad in [fs.join(tmp, "nope"), tmp]:
+    try:
+        fs.follow(bad)
+    except OSError as e:
+        print(e.kind.name)  # FileNotFoundError / IsADirectoryError
+fs.rm(tmp, recursive=true)
