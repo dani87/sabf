@@ -23,7 +23,7 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_TIME, VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_FILE, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -169,6 +169,19 @@ typedef struct {
 // A point in time (time.c): seconds since 1970-01-01T00:00:00Z plus nanoseconds, shown in `zone`
 // (a zone file's data, owned by the state), or at the fixed offset `fixed` when zone is NULL (0 is UTC).
 typedef struct Zone Zone;
+
+// A file from fs.open (fs.c). Reading keeps unread bytes in buf[start..end).
+typedef struct {
+    Obj     obj;
+    Value   path;     // the string it was opened with
+    int     fd;       // -1 once closed, at the end of the file, or in a dry run
+    bool    binary;
+    bool    append;   // mode "a"; otherwise "r"
+    bool    open;     // false after close() or at the end of the file
+    bool    eof;      // reached the end: reads give nil / "" instead of an error
+    char   *buf;
+    size_t  start, end, cap;
+} ObjFile;
 typedef struct {
     Obj      obj;
     int64_t  sec;
@@ -181,7 +194,8 @@ typedef struct {
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
-                        (v).type == VAL_TIME || (v).type == VAL_ENV)
+                        (v).type == VAL_TIME || (v).type == VAL_FILE || \
+                        (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
@@ -194,6 +208,7 @@ typedef struct {
 #define AS_PATTERN(v)  ((ObjPattern *)(v).as.obj)
 #define AS_MATCH(v)    ((ObjMatch *)(v).as.obj)
 #define AS_TIME(v)     ((ObjTime *)(v).as.obj)
+#define AS_FILE(v)     ((ObjFile *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -358,6 +373,11 @@ void env_load(SabfState *S, const char *name);   // one variable into env, or al
 #define AUDIT_NO_CODE (-100000)
 // fs.c helpers shared with json.c
 const char *fs_path_arg(SabfState *S, const char *fname, Value v, int line);
+Value       file_readline(SabfState *S, Value file, int line);  // nil at the end; file rooted
+bool        file_attribute(SabfState *S, Value v, const char *name, Value *out);
+Value       call_file_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                             const char *const *kwnames, int kwcount, int line);
+void        free_file(SabfState *S, ObjFile *f);  // closes it; for the collector
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

@@ -1,0 +1,4 @@
+# flags: --allow-read=test
+# fs.open needs read permission to read and write permission to add to a file.
+print(len(list(fs.open("test/fs_open_sandbox.sab"))))  # 4
+fs.open("test/new.log", "a")  # NotAllowedError: Not allowed to write test/new.log (see --allow-write) on line 4

@@ -1,0 +1,7 @@
+# flags: --dry-run
+# In a dry run, opening a file to add to it and every write are recorded, not done.
+p = "/tmp/sabf-dry-run-open-test/log.txt"
+log = fs.open(p, "a")
+log.write("hello\n")
+print(fs.exists(p), log.closed)            # false false
+print(list(fs.open("test/fs_open_dry_run.sab"))[1])  # reading still works

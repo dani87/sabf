@@ -985,13 +985,263 @@ static Value fs_abspath(SabfState *S, int argc, Value *args, int line) {
     return make_string(S, S->scratch, S->scratch_len);
 }
 
+// ---- open files: fs.open ----
+
+#define FILE_BUFFER 16384
+
+static void close_fd(ObjFile *f) {
+    if (f->fd >= 0) close(f->fd);
+    f->fd = -1;
+}
+
+// open(), but if every descriptor is in use, collects first: files left open (after a break) close
+// when they're garbage
+static int open_file(SabfState *S, const char *path, int flags) {
+    int fd = open(path, flags, 0666);
+    if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
+        sabf_collect(S);
+        fd = open(path, flags, 0666);
+    }
+    return fd;
+}
+
+static ObjFile *new_file(SabfState *S, Value path, bool binary, bool append) {
+    ObjFile *f = (ObjFile *)alloc_obj(S, sizeof(ObjFile), VAL_FILE);
+    f->path = path;
+    f->fd = -1;
+    f->binary = binary;
+    f->append = append;
+    f->open = true;
+    f->eof = false;
+    f->buf = NULL;
+    f->start = f->end = f->cap = 0;
+    return f;
+}
+
+// fs.open(path, mode="r", binary=false): a file to read line by line ("r") or add to ("a").
+// Lines come without "\n" or "\r\n", as from fs.lines. A file closes itself at its end, when
+// close() is called, and when it's garbage-collected.
+static Value fs_open(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.open", argc, 1, 3, line);
+    const char *path = fs_path_arg(S, "fs.open", args[0], line);
+    Value mode = argc > 1 ? args[1] : make_nil();
+    bool append = false;
+    if (mode.type != VAL_NIL) {
+        if (mode.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "fs.open() mode must be a string, not %s", value_type_to_string(mode.type));
+        const char *m = AS_STRING(mode)->chars;
+        if (strcmp(m, "w") == 0)
+            sabf_raise(S, ERR_VALUE, line, "fs.open() can't write a file from the start; use fs.write(), which "
+                                           "replaces it atomically, or mode \"a\" to add to it");
+        if (strcmp(m, "a") != 0 && strcmp(m, "r") != 0)
+            sabf_raise(S, ERR_VALUE, line, "fs.open() mode must be \"r\" or \"a\", not \"%.20s\"", m);
+        append = m[0] == 'a';
+    }
+    bool binary = argc > 2 && is_truthy(args[2]);
+    ObjFile *f = new_file(S, args[0], binary, append);
+    Value v = object_value(&f->obj, VAL_FILE);
+    push(S, v);
+    if (append) {
+        begin_change(S, "fs.open", args, 1, line);
+        audit_arg(S, "a", 1);
+        guard_write(S, path, true, line);
+        if (dry_run_skip(S)) {
+            pop(S, 1);
+            return v;
+        }
+        f->fd = open_file(S, path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
+        if (f->fd < 0) os_error(S, line, errno, "%s", path);
+        audit_end(S, AUDIT_NO_CODE);
+    } else {
+        guard_read(S, path, true, line);
+        f->buf = sabf_realloc(S, NULL, 0, FILE_BUFFER);
+        f->cap = FILE_BUFFER;
+        f->fd = open_file(S, path, O_RDONLY | O_CLOEXEC);
+        if (f->fd < 0) os_error(S, line, errno, "%s", path);
+        struct stat st;
+        if (fstat(f->fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+            close(f->fd);
+            f->fd = -1;
+            os_error(S, line, EISDIR, "%s", path);
+        }
+    }
+    pop(S, 1);
+    return v;
+}
+
+
+// Called by the collector
+void free_file(SabfState *S, ObjFile *f) {
+    close_fd(f);
+    if (f->buf) sabf_realloc(S, f->buf, f->cap, 0);
+    f->buf = NULL;
+}
+
+static void check_open(SabfState *S, ObjFile *f, bool for_append, int line) {
+    if (!f->open && !f->eof)
+        sabf_raise(S, ERR_VALUE, line, "%s is closed", AS_STRING(f->path)->chars);
+    if (f->append != for_append)
+        sabf_raise(S, ERR_VALUE, line, "%s is open for %s", AS_STRING(f->path)->chars,
+                   f->append ? "adding to (mode \"a\"), not reading" : "reading, not writing (use mode \"a\")");
+}
+
+// Reads more into the buffer, keeping buf[start..end); false at the end of the file (which closes it).
+// May allocate: the file must be rooted.
+static bool fill(SabfState *S, ObjFile *f, int line) {
+    if (f->fd < 0) return false;
+    if (f->start == f->end) f->start = f->end = 0;
+    if (f->end == f->cap) {
+        if (f->start > 0) {
+            memmove(f->buf, f->buf + f->start, f->end - f->start);
+            f->end -= f->start;
+            f->start = 0;
+        } else {
+            if (f->cap > SIZE_MAX / 4) sabf_raise(S, ERR_MEMORY, line, "Out of memory: line too long");
+            f->buf = sabf_realloc(S, f->buf, f->cap, f->cap * 2);
+            f->cap *= 2;
+        }
+    }
+    ssize_t n;
+    do {
+        n = read(f->fd, f->buf + f->end, f->cap - f->end);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        int err = errno;
+        close_fd(f);
+        f->open = false;
+        os_error(S, line, err, "%s", AS_STRING(f->path)->chars);
+    }
+    if (n == 0) {
+        close_fd(f);
+        return false;
+    }
+    f->end += (size_t)n;
+    return true;
+}
+
+static Value take(SabfState *S, ObjFile *f, size_t len, size_t skip) {
+    Value v = f->binary ? make_bytes(S, (const unsigned char *)f->buf + f->start, len)
+                        : make_string(S, f->buf + f->start, len);
+    f->start += len + skip;
+    return v;
+}
+
+// The next line without its "\n" or "\r\n", or nil at the end. The file must be rooted.
+Value file_readline(SabfState *S, Value file, int line) {
+    ObjFile *f = AS_FILE(file);
+    check_open(S, f, false, line);
+    size_t scanned = 0;  // bytes after start known to have no newline
+    for (;;) {
+        char *nl = memchr(f->buf + f->start + scanned, '\n', f->end - f->start - scanned);
+        if (nl) {
+            size_t len = (size_t)(nl - (f->buf + f->start));
+            bool cr = len > 0 && nl[-1] == '\r';
+            return take(S, f, len - cr, 1 + cr);
+        }
+        scanned = f->end - f->start;
+        if (!fill(S, f, line)) break;
+    }
+    if (f->start == f->end) {
+        f->open = false;
+        f->eof = true;
+        return make_nil();
+    }
+    return take(S, f, f->end - f->start, 0);
+}
+
+// f.read(n=nil): n characters (bytes for a binary file), or everything left; "" at the end
+static Value file_read(SabfState *S, ObjFile *f, Value count, int line) {
+    check_open(S, f, false, line);
+    int64_t n = -1;
+    if (count.type != VAL_NIL) {
+        if (count.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "read() size must be an int, not %s",
+                                              value_type_to_string(count.type));
+        if (count.as.i >= 0) n = count.as.i;
+    }
+    size_t at = 0;  // bytes after start taken so far
+    for (int64_t taken = 0; n < 0 || taken < n; ++taken) {
+        if (f->start + at == f->end && !fill(S, f, line)) break;
+        size_t need = 1;
+        if (!f->binary) {
+            unsigned char c = (unsigned char)f->buf[f->start + at];
+            need = c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 1;
+        }
+        while (f->end - f->start - at < need && fill(S, f, line)) {}
+        size_t have = f->end - f->start - at;
+        at += need < have ? need : have;
+    }
+    if (f->start == f->end && f->fd < 0) {
+        f->open = false;
+        f->eof = true;
+    }
+    return take(S, f, at, 0);
+}
+
+static Value file_write(SabfState *S, ObjFile *f, Value data, int line) {
+    check_open(S, f, true, line);
+    if (data.type != (f->binary ? VAL_BYTES : VAL_STRING))
+        sabf_raise(S, ERR_TYPE, line, "write() to a %s file needs %s, not %s", f->binary ? "binary" : "text",
+                   f->binary ? "bytes" : "a string", value_type_to_string(data.type));
+    begin_change(S, "file.write", &f->path, 1, line);
+    if (dry_run_skip(S)) return make_nil();
+    int err = write_all(f->fd, AS_STRING(data)->chars, AS_STRING(data)->len);
+    if (err) os_error(S, line, err, "%s", AS_STRING(f->path)->chars);
+    return change_done(S);
+}
+
+static Value file_close(SabfState *S, ObjFile *f, int line) {
+    bool was_open = f->fd >= 0;
+    int fd = f->fd;
+    f->fd = -1;
+    f->open = false;
+    f->eof = false;
+    if (was_open && close(fd) != 0 && f->append) os_error(S, line, errno, "%s", AS_STRING(f->path)->chars);
+    return make_nil();
+}
+
+bool file_attribute(SabfState *S, Value v, const char *name, Value *out) {
+    ObjFile *f = AS_FILE(v);
+    if (strcmp(name, "path") == 0) *out = f->path;
+    else if (strcmp(name, "mode") == 0) *out = make_string(S, f->append ? "a" : "r", 1);
+    else if (strcmp(name, "binary") == 0) *out = make_bool(f->binary);
+    else if (strcmp(name, "closed") == 0) *out = make_bool(!f->open);
+    else return false;
+    return true;
+}
+
+Value call_file_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                       const char *const *kwnames, int kwcount, int line) {
+    ObjFile *f = AS_FILE(target);
+    if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+    (void)kwnames;
+    if (strcmp(name, "readline") == 0) {
+        expect_argc(S, "readline", argc, 0, 0, line);
+        return file_readline(S, target, line);
+    }
+    if (strcmp(name, "read") == 0) {
+        expect_argc(S, "read", argc, 0, 1, line);
+        return file_read(S, f, argc ? args[0] : make_nil(), line);
+    }
+    if (strcmp(name, "write") == 0) {
+        expect_argc(S, "write", argc, 1, 1, line);
+        return file_write(S, f, args[0], line);
+    }
+    if (strcmp(name, "close") == 0) {
+        expect_argc(S, "close", argc, 0, 0, line);
+        return file_close(S, f, line);
+    }
+    sabf_raise(S, ERR_ATTRIBUTE, line, "A file has no method '%s'", name);
+}
+
 static const char *const mkdir_params[] = {NULL, "mode"};
+static const char *const open_params[] = {NULL, "mode", "binary"};
 
 void define_fs(SabfState *S) {
     static const BuiltinSpec specs[] = {
         {"read", fs_read, NULL, 0, false},
         {"read_bytes", fs_read_bytes, NULL, 0, false},
         {"lines", fs_lines, NULL, 0, false},
+        {"open", fs_open, open_params, 3, false},
         {"write", fs_write, write_params, 4, false},
         {"append", fs_append, NULL, 0, false},
         {"exists", fs_exists, NULL, 0, false},

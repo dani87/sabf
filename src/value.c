@@ -185,6 +185,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_PATTERN: return "pattern";
         case VAL_MATCH:  return "match";
         case VAL_TIME:   return "time";
+        case VAL_FILE:   return "file";
         default:         return "unknown";
     }
 }
@@ -239,6 +240,7 @@ int values_equal(Value a, Value b) {
         case VAL_ERROR:
         case VAL_NAMESPACE:
         case VAL_MATCH:
+        case VAL_FILE:
             return a.as.obj == b.as.obj;
         case VAL_TIME:  // the same instant, whatever the zone
             return time_compare(a, b) == 0;
@@ -570,6 +572,11 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
         case VAL_TIME:
             format_time(S, v);
             return;
+        case VAL_FILE:
+            append_cstr(S, "<file ");
+            format_inner(S, AS_FILE(v)->path, true, guard);
+            append_cstr(S, AS_FILE(v)->append ? " a>" : " r>");
+            return;
         case VAL_NAMESPACE:
             append_cstr(S, "<namespace ");
             append_cstr(S, AS_NAMESPACE(v)->name);
@@ -644,6 +651,19 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
         ObjList *lst = AS_LIST(result);
         for (int i = 0; i < d->used; ++i)
             if (d->entries[i].key.type != VAL_UNDEF) lst->items[lst->count++] = d->entries[i].key;
+        return result;
+    }
+    if (v.type == VAL_FILE) {  // the remaining lines
+        Value result = new_list(S, 0);
+        push(S, result);
+        for (;;) {
+            Value item = file_readline(S, v, line);
+            if (item.type == VAL_NIL) break;
+            push(S, item);
+            list_append(S, AS_LIST(result), item);
+            pop(S, 1);
+        }
+        pop(S, 1);
         return result;
     }
     sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
