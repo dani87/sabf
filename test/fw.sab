@@ -100,10 +100,13 @@ check(lambda: fw.render([t, t]))
 check(lambda: fw.apply([t], mode="everything"))
 check(lambda: fw.apply([t], keep=["x"]))
 
-# reject codes are the family's names (icmpx in inet, icmp in ip, icmpv6 in ip6); log levels as nft names them
+# reject codes are the family's names (icmpx in inet, icmp in ip, icmpv6 in ip6); log levels as nft names them,
+# and NFLOG groups
 codes = fw.table("codes", [fw.chain("c", rules=[
     fw.raw([{"log": "x ", "level": "info"}, {"drop": true}]),
     fw.raw([{"log": true, "level": "warn"}, {"drop": true}]),
+    fw.drop(tcp=22, log={"group": 5, "prefix": "ssh "}),  # NFLOG group 5, for fw.packets(5)
+    fw.raw([{"log": true, "group": 0}]),
     fw.raw([{"reject": "host-unreachable"}]),
     fw.raw([{"reject": "port-unreachable"}]),
     fw.raw([{"payload": "udp dport", "ge": 1000}, {"payload": "udp dport", "le": 2000}, {"accept": true}]),  # as nft lists it

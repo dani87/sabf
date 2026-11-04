@@ -1,0 +1,22 @@
+true
+true
+{"log": "out", "group": 5}
+{"log": true, "group": 0}
+false
+<fw.packets 5> false
+OSError: fw.packets(): NFLOG group 5 is already being read (by another program, or another fw.packets())
+true true
+{"prefix": "out", "family": "ip", "iif": nil, "oif": "lo", "src": 127.0.0.1, "dst": 127.0.0.1, "proto": "tcp", "dport": 9, "len": 60, "mark": 7}
+true true
+{"prefix": "in", "family": "ip", "iif": "lo", "oif": nil, "src": 127.0.0.1, "dst": 127.0.0.1, "proto": "tcp", "dport": 9, "len": 60, "mark": 7}
+true true
+{"prefix": "out", "family": "ip6", "iif": nil, "oif": "lo", "src": ::1, "dst": ::1, "proto": "tcp", "dport": 9, "len": 80, "mark": 7}
+true true
+{"prefix": "in", "family": "ip6", "iif": "lo", "oif": nil, "src": ::1, "dst": ::1, "proto": "tcp", "dport": 9, "len": 80, "mark": 7}
+true
+true [] []
+ValueError: fw.rule(): a log takes a level or an NFLOG group, not both (a group's packets go to a program, not the kernel log)
+TypeError: fw.rule(): log group takes an int (0 to 65535), not string
+ValueError: fw.rule(): log group must be from 0 to 65535
+ValueError: fw.rule(): log={...} takes the keys "prefix", "group" and "level"
+ValueError: fw.raw(): expression 1: {"log": ...} takes only "level" or "group" as well

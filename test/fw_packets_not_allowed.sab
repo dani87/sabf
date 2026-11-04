@@ -1,0 +1,16 @@
+# flags: --allow-fw=5 --allow-fw=log:7
+# fw.packets checks its arguments and --allow-fw=log:N before it opens anything; a table named "5"
+# doesn't allow NFLOG group 5
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: fw.packets(5))  # NotAllowedError
+check(lambda: fw.packets(6, timeout=1s))  # NotAllowedError
+check(lambda: fw.packets("7"))  # TypeError
+check(lambda: fw.packets(70000))  # ValueError
+check(lambda: fw.packets(7, timeout=0))  # ValueError
+check(lambda: fw.packets(7, timeout="1m"))  # TypeError
+check(lambda: fw.packets())  # TypeError

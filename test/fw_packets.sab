@@ -1,0 +1,44 @@
+# needs: netns
+# fw.packets(group): the packets that rules log to an NFLOG group (log={"group": N}), as dicts
+run("ip", "link", "set", "lo", "up")
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+t = fw.table("filter", [
+    fw.chain("output", hook="output", rules=[
+        fw.raw([{"payload": "tcp dport", "eq": 9}, {"meta": "mark", "set": 7}]),
+        fw.rule(tcp=9, log={"group": 5, "prefix": "out"})]),
+    fw.chain("input", hook="input", rules=[
+        fw.rule(tcp=9, log={"group": 5, "prefix": "in"}),
+        fw.raw([{"payload": "udp dport", "eq": 53}, {"log": true, "group": 0}])])])
+print(fw.apply([t]))  # true
+print(run("nft", "list ruleset").out == fw.render([t]))  # true: log prefix "out" group 5, as nft lists it
+for c in fw.list("filter")["chains"]: print(c["rules"][-1]["exprs"][-1])  # the log expressions read back
+print(fw.apply([t]))  # false: the same
+
+pk = fw.packets(5, timeout=1)
+print(pk, pk.closed)  # <fw.packets 5> false
+check(lambda: fw.packets(5))  # OSError: one reader per group
+net.tcp_check("127.0.0.1", 9, timeout=500ms)  # refused: a SYN out and in, logged twice
+net.tcp_check("::1", 9, timeout=500ms)
+for p in pk:
+    print(time.now() - p["time"] < 5, p["sport"] > 1023)  # true true
+    del p["time"]
+    del p["sport"]
+    print(p)
+print(pk.closed)  # true: it ended after 1s without packets
+
+# close() stops reading and frees the group
+pk = fw.packets(5)
+pk.close()
+print(pk.closed, list(pk), list(fw.packets(5, timeout=100ms)))  # true [] []
+
+check(lambda: fw.rule(log={"group": 5, "level": "info"}))  # ValueError: not both
+check(lambda: fw.rule(log={"group": "5"}))  # TypeError
+check(lambda: fw.rule(log={"group": 65536}))  # ValueError
+check(lambda: fw.rule(log={"prefix": "x", "snaplen": 64}))  # ValueError: unknown key
+check(lambda: fw.raw([{"log": true, "group": 1, "size": 2}]))  # ValueError

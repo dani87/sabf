@@ -1,0 +1,7 @@
+NotAllowedError: Not allowed to read NFLOG group 5 (see --allow-fw=log:5)
+NotAllowedError: Not allowed to read NFLOG group 6 (see --allow-fw=log:6)
+TypeError: fw.packets() takes an NFLOG group number (log={"group": 5}), not string
+ValueError: fw.packets(): the group must be from 0 to 65535
+ValueError: fw.packets() timeout must be more than 0
+TypeError: fw.packets() timeout takes seconds (timeout=10m), not string
+TypeError: fw.packets() takes 1 to 2 arguments, got 0

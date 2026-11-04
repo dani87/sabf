@@ -154,6 +154,10 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_WINDOW:
             sabf_realloc(S, obj, sizeof(ObjWindow), 0);
             break;
+        case VAL_STREAM:
+            stream_close((ObjStream *)obj);
+            sabf_realloc(S, obj, sizeof(ObjStream), 0);
+            break;
         default:
             break;
     }
