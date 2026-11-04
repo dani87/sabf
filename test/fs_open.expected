@@ -1,0 +1,30 @@
+r false false
+first
+"second"
+""
+"fourth: é"
+"last"
+true nil ""
+true
+["first", "fourth: é"]
+"fir" "" st
+"second\n\nfourth: é\nlast"
+hé llo w örld ""
+true b"h\xc3" b"\xa9llo w\xc3\xb6rld" nil
+[50000, 3]
+true
+closed
+<file "TMP/log.txt" a> a
+["one", "two"]
+b"\x00\x01"
+IsADirectoryError: TMP: Is a directory
+FileNotFoundError: TMP/nope: No such file or directory
+ValueError: fs.open() can't write a file from the start; use fs.write(), which replaces it atomically, or mode "a" to add to it
+ValueError: fs.open() mode must be "r" or "a", not "rb"
+TypeError: fs.open() mode must be a string, not int
+ValueError: TMP/log.txt is closed
+ValueError: TMP/a.txt is open for reading, not writing (use mode "a")
+ValueError: TMP/log.txt is open for adding to (mode "a"), not reading
+TypeError: write() to a binary file needs bytes, not string
+TypeError: read() size must be an int, not string
+AttributeError: A file has no method 'seek'

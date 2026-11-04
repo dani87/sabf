@@ -1,0 +1,61 @@
+# fs.open: reading files line by line or in pieces, and adding to them.
+tmp = run("mktemp", "-d").out.strip()
+p = fs.join(tmp, "a.txt")
+fs.write(p, "first\r\nsecond\n\nfourth: é\nlast")
+
+f = fs.open(p)
+print(f.mode, f.binary, f.closed)          # r false false
+print(f.readline())                        # first
+for line in f:                             # the rest, without "\n" or "\r\n"
+    print(repr(line))                      # "second" / "" / "fourth: é" / "last"
+print(f.closed, f.readline(), repr(f.read()))  # true nil "": closed at the end
+print(list(fs.open(p)) == fs.lines(p))     # true
+print([n for n in fs.open(p) if n.startswith("f")])  # ["first", "fourth: é"]
+
+# read(n) reads characters (bytes in a binary file); read() reads the rest
+g = fs.open(p)
+print(repr(g.read(3)), repr(g.read(0)), g.readline())  # "fir" "" st
+print(repr(g.read()))                      # "second\n\nfourth: é\nlast"
+fs.write(p, "héllo wörld")
+u = fs.open(p)
+print(u.read(2), u.read(5), u.read(100), repr(u.read(1)))  # hé llo w örld ""
+b = fs.open(p, binary=true)
+print(b.binary, b.read(2), b.readline(), b.readline())  # true b"h\xc3" b"\xa9llo w\xc3\xb6rld" nil
+
+# A line longer than the read buffer, and a file ending in "\n"
+fs.write(p, "x" * 50000 + "\n" + "y" * 3 + "\n")
+print([len(x) for x in fs.open(p)])        # [50000, 3]
+
+# Closing: close() can be called twice; reading after it is an error
+h = fs.open(p)
+h.close()
+h.close()
+print(h.closed)                            # true
+try:
+    h.readline()
+except ValueError as e:
+    print("closed")                        # closed
+
+# Mode "a" adds to a file, creating it if needed
+log_path = fs.join(tmp, "log.txt")
+log = fs.open(log_path, "a")
+print(str(log).replace(tmp, "TMP"), log.mode)  # <file "TMP/log.txt" a> a
+log.write("one\n")
+log.write("two\n")
+log.close()
+print(fs.lines(log_path))                  # ["one", "two"]
+blog = fs.open(fs.join(tmp, "b.bin"), "a", binary=true)
+blog.write(b"\x00\x01")
+blog.close()
+print(fs.read_bytes(fs.join(tmp, "b.bin")))  # b"\x00\x01"
+
+for bad in [lambda: fs.open(tmp), lambda: fs.open(fs.join(tmp, "nope")), lambda: fs.open(p, "w"),
+            lambda: fs.open(p, "rb"), lambda: fs.open(p, 1), lambda: log.write("x"), lambda: fs.open(p).write("x"),
+            lambda: fs.open(log_path, "a").readline(), lambda: fs.open(log_path, "a", binary=true).write("s"),
+            lambda: fs.open(p).read("3"), lambda: fs.open(p).seek(0)]:
+    try:
+        bad()
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(tmp, "TMP"))
+
+fs.rm(tmp, recursive=true)

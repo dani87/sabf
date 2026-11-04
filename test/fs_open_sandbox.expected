@@ -1,0 +1,4 @@
+4
+[stderr]
+NotAllowedError: Not allowed to write test/new.log (see --allow-write) on line 4
+[exit 1]

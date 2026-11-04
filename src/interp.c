@@ -377,6 +377,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
         Value v;
         if (time_attribute(S, object, name, &v)) return v;
     }
+    if (object.type == VAL_FILE) {
+        Value v;
+        if (file_attribute(S, object, name, &v)) return v;
+    }
     if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
         const char *kind_name = AS_KIND(object)->name;
         return make_string(S, kind_name, strlen(kind_name));
@@ -557,6 +561,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_PATTERN || target.type == VAL_MATCH)
         return call_re_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
         static const char *const names[] = {"key", "reverse"};
         bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
@@ -1106,7 +1111,7 @@ static void iter_start(SabfState *S, Iter *it, Value v, int line) {
     it->i = 0;
     if (v.type == VAL_DICT) it->version = AS_DICT(v)->version;
     else if (v.type == VAL_RANGE) it->n = range_length(AS_RANGE(v));
-    else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES)
+    else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES && v.type != VAL_FILE)
         sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
 }
 
@@ -1127,6 +1132,9 @@ static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
             *item = d->entries[it->i++].key;
             return true;
         }
+        case VAL_FILE:
+            *item = file_readline(S, it->v, line);
+            return item->type != VAL_NIL;
         case VAL_RANGE:
             if (it->i >= it->n) return false;
             *item = make_int(AS_RANGE(it->v)->start + it->i++ * AS_RANGE(it->v)->step);

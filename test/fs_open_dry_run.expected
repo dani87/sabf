@@ -1,0 +1,5 @@
+false false
+# In a dry run, opening a file to add to it and every write are recorded, not done.
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/fs_open_dry_run.sab","line":4,"action":"fs.open","args":["/tmp/sabf-dry-run-open-test/log.txt","a"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fs_open_dry_run.sab","line":5,"action":"file.write","args":["/tmp/sabf-dry-run-open-test/log.txt"],"dry_run":true,"ms":0}
