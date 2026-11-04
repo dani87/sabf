@@ -13,7 +13,7 @@
 #include <time.h>
 #include "lang.h"
 
-#define MIN_CAPACITY 8
+#define MIN_CAPACITY 4
 
 static uint64_t mix64(uint64_t x) {  // splitmix64 finalizer
     x ^= x >> 30;

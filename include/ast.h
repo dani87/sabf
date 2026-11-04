@@ -63,7 +63,8 @@ struct Expr {
     union {
         int64_t i;
         double  f;
-        struct { const char *chars; size_t len, length; } str;           // STRING, BYTES (decoded)
+        struct { const char *chars; size_t len, length; int constant; } str; // STRING, BYTES (decoded);
+                                                                     // constant: S->constants index + 1, 0 = not made yet
         struct { FPart *parts; int count; } fstr;
         struct { Expr **items; int count; } list;
         struct { Expr **keys; Expr **values; int count; } dict;

@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include "lang.h"
 
-#define GC_MIN_THRESHOLD (1024 * 1024)
+#define GC_MIN_THRESHOLD (4 * 1024 * 1024)
 #define ARENA_BLOCK_SIZE (16 * 1024)
 
 struct ArenaBlock {
@@ -174,6 +174,7 @@ void sabf_collect(SabfState *S) {
     mark_value(S, S->args);
     mark_value(S, S->env);
     for (int i = 0; i < RE_CACHE_SIZE; ++i) mark_value(S, S->re_cache[i]);
+    for (int i = 0; i < S->constant_count; ++i) mark_value(S, S->constants[i]);
     for (int i = 0; i < ERR_COUNT; ++i)
         if (S->kinds[i]) mark_obj(S, &S->kinds[i]->obj);
 
@@ -245,6 +246,9 @@ void free_objects(SabfState *S) {
     S->objects = NULL;
     free(S->gray);
     S->gray = NULL;
+    free(S->constants);
+    S->constants = NULL;
+    S->constant_count = S->constant_capacity = 0;
     S->gray_count = S->gray_capacity = 0;
 }
 
