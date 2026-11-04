@@ -57,5 +57,5 @@ TypeError: Unsupported '+' between types time and string
 TypeError: Unsupported '*' between types time and int
 TypeError: Cannot order time and int
 ValueError: Format spec '%H' is for times, not int
-TypeError: A time can't be a dict key (use a string, number, bool or nil)
+TypeError: A time can't be a dict key (use a string, number, bool, nil or IP address)
 ValueError: Hour must be 0 to 23, not 24

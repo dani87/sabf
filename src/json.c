@@ -497,6 +497,12 @@ static void encode(Encoder *E, Value v) {
         return;
     }
     case VAL_DICT: encode_dict(E, v); return;
+    case VAL_IP:  // the text, which needs no escapes
+    case VAL_NET:
+        put(E, "\"");
+        format_addr(E->S, v);
+        put(E, "\"");
+        return;
     case VAL_TIME:  // ISO 8601, which needs no escapes
         put(E, "\"");
         format_time(E->S, v);

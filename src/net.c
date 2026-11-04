@@ -2,7 +2,8 @@
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
 // The net namespace: net.tcp_check(host, port, timeout=3s), which says whether something accepts
-// TCP connections there, and net.resolve(host), the host's addresses. Both are checked against
+// TCP connections there, and net.resolve(host), the host's addresses. net.ip() and net.cidr() are
+// in ip.c. Both are checked against
 // --allow-net (guard_net), since even a DNS lookup can carry data out.
 
 #define _XOPEN_SOURCE 700  // getaddrinfo
@@ -156,9 +157,12 @@ static Value net_resolve(SabfState *S, int argc, Value *args, int line) {
 
 void define_net(SabfState *S) {
     static const char *const check_params[] = {"host", "port", "timeout"};
+    static const char *const cidr_params[] = {NULL, "strict"};
     static const BuiltinSpec specs[] = {
         {"tcp_check", net_tcp_check, check_params, 3, false},
         {"resolve", net_resolve, NULL, 0, false},
+        {"ip", native_net_ip, NULL, 0, false},
+        {"cidr", native_net_cidr, cidr_params, 2, false},
     };
     define_namespace(S, "net", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

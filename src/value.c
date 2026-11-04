@@ -185,6 +185,8 @@ const char *value_type_to_string(ValueType type) {
         case VAL_PATTERN: return "pattern";
         case VAL_MATCH:  return "match";
         case VAL_TIME:   return "time";
+        case VAL_IP:     return "ip";
+        case VAL_NET:    return "network";
         case VAL_FILE:   return "file";
         default:         return "unknown";
     }
@@ -244,6 +246,9 @@ int values_equal(Value a, Value b) {
             return a.as.obj == b.as.obj;
         case VAL_TIME:  // the same instant, whatever the zone
             return time_compare(a, b) == 0;
+        case VAL_IP:
+        case VAL_NET:
+            return addr_equal(a, b);
         case VAL_PATTERN:  // same text and flags, as in Python
             return values_equal(AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
                    AS_PATTERN(a)->source.type == AS_PATTERN(b)->source.type &&
@@ -572,6 +577,10 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
         case VAL_TIME:
             format_time(S, v);
             return;
+        case VAL_IP:
+        case VAL_NET:
+            format_addr(S, v);
+            return;
         case VAL_FILE:
             append_cstr(S, "<file ");
             format_inner(S, AS_FILE(v)->path, true, guard);
@@ -651,6 +660,20 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
         ObjList *lst = AS_LIST(result);
         for (int i = 0; i < d->used; ++i)
             if (d->entries[i].key.type != VAL_UNDEF) lst->items[lst->count++] = d->entries[i].key;
+        return result;
+    }
+    if (v.type == VAL_NET) {  // its addresses
+        int64_t n = net_count(v);
+        if (n > INT32_MAX / (int64_t)sizeof(Value))
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: network too large for a list");
+        Value result = new_list(S, (int)n);
+        push(S, result);
+        for (int64_t i = 0; i < n; ++i) {
+            Value item = net_item(S, v, i, line);
+            AS_LIST(result)->items[i] = item;  // the list is rooted, and counts it from here
+            AS_LIST(result)->count = (int)i + 1;
+        }
+        pop(S, 1);
         return result;
     }
     if (v.type == VAL_FILE) {  // the remaining lines

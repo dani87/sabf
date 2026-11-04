@@ -143,6 +143,10 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_TIME:
             sabf_realloc(S, obj, sizeof(ObjTime), 0);
             break;
+        case VAL_IP:
+        case VAL_NET:
+            sabf_realloc(S, obj, sizeof(ObjAddr), 0);
+            break;
         case VAL_FILE:
             free_file(S, (ObjFile *)obj);
             sabf_realloc(S, obj, sizeof(ObjFile), 0);
