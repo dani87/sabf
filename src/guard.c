@@ -201,6 +201,16 @@ void guard_fw(SabfState *S, const char *family, const char *name, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to use firewall table %s %.300s (see --allow-fw)", family, name);
 }
 
+// fw.packets(group): --allow-fw=log:N (kept as "log N"), or --allow-fw without items
+void guard_fw_log(SabfState *S, int group, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_FW]) return;
+    for (const char *item = G->items[GUARD_FW]; item && item < G->items[GUARD_FW] + G->items_len[GUARD_FW];
+         item += strlen(item) + 1)
+        if (strncmp(item, "log ", 4) == 0 && atoi(item + 4) == group) return;
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to read NFLOG group %d (see --allow-fw=log:%d)", group, group);
+}
+
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
 static bool parse_net_item(const char *item, char *out, size_t size) {
     const char *colon = strrchr(item, ':');
@@ -280,6 +290,11 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         if (sep) *sep = ' ';
         if (n == sizeof(real) || (sep && (strpbrk(sep + 1, " :") || !sep[1] || sep == real))) {
             snprintf(S->error, sizeof(S->error), "--allow-fw: expected a table name or family:name, not %.300s", item);
+            return SABF_ERROR;
+        }
+        if (sep && strncmp(real, "log ", 4) == 0 &&
+            (strspn(sep + 1, "0123456789") != strlen(sep + 1) || strlen(sep + 1) > 5 || atoi(sep + 1) > 65535)) {
+            snprintf(S->error, sizeof(S->error), "--allow-fw: log:N needs an NFLOG group from 0 to 65535, not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, real)) {

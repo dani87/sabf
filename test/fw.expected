@@ -134,6 +134,8 @@ table inet codes {
 	chain c {
 		log prefix "x " level info drop
 		log drop
+		tcp dport 22 log prefix "ssh " group 5 drop
+		log group 0
 		reject with icmpx host-unreachable
 		reject
 		udp dport 1000-2000 accept

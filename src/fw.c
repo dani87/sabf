@@ -1255,9 +1255,11 @@ static void compile_expr(Ctx *C, Value e) {
         compile_nat(C, e, k[0] == 's');
         return;
     }
-    Value level = member(e, "level");
-    bool with_level = strcmp(k, "log") == 0 && level.type != VAL_UNDEF;
-    if (dict->count != 1 + with_level) fail(C, ERR_VALUE, "{\"%.40s\": ...} takes no other keys", k);
+    Value level = member(e, "level"), group = member(e, "group");
+    bool is_log = strcmp(k, "log") == 0;
+    int extra = is_log ? (level.type != VAL_UNDEF) + (group.type != VAL_UNDEF) : 0;
+    if (dict->count != 1 + extra)
+        fail(C, ERR_VALUE, is_log ? "{\"log\": ...} takes only \"level\" or \"group\" as well" : "{\"%.40s\": ...} takes no other keys", k);
     if (strcmp(k, "accept") == 0 || strcmp(k, "drop") == 0 || strcmp(k, "continue") == 0 || strcmp(k, "return") == 0) {
         check_true(C, v, k);
         verdict(C, k[0] == 'a' ? V_ACCEPT : k[0] == 'd' ? V_DROP : k[0] == 'c' ? V_CONTINUE : V_RETURN, v);
@@ -1276,7 +1278,15 @@ static void compile_expr(Ctx *C, Value e) {
         ObjString *prefix = is_true(v) ? NULL : text_arg(C, v, "log prefix");
         Stmt *st = new_stmt(C, S_LOG);
         st->num = 4;
-        if (with_level) {
+        st->num2 = -1;
+        if (level.type != VAL_UNDEF && group.type != VAL_UNDEF)
+            fail(C, ERR_VALUE, "a log takes a level or an NFLOG group, not both (a group's packets go to a program, not the kernel log)");
+        if (group.type != VAL_UNDEF) {
+            if (group.type != VAL_INT) fail(C, ERR_TYPE, "log group takes an int (0 to 65535), not %s", value_type_to_string(group.type));
+            if (group.as.i < 0 || group.as.i > 65535) fail(C, ERR_VALUE, "log group must be from 0 to 65535");
+            C->F->stmts[C->F->nstmts - 1].num2 = (int32_t)group.as.i;
+        }
+        if (level.type != VAL_UNDEF) {
             if (level.type != VAL_STRING) fail(C, ERR_TYPE, "log level takes a string");
             int n = 0;
             while (n < 9 && strcmp(log_levels[n], AS_STRING(level)->chars) != 0) ++n;
@@ -1694,6 +1704,7 @@ static void out_stmt(SabfState *S, const Fw *F, const Stmt *st, int family) {
         if (st->text) outf(S, "log prefix \"%.*s\"", (int)st->text_len, st->text);
         else out(S, "log");
         if (st->num != 4) outf(S, " level %s", log_levels[st->num]);
+        if (st->num2 >= 0) outf(S, " group %d", (int)st->num2);
         break;
     case S_REJECT: {
         const Sym *codes = reject_codes(family, st->num);
@@ -2027,6 +2038,10 @@ static void encode_stmt(Ctx *C, const Stmt *st) {
     case S_MASQ: d = expr_begin(C, "masq", &elem); expr_end(C, d, elem); break;
     case S_LOG:
         d = expr_begin(C, "log", &elem);
+        if (st->num2 >= 0) {
+            uint8_t g[2] = {(uint8_t)(st->num2 >> 8), (uint8_t)st->num2};
+            attr(C, 1, g, 2, false);
+        }
         if (st->text) attr_str(C, 2, st->text, st->text_len);
         if (st->num != 4) attr_u32(C, 5, (uint32_t)st->num);
         expr_end(C, d, elem);
@@ -2874,11 +2889,12 @@ static void dec_expr(Ctx *C, Dec *D, const char *name, const uint8_t *p, size_t 
         new_stmt(C, S_NOTRACK);
     } else if (strcmp(name, "masq") == 0 && !a1 && !a2 && !a3) {
         new_stmt(C, S_MASQ);
-    } else if (strcmp(name, "log") == 0 && !a1 && !a3 && !a4 && !find_attr(p, len, 6, &n3) &&
-               (!find_attr(p, len, 5, &n1) || be32(find_attr(p, len, 5, &n1), n1) < 8)) {
-        const uint8_t *level = find_attr(p, len, 5, &n1);
+    } else if (strcmp(name, "log") == 0 && (!a1 || n1 == 2) && !a3 && !a4 && !find_attr(p, len, 6, &n3) &&
+               (!find_attr(p, len, 5, &n3) || (!a1 && be32(find_attr(p, len, 5, &n3), n3) < 8))) {
+        const uint8_t *level = find_attr(p, len, 5, &n3);
         Stmt *st = new_stmt(C, S_LOG);
-        st->num = level ? (int32_t)be32(level, n1) : 4;
+        st->num = level ? (int32_t)be32(level, n3) : 4;
+        st->num2 = a1 ? (int32_t)(a1[0] << 8 | a1[1]) : -1;
         if (a2) st->text = keep_str(C, a2, n2, &st->text_len);
     } else if (strcmp(name, "reject") == 0 && a1) {
         Stmt *st = new_stmt(C, S_REJECT);
@@ -4162,8 +4178,17 @@ static Value friendly(SabfState *S, int action, const char *fname, int npos, int
         if (kw[K_COUNTER].type != VAL_BOOL) fail(&C, ERR_TYPE, "counter must be true or false");
         if (kw[K_COUNTER].as.i) add_expr(S, base, "counter", NULL, yes, NULL, NULL, nil);
     }
-    if (GIVEN(K_LOG) && !(kw[K_LOG].type == VAL_BOOL && !kw[K_LOG].as.i))
+    if (GIVEN(K_LOG) && kw[K_LOG].type == VAL_DICT) {  // log={"prefix": ..., "group": N, "level": ...}
+        Value prefix = member(kw[K_LOG], "prefix"), group = member(kw[K_LOG], "group"), level = member(kw[K_LOG], "level");
+        if (AS_DICT(kw[K_LOG])->count != (prefix.type != VAL_UNDEF) + (group.type != VAL_UNDEF) + (level.type != VAL_UNDEF))
+            fail(&C, ERR_VALUE, "log={...} takes the keys \"prefix\", \"group\" and \"level\"");
+        add_expr(S, base, "log", NULL, prefix.type != VAL_UNDEF ? prefix : yes, NULL, NULL, nil);
+        ObjList *l = AS_LIST(S->stack[base]);
+        if (group.type != VAL_UNDEF) set_member(S, l->items[l->count - 1], "group", group);  // rooted by the list
+        if (level.type != VAL_UNDEF) set_member(S, l->items[l->count - 1], "level", level);
+    } else if (GIVEN(K_LOG) && !(kw[K_LOG].type == VAL_BOOL && !kw[K_LOG].as.i)) {
         add_expr(S, base, "log", NULL, kw[K_LOG], NULL, NULL, nil);
+    }
     switch (action) {
     case A_ACCEPT: add_expr(S, base, "accept", NULL, yes, NULL, NULL, nil); break;
     case A_DROP: add_expr(S, base, "drop", NULL, yes, NULL, NULL, nil); break;
@@ -4564,6 +4589,10 @@ static void push_stmt(SabfState *S, const Fw *F, const Table *t, const Stmt *st,
             push_text(S, log_levels[st->num], strlen(log_levels[st->num]));
             put_top(S, d, "level");
         }
+        if (st->num2 >= 0) {
+            push(S, make_int(st->num2));
+            put_top(S, d, "group");
+        }
         break;
     case S_REJECT: {
         const char *name = sym_name(reject_codes(t->family, st->num), (uint32_t)st->num2);
@@ -4940,6 +4969,7 @@ void define_fw(SabfState *S) {
     static const char *const apply_params[] = {NULL, "mode", "keep", "takeover", "confirm"};
     static const char *const diff_params[] = {NULL, "mode", "keep"};
     static const char *const ban_params[] = {NULL, NULL, NULL, "timeout"};
+    static const char *const packets_params[] = {NULL, "timeout"};
     static const BuiltinSpec specs[] = {
         {"accept", fw_accept, rule_params, 13, true},
         {"drop", fw_drop, rule_params, 13, true},
@@ -4964,6 +4994,7 @@ void define_fw(SabfState *S) {
         {"ban", fw_ban, ban_params, 4, false},
         {"unban", fw_unban, NULL, 0, false},
         {"bans", fw_bans, NULL, 0, false},
+        {"packets", fw_packets, packets_params, 2, false},
     };
     define_namespace(S, "fw", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

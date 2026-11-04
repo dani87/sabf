@@ -24,7 +24,7 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -213,12 +213,26 @@ typedef struct {
     Value   hits;   // a dict: key -> list of its hits' monotonic times, oldest first
 } ObjWindow;
 
+// An endless source of items read from an fd, such as fw.packets() (value.c has the generic part): `for`,
+// list() and close(). It ends when next gives nil, after `idle` seconds without an item, or on close().
+typedef struct ObjStream ObjStream;
+struct ObjStream {
+    Obj         obj;
+    const char *name;   // what made it, for printing ("fw.packets")
+    int64_t     num;    // printed after the name (fw.packets: the group)
+    int         fd;     // -1 once closed
+    double      idle;   // seconds without an item before it ends (0: never)
+    Value     (*next)(SabfState *S, ObjStream *s, int line);  // the next item, or nil at the end (s rooted)
+    void      (*close)(ObjStream *s);  // closes fd and frees data; may run during a collection
+    void       *data;   // the source's own state
+};
+
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
                         (v).type == VAL_NATIVE || (v).type == VAL_FUNCTION || (v).type == VAL_RANGE || \
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
                         (v).type == VAL_TIME || (v).type == VAL_FILE || (v).type == VAL_IP || (v).type == VAL_NET || \
-                        (v).type == VAL_WINDOW || \
+                        (v).type == VAL_WINDOW || (v).type == VAL_STREAM || \
                         (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
@@ -234,6 +248,7 @@ typedef struct {
 #define AS_TIME(v)     ((ObjTime *)(v).as.obj)
 #define AS_ADDR(v)     ((ObjAddr *)(v).as.obj)
 #define AS_FILE(v)     ((ObjFile *)(v).as.obj)
+#define AS_STREAM(v)   ((ObjStream *)(v).as.obj)
 #define AS_WINDOW(v)   ((ObjWindow *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
@@ -414,6 +429,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // to the program, which the child then runs (so changing PATH can't swap it for another).
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
 void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
+void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
@@ -439,6 +455,12 @@ bool        window_attribute(SabfState *S, Value v, const char *name, Value *out
 int64_t     window_length(SabfState *S, Value v);  // the keys with recent hits; v rooted
 Value       call_window_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                                const char *const *kwnames, int kwcount, int line);
+ObjStream  *new_stream(SabfState *S, const char *name);  // value.c: fd -1, no callbacks yet
+Value       stream_next(SabfState *S, Value v, int line);   // the next item, or nil at the end; v rooted
+void        stream_close(ObjStream *s);
+bool        stream_attribute(SabfState *S, Value v, const char *name, Value *out);
+Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line);
+Value       fw_packets(SabfState *S, int argc, Value *args, int line);  // nflog.c
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

@@ -189,6 +189,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_NET:    return "network";
         case VAL_FILE:   return "file";
         case VAL_WINDOW: return "window";
+        case VAL_STREAM: return "stream";
         default:         return "unknown";
     }
 }
@@ -245,6 +246,7 @@ int values_equal(Value a, Value b) {
         case VAL_MATCH:
         case VAL_FILE:
         case VAL_WINDOW:
+        case VAL_STREAM:
             return a.as.obj == b.as.obj;
         case VAL_TIME:  // the same instant, whatever the zone
             return time_compare(a, b) == 0;
@@ -588,6 +590,14 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             format_inner(S, AS_FILE(v)->path, true, guard);
             append_cstr(S, AS_FILE(v)->append ? " a>" : " r>");
             return;
+        case VAL_STREAM: {
+            char text[32];
+            snprintf(text, sizeof(text), " %lld>", (long long)AS_STREAM(v)->num);
+            append_cstr(S, "<");
+            append_cstr(S, AS_STREAM(v)->name);
+            append_cstr(S, text);
+            return;
+        }
         case VAL_WINDOW: {
             char text[64];  // the span in seconds, as an int when whole
             double span = AS_WINDOW(v)->span;
@@ -688,11 +698,11 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
         pop(S, 1);
         return result;
     }
-    if (v.type == VAL_FILE) {  // the remaining lines
+    if (v.type == VAL_FILE || v.type == VAL_STREAM) {  // the remaining lines or items
         Value result = new_list(S, 0);
         push(S, result);
         for (;;) {
-            Value item = file_readline(S, v, line);
+            Value item = v.type == VAL_FILE ? file_readline(S, v, line) : stream_next(S, v, line);
             if (item.type == VAL_NIL) break;
             push(S, item);
             list_append(S, AS_LIST(result), item);
@@ -702,4 +712,49 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
         return result;
     }
     sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
+}
+
+// ---- streams: endless sources such as fw.packets(); the source fills in fd, next, close and data ----
+
+ObjStream *new_stream(SabfState *S, const char *name) {
+    ObjStream *s = (ObjStream *)alloc_obj(S, sizeof(ObjStream), VAL_STREAM);
+    s->name = name;
+    s->num = 0;
+    s->fd = -1;
+    s->idle = 0;
+    s->next = NULL;
+    s->close = NULL;
+    s->data = NULL;
+    return s;
+}
+
+void stream_close(ObjStream *s) {
+    if (s->close) s->close(s);
+    s->close = NULL;
+    s->fd = -1;
+}
+
+Value stream_next(SabfState *S, Value v, int line) {
+    ObjStream *s = AS_STREAM(v);
+    if (s->fd < 0) return make_nil();
+    Value item = s->next(S, s, line);
+    if (item.type == VAL_NIL) stream_close(s);
+    return item;
+}
+
+bool stream_attribute(SabfState *S, Value v, const char *name, Value *out) {
+    (void)S;
+    if (strcmp(name, "closed") != 0) return false;
+    *out = make_bool(AS_STREAM(v)->fd < 0);
+    return true;
+}
+
+// close(): stops reading (and lets the kernel stop sending)
+Value call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line) {
+    (void)args;
+    if (strcmp(name, "close") != 0) sabf_raise(S, ERR_ATTRIBUTE, line, "A %s stream has no method '%s'", AS_STREAM(target)->name, name);
+    if (kwcount) sabf_raise(S, ERR_TYPE, line, "close() takes no keyword arguments");
+    expect_argc(S, name, argc, 0, 0, line);
+    stream_close(AS_STREAM(target));
+    return make_nil();
 }
