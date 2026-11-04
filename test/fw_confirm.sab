@@ -1,0 +1,79 @@
+# needs: netns
+# fw.apply(confirm=): a detached process puts the old tables back unless the change is confirmed in time
+
+def live():
+    return run("nft", "list ruleset").out
+
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+old = fw.table("filter", [fw.chain("input", hook="input", rules=[fw.accept(tcp=22)])])
+new = fw.table("filter", [fw.chain("input", hook="input", policy="drop", rules=[fw.accept(tcp=2222)])])
+fw.apply([old])
+before = live()
+
+# not confirmed: rolled back at the deadline, even though this script carries on
+print(fw.apply([new], confirm=1))  # true
+print(live() == before)  # false
+check(lambda: fw.apply([old]))  # another change has to wait
+sleep(2)
+print(live() == before)  # true
+check(fw.confirm)  # TimeoutError: too late
+print(fw.confirm(), fw.rollback())  # false false: nothing is waiting
+
+# confirmed in time: it stays
+print(fw.apply([new], confirm=60s))  # true
+print(fw.confirm())  # true
+after = live()
+print(after == before)  # false
+
+# fw.rollback() puts it back at once
+print(fw.apply([old], confirm=60s))  # true
+print(fw.rollback())  # true
+print(live() == after)  # true
+
+# from another session: sabf --fw-confirm / --fw-rollback
+fw.apply([old], confirm=60s)
+print(run("./sabf", "--fw-confirm").out)
+print(live() == before)  # true
+fw.apply([new], confirm=60s)
+print(run("./sabf", "--fw-rollback").out)
+r = run("./sabf", "--fw-confirm", check=false)
+print(r.code, r.err)
+print(live() == before)  # true
+
+# a change the kernel refuses changes nothing, and nothing waits
+loop = fw.table("loop", [fw.chain("in", hook="input", rules=[fw.jump("a")]), fw.chain("a", rules=[fw.jump("a")])])
+check(lambda: fw.apply([loop], confirm=60s))
+print(fw.confirm())  # false
+print(fw.apply([old], confirm=60s))  # false: nothing to change, so nothing to confirm
+print(fw.confirm())  # false
+
+# a rollback puts back exactly what was there, including what fw can't read, and tables
+# that mode="ruleset" deleted
+run("nft", "-f", "-", input="""
+table ip legacy {
+    counter hits { }
+    set blk { type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0-172.16.0.9 } }
+    map ports { type inet_service : verdict; elements = { 22 : accept, 80 : jump web } }
+    chain web {
+        counter name "hits" accept
+    }
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        limit rate 5/second accept
+        tcp dport vmap @ports
+        tcp dport { 25, 465, 587 } ip saddr @blk drop
+        ip dscp cs1 drop
+        meta priority set 1:2
+    }
+}
+""")
+before = live()
+print(fw.apply([fw.table("fresh", [fw.chain("c")])], mode="ruleset", confirm=60s))  # true
+print(live())
+print(fw.rollback())  # true
+print(live() == before)  # true

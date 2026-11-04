@@ -161,3 +161,9 @@ ValueError: fw.raw(): expression 1: {"drop": ...} takes no other keys
 {"exprs": [{"reject": "host-prohibited"}]}
 ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: reject takes true, "tcp reset" or an icmp code (net-unreachable, host-unreachable, prot-unreachable, port-unreachable, net-prohibited, host-prohibited, admin-prohibited)
 ValueError: fw.raw(): expression 2: reject with tcp reset: the rule already matches protocol udp
+ValueError: fw.apply(): confirm must be more than 0 and at most 1d
+ValueError: fw.apply(): confirm must be more than 0 and at most 1d
+TypeError: fw.apply(): confirm takes seconds (confirm=60s), not string
+TypeError: fw.apply(): confirm takes seconds (confirm=60s), not bool
+TypeError: fw.confirm() takes 0 argument(s), got 1
+false false

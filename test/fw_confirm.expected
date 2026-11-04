@@ -1,0 +1,33 @@
+true
+false
+ValueError: fw.apply(): a change to inet filter is waiting for confirmation; fw.confirm() or fw.rollback() it first (or run sabf --fw-confirm)
+true
+TimeoutError: fw.confirm(): the change from line 19 wasn't confirmed within 1s and was rolled back
+false false
+true
+true
+false
+true
+true
+true
+Confirmed the firewall change.
+
+true
+Rolled the firewall change back.
+
+1 sabf: no firewall change is waiting for confirmation
+
+true
+OSError: fw.apply(): the kernel refused rule 1 in chain a of table inet loop: Too many links (chains jump to each other in a loop, or nest too deep)
+false
+false
+false
+true
+table inet fresh {
+	comment "managed by sabf"
+	chain c {
+	}
+}
+
+true
+true

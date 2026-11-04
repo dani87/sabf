@@ -4,3 +4,5 @@
 t = fw.table("filter", [fw.chain("input", hook="input", policy="drop", rules=[fw.accept(tcp=22)])])
 print(fw.apply([t]))  # true
 print(fw.apply([t, fw.table("nat", [], family="ip")], mode="ruleset", keep=["inet docker*"]))  # true
+print(fw.apply([t], confirm=60s))  # true: recorded, and nothing waits for confirmation
+print(fw.confirm())  # false

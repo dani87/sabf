@@ -16,12 +16,18 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "lang.h"
 
@@ -56,6 +62,7 @@
 enum { MSG_NEWTABLE, MSG_GETTABLE, MSG_DELTABLE, MSG_NEWCHAIN, MSG_GETCHAIN, MSG_DELCHAIN, MSG_NEWRULE,
        MSG_GETRULE, MSG_DELRULE, MSG_NEWSET, MSG_GETSET, MSG_DELSET, MSG_NEWSETELEM, MSG_GETSETELEM,
        MSG_DELSETELEM, MSG_NEWGEN, MSG_GETGEN };
+enum { MSG_NEWOBJ = 18, MSG_GETOBJ = 19, MSG_NEWFLOWTABLE = 22, MSG_GETFLOWTABLE = 23 };
 
 enum { FAM_INET = 1, FAM_IP = 2, FAM_ARP = 3, FAM_NETDEV = 5, FAM_BRIDGE = 7, FAM_IP6 = 10 };
 
@@ -316,7 +323,7 @@ typedef struct Block {
     char          data[];
 } Block;
 
-enum { M_BEGIN, M_BATCH, M_TABLE, M_DELTABLE, M_DELLIVE, M_SET, M_CHAIN, M_RULE };
+enum { M_BEGIN, M_BATCH, M_TABLE, M_DELTABLE, M_DELLIVE, M_SET, M_CHAIN, M_RULE, M_SAVED };
 typedef struct {
     uint8_t what;
     int     index;
@@ -339,6 +346,13 @@ struct Fw {
     uint32_t genid;  // the ruleset generation, from GETGEN
     Block   *pool;
     int      cur;    // decoding: the table being read
+    // fw.apply(confirm=): the replaced tables as the kernel dumped them (see save_table), their set
+    // names while saving, and the watcher started by this run (0 when none) with its line and time
+    uint8_t *snap;   size_t snap_len, snap_cap;
+    const char **snames; int nsnames, csnames;
+    const char *snap_table;
+    int      watcher, watch_line;
+    double   watch_seconds;
 };
 #define RBUF 65536
 
@@ -415,6 +429,8 @@ void fw_free(SabfState *S) {
     free(F->msgs);
     free(F->buf);
     free(F->rbuf);
+    free(F->snap);
+    free(F->snames);
     free_pool(F);
     free(F);
     S->fw = NULL;
@@ -2916,6 +2932,27 @@ static void describe_msg(const Fw *F, const Msg *m, char *buf, size_t size) {
                  ch->name, family_name(t->family), (int)t->name_len, t->name);
         return;
     }
+    case M_SAVED: {  // a rollback: index is the record's offset in F->snap
+        const uint8_t *r = F->snap + m->index;
+        uint32_t rsize;
+        uint16_t type, family;
+        memcpy(&rsize, r, 4);
+        memcpy(&type, r + 4, 2);
+        memcpy(&family, r + 6, 2);
+        static const char *const kinds[] = {[MSG_NEWTABLE] = "table", [MSG_DELTABLE] = "the new", [MSG_NEWCHAIN] = "chain",
+                                            [MSG_NEWRULE] = "a rule in chain", [MSG_NEWSET] = "set",
+                                            [MSG_NEWSETELEM] = "elements of set", [MSG_NEWOBJ] = "object",
+                                            [MSG_NEWFLOWTABLE] = "flowtable"};
+        size_t tl, nl;
+        const uint8_t *table = find_attr(r + 8, rsize - 8, 1, &tl);
+        int name_attr = type == MSG_NEWCHAIN ? CHAIN_NAME : type == MSG_NEWRULE ? RULE_CHAIN : 2;
+        const uint8_t *name = type == MSG_NEWTABLE || type == MSG_DELTABLE ? NULL : find_attr(r + 8, rsize - 8, name_attr, &nl);
+        const char *kind = type < sizeof(kinds) / sizeof(kinds[0]) && kinds[type] ? kinds[type] : "something";
+        snprintf(buf, size, "%s %s %.*s%stable %s %.*s", type == MSG_DELTABLE ? "deleting" : "restoring", kind,
+                 name ? (int)strnlen((const char *)name, nl) : 0, name ? (const char *)name : "", name ? " in " : "",
+                 family_name(family), table ? (int)strnlen((const char *)table, tl) : 0, table ? (const char *)table : "");
+        return;
+    }
     default: snprintf(buf, size, "the transaction"); return;
     }
 }
@@ -3191,12 +3228,537 @@ static void unified(Ctx *C, const char *label, const char *a, size_t alen, const
 // fw.apply(tables, mode="tables", keep=nil, takeover=false): replaces the given tables in one
 // atomic transaction, if they differ from what's live. mode="ruleset" also deletes every other
 // table except those matching keep. Returns whether anything changed.
+// ---- commit-confirmed: fw.apply(confirm=), fw.confirm(), fw.rollback() ----
+//
+// fw.apply(tables, confirm=60s) saves the tables it will replace or delete exactly as the kernel dumps
+// them, starts a detached watcher process holding that copy, and then applies. Unless the watcher is
+// told "confirm" in time (fw.confirm(), or sabf --fw-confirm from another session), it puts the saved
+// tables back. It listens on a unix socket in SABF_RUNTIME_DIR (else /run/sabf, or
+// $XDG_RUNTIME_DIR/sabf when not root) named after the network namespace, and writes how it ended to
+// a .last file next to it.
+
+#define CONFIRM_MAX 86400.0
+
+// The saved form, in F->snap: records of [u32 size][u16 message type][u16 family] + attributes. A
+// DELTABLE record (just the name) means "delete this table if it's there" when rolling back.
+static void snap_put(Ctx *C, const void *data, size_t len) {
+    Fw *F = C->F;
+    if (F->snap_len + len > F->snap_cap) {
+        size_t cap = F->snap_cap ? F->snap_cap * 2 : 65536;
+        while (cap < F->snap_len + len) cap *= 2;
+        uint8_t *p = realloc(F->snap, cap);
+        if (!p) out_of_memory(C);
+        F->snap = p;
+        F->snap_cap = cap;
+    }
+    if (data) memcpy(F->snap + F->snap_len, data, len);
+    else memset(F->snap + F->snap_len, 0, len);
+    F->snap_len += len;
+}
+
+static size_t snap_open(Ctx *C, uint16_t type, uint16_t family) {  // a record; an attribute if family is 0xffff
+    size_t off = C->F->snap_len;
+    bool record = family != 0xffff;
+    snap_put(C, NULL, record ? 8 : 4);
+    memcpy(C->F->snap + off + (record ? 4 : 2), &type, 2);
+    if (record) memcpy(C->F->snap + off + 6, &family, 2);
+    return off;
+}
+
+static void snap_close(Ctx *C, size_t off, bool record) {
+    uint32_t size = (uint32_t)(C->F->snap_len - off);
+    if (record) {
+        memcpy(C->F->snap + off, &size, 4);
+    } else {
+        uint16_t n = (uint16_t)size;
+        memcpy(C->F->snap + off, &n, 2);
+    }
+}
+
+// The attributes a create message takes; dumps add others (handles, use counts, owners, and newer
+// kernels' read-only ones) that the kernel would refuse. Element attributes: at depth 2.
+static bool taken(int msg, int a, int depth) {
+    uint32_t bits = 0;
+    switch (msg) {
+    case MSG_NEWTABLE: bits = 1u << 1 | 1u << 2 | 1u << 6; break;
+    case MSG_NEWCHAIN: bits = 1u << 1 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 7 | 1u << 8 | 1u << 10 | 1u << 12; break;
+    case MSG_NEWRULE: bits = 1u << 1 | 1u << 2 | 1u << 4 | 1u << 5 | 1u << 7; break;
+    case MSG_NEWSET: bits = 0x3feu | 1u << 11 | 1u << 12 | 1u << 13 | 1u << 15 | 1u << 17 | 1u << 18; break;
+    case MSG_NEWSETELEM:  // the element list, then each element (not its expiration, which counts down)
+        bits = depth == 0 ? 1u << 1 | 1u << 2 | 1u << 3 : depth == 1 ? ~0u : 0x7deu;
+        break;
+    case MSG_NEWOBJ: bits = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 8; break;
+    case MSG_NEWFLOWTABLE: bits = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 7; break;
+    default: break;
+    }
+    return a < 32 && (bits >> a & 1);
+}
+
+// Copies the attributes in p[0..len), leaving out the dropped ones; in set elements (depth 2 under the
+// element list) the expiration, which counts down
+static void snap_attrs(Ctx *C, int msg, const uint8_t *p, size_t len, int depth) {
+    for (size_t off = 0; off + 4 <= len;) {
+        uint16_t n = get_u16(p + off), type = get_u16(p + off + 2);
+        if (n < 4 || off + n > len) return;
+        size_t padded = (n + 3u) & ~3u;
+        if (padded > len - off) padded = len - off;
+        int t = type & 0x3fff;
+        if (!taken(msg, t, depth)) {
+            // left out
+        } else if (msg == MSG_NEWSETELEM && ((depth == 0 && t == ELEMS_LIST) || depth == 1)) {
+            size_t a = snap_open(C, type, 0xffff);
+            snap_attrs(C, msg, p + off + 4, n - 4u, depth + 1);
+            snap_close(C, a, false);
+        } else {
+            snap_put(C, p + off, padded);
+        }
+        off += (n + 3u) & ~3u;
+    }
+}
+
+static void take_snap(Ctx *C, const uint8_t *p, size_t len) {
+    Fw *F = C->F;
+    int msg = get_u16(p + 4) & 0xff;
+    const uint8_t *a = p + NL_HDR + NFGEN_HDR;
+    size_t n = len - NL_HDR - NFGEN_HDR, tl, fl;
+    const uint8_t *table = find_attr(a, n, 1, &tl);  // the table's name: attribute 1 in every message kind
+    if (!table || strnlen((const char *)table, tl) != strlen(F->snap_table) || memcmp(table, F->snap_table, strlen(F->snap_table)) != 0)
+        return;
+    const uint8_t *flags = find_attr(a, n, msg == MSG_NEWTABLE ? 2 : 10, &fl);
+    if (msg == MSG_NEWTABLE && flags && (be32(flags, fl) & 2))
+        fail(C, ERR_VALUE, "table %s %s belongs to another program, so it can't be saved for a rollback",
+             family_name(p[NL_HDR]), F->snap_table);
+    if (msg == MSG_NEWCHAIN && flags && (be32(flags, fl) & 4))
+        fail(C, ERR_VALUE, "table %s %s has an anonymous chain (jump { ... }), which can't be saved for a rollback",
+             family_name(p[NL_HDR]), F->snap_table);
+    if (msg == MSG_NEWSET) {
+        size_t sl;
+        const uint8_t *name = find_attr(a, n, SET_NAME, &sl);
+        if (name) {
+            GROW(C, F->snames, F->nsnames, F->csnames);
+            F->snames[F->nsnames++] = keep_str(C, name, sl, &sl);
+        }
+    }
+    size_t el;
+    const uint8_t *elems = find_attr(a, n, ELEMS_LIST, &el);
+    if (msg == MSG_NEWSETELEM && (!elems || el == 0)) return;  // dumps can end with an empty list
+    size_t r = snap_open(C, (uint16_t)msg, p[NL_HDR]);
+    snap_attrs(C, msg, a, n, 0);
+    if (msg == MSG_NEWSET) {  // the kernel wants a transaction id for a new set
+        size_t id = snap_open(C, SET_ID, 0xffff);
+        uint32_t v = htonl((uint32_t)r);  // unique in the batch
+        snap_put(C, &v, 4);
+        snap_close(C, id, false);
+    }
+    snap_close(C, r, true);
+}
+
+// Saves a table as it is now (or just that it should go, if it doesn't exist): the table, its
+// objects, flowtables, chains, sets, their elements and the rules, in the order they can be recreated
+static void save_table(Ctx *C, int family, const char *name, bool exists) {
+    Fw *F = C->F;
+    size_t r = snap_open(C, MSG_DELTABLE, (uint16_t)family);
+    size_t a = snap_open(C, TABLE_NAME, 0xffff);
+    snap_put(C, name, strlen(name) + 1);
+    snap_close(C, a, false);
+    snap_put(C, NULL, (4 - F->snap_len % 4) % 4);
+    snap_close(C, r, true);
+    if (!exists) return;
+    F->snap_table = name;
+    F->nsnames = 0;
+    request(C, MSG_GETTABLE, 0, family, name, NULL, take_snap);
+    request(C, MSG_GETOBJ, NL_DUMP, family, name, NULL, take_snap);
+    request(C, MSG_GETFLOWTABLE, NL_DUMP, family, name, NULL, take_snap);
+    request(C, MSG_GETCHAIN, NL_DUMP, family, name, NULL, take_snap);
+    request(C, MSG_GETSET, NL_DUMP, family, name, NULL, take_snap);
+    for (int i = 0, sets = F->nsnames; i < sets; ++i)
+        request(C, MSG_GETSETELEM, NL_DUMP, family, name, F->snames[i], take_snap);
+    request(C, MSG_GETRULE, NL_DUMP, family, name, NULL, take_snap);
+}
+
+// One attempt at putting the saved tables back; run_batch's answer (0, or ERESTART)
+static int send_saved(Ctx *C) {
+    Fw *F = C->F;
+    nl_open(C);
+    F->genid = 0;
+    request(C, MSG_GETGEN, 0, 0, NULL, NULL, take_gen);
+    uint32_t gen = F->genid;
+    F->nlive = 0;
+    request(C, MSG_GETTABLE, NL_DUMP, 0, NULL, NULL, take_table);
+    F->len = 0;
+    F->nmsgs = 0;
+    size_t m = msg_begin(C, BATCH_BEGIN, 0, 0, M_BATCH, 0);
+    attr_u32(C, BATCH_GENID, gen);
+    msg_end(C, m);
+    uint32_t begin_seq = F->seq;
+    for (size_t off = 0; off + 8 <= F->snap_len;) {
+        const uint8_t *r = F->snap + off;
+        uint32_t size;
+        uint16_t type, family;
+        memcpy(&size, r, 4);
+        memcpy(&type, r + 4, 2);
+        memcpy(&family, r + 6, 2);
+        off += size;
+        if (type == MSG_DELTABLE) {
+            size_t nl;
+            const char *name = (const char *)find_attr(r + 8, size - 8, TABLE_NAME, &nl);
+            bool there = false;
+            for (int j = 0; name && j < F->nlive; ++j)
+                there |= F->live[j].family == family && strcmp(F->live[j].name, name) == 0;
+            if (!there) continue;
+        }
+        int flags = type == MSG_DELTABLE ? 0 : type == MSG_NEWRULE ? NL_CREATE | NL_APPEND
+                  : type == MSG_NEWSETELEM ? NL_CREATE : NL_CREATE | NL_EXCL;
+        m = msg_begin(C, type, flags, family, M_SAVED, (int)(off - size));
+        need(C, size - 8);
+        memcpy(F->buf + F->len, r + 8, size - 8);
+        F->len += size - 8;
+        msg_end(C, m);
+    }
+    if (F->nmsgs == 1) return 0;  // nothing to delete or recreate
+    uint32_t last_seq = F->seq;
+    put_u16(F->buf + F->last_msg + 6, (uint16_t)(get_u16((const uint8_t *)F->buf + F->last_msg + 6) | NL_ACK));
+    m = msg_begin(C, BATCH_END, 0, 0, M_BATCH, 0);
+    msg_end(C, m);
+    return run_batch(C, begin_seq, last_seq);
+}
+
+static void roll_back(Ctx *C) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        int r = send_saved(C);
+        close_socket(C->F);
+        if (r == 0) return;
+    }
+    fail(C, ERR_OS, "the firewall kept changing while rolling back");
+}
+
+typedef struct {
+    char dir[200], sock[260], last[260];
+} Paths;
+
+static void watcher_paths(Ctx *C, Paths *P, bool create) {
+    const char *env = getenv("SABF_RUNTIME_DIR"), *xdg = getenv("XDG_RUNTIME_DIR");
+    if (env && *env) snprintf(P->dir, sizeof(P->dir), "%s", env);
+    else if (getuid() != 0 && xdg && *xdg) snprintf(P->dir, sizeof(P->dir), "%s/sabf", xdg);
+    else snprintf(P->dir, sizeof(P->dir), "/run/sabf");
+    struct stat st;
+    unsigned long ns = stat("/proc/self/ns/net", &st) == 0 ? (unsigned long)st.st_ino : 0;
+    snprintf(P->sock, sizeof(P->sock), "%s/fw-%lu.sock", P->dir, ns);
+    snprintf(P->last, sizeof(P->last), "%s/fw-%lu.last", P->dir, ns);
+    if (strlen(P->sock) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        if (create) fail(C, ERR_VALUE, "the runtime directory's path is too long for a socket: %s", P->dir);
+        P->sock[0] = '\0';  // so no watcher can be there
+    }
+    if (create && mkdir(P->dir, 0700) < 0 && errno != EEXIST)
+        fail(C, errno == EACCES ? ERR_PERMISSION : ERR_OS, "can't create %s: %s", P->dir, strerror(errno));
+}
+
+// Sends cmd to this network namespace's watcher and reads its answer into buf. False if no watcher
+// is waiting (or, when quiet, it can't be reached at all).
+static bool ask_watcher(Ctx *C, const Paths *P, const char *cmd, char *buf, size_t size, bool quiet) {
+    buf[0] = '\0';
+    if (!P->sock[0]) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        if (quiet) return false;
+        fail(C, ERR_OS, "can't open a socket: %s", strerror(errno));
+    }
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, P->sock, strlen(P->sock) + 1);  // watcher_paths checked the length
+    if (connect(fd, (const struct sockaddr *)(const void *)&a, sizeof(a)) < 0) {
+        int err = errno;
+        close(fd);
+        if (err == ECONNREFUSED) unlink(P->sock);  // left by a watcher that was killed
+        if (quiet || err == ENOENT || err == ECONNREFUSED || err == ENOTDIR) return false;
+        fail(C, err == EACCES ? ERR_PERMISSION : ERR_OS, "can't reach the firewall watcher at %s: %s", P->sock, strerror(err));
+    }
+    struct timeval tv = {60, 0};  // a rollback can take a while
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (send(fd, cmd, strlen(cmd), MSG_NOSIGNAL) < 0) {
+        close(fd);
+        return false;
+    }
+    size_t got = 0;
+    for (;;) {
+        ssize_t n = recv(fd, buf + got, size - 1 - got, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += (size_t)n;
+        if (got == size - 1) break;
+    }
+    close(fd);
+    buf[got] = '\0';
+    if (got && buf[got - 1] == '\n') buf[got - 1] = '\0';
+    return got > 0;
+}
+
+static void write_last(const Paths *P, const char *outcome) {
+    int fd = open(P->last, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    char text[ERROR_MAX + 80];
+    int n = snprintf(text, sizeof(text), "%ld %s\n", (long)getpid(), outcome);
+    if (n > 0 && write(fd, text, (size_t)n) < 0) {
+        // nothing more to do: it's only a note for fw.confirm()
+    }
+    close(fd);
+}
+
+// Rolls back in the watcher; on failure, outcome says why. A rollback at the deadline is audited
+// here, one asked for by the caller.
+static bool watcher_rollback(Ctx *C, int line, const char *tables, bool deadline, char *outcome, size_t size) {
+    SabfState *S = C->S;
+    jmp_buf on_error;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        if (S->guard.pending) audit_failed(S);
+        snprintf(outcome, size, "rollback failed: %s", S->err_message);
+        return false;
+    }
+    if (deadline) {
+        audit_begin(S, "fw.rollback", line);
+        audit_arg(S, "deadline", 8);
+        audit_arg(S, tables, strlen(tables));
+    }
+    roll_back(C);
+    if (deadline) audit_end(S, AUDIT_NO_CODE);
+    snprintf(outcome, size, deadline ? "rolled back at the deadline" : "rolled back");
+    return true;
+}
+
+static void watch(Ctx *C, int lfd, const Paths *P, double seconds, int line, const char *tables) {
+    double deadline = monotonic_seconds() + seconds;
+    C->fname = "fw.rollback";
+    for (;;) {
+        double left = deadline - monotonic_seconds();
+        int client = -1;
+        if (left > 0) {
+            struct pollfd pf = {lfd, POLLIN, 0};
+            if (poll(&pf, 1, (int)(left * 1000) + 1) <= 0) continue;
+            client = accept(lfd, NULL, NULL);
+            if (client < 0) continue;
+            struct timeval tv = {2, 0};
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            char cmd[16];
+            ssize_t n = recv(client, cmd, sizeof(cmd) - 1, 0);
+            cmd[n > 0 ? n : 0] = '\0';
+            char reply[600];
+            if (strcmp(cmd, "status\n") == 0) {
+                int len = snprintf(reply, sizeof(reply), "pending %.0f %s\n", left < 1 ? 1 : left, tables);
+                if (send(client, reply, (size_t)len, MSG_NOSIGNAL) < 0) {
+                    // the asker went away
+                }
+                close(client);
+                continue;
+            }
+            if (strcmp(cmd, "confirm\n") == 0 || strcmp(cmd, "cancel\n") == 0) {
+                unlink(P->sock);
+                if (cmd[0] == 'c' && cmd[1] == 'o') write_last(P, "confirmed");
+                if (send(client, "done\n", 5, MSG_NOSIGNAL) < 0) {
+                    // the asker went away
+                }
+                _exit(0);
+            }
+            if (strcmp(cmd, "rollback\n") != 0) {
+                close(client);
+                continue;
+            }
+        }
+        char outcome[ERROR_MAX + 40];
+        watcher_rollback(C, line, tables, client < 0, outcome, sizeof(outcome));
+        unlink(P->sock);
+        write_last(P, outcome);
+        if (client >= 0) {
+            strcat(outcome, "\n");
+            if (send(client, outcome, strlen(outcome), MSG_NOSIGNAL) < 0) {
+                // the asker went away
+            }
+        }
+        _exit(0);
+    }
+}
+
+// Starts the watcher (detached: its own session, no terminal, survives SIGHUP and the script) and
+// returns its pid. It listens before this returns, so a confirm can't come too early.
+static int start_watcher(Ctx *C, const Paths *P, double seconds, int line, const char *tables) {
+    SabfState *S = C->S;
+    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (lfd < 0) fail(C, ERR_OS, "can't open a socket: %s", strerror(errno));
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, P->sock, strlen(P->sock) + 1);  // watcher_paths checked the length
+    unlink(P->sock);
+    int pfd[2] = {-1, -1};
+    if (bind(lfd, (const struct sockaddr *)(const void *)&a, sizeof(a)) < 0 || listen(lfd, 8) < 0 || pipe(pfd) < 0) {
+        int err = errno;
+        close(lfd);
+        fail(C, err == EACCES ? ERR_PERMISSION : ERR_OS, "can't listen on %s: %s", P->sock, strerror(err));
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid_t child = fork();
+    if (child == 0) {
+        close(pfd[0]);
+        setsid();
+        pid_t w = fork();
+        if (w != 0) {
+            int v = (int)w;
+            if (write(pfd[1], &v, sizeof(v)) < 0) {
+                // the parent then reports that the watcher didn't start
+            }
+            _exit(0);
+        }
+        close(pfd[1]);
+        signal(SIGHUP, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        signal(SIGPIPE, SIG_IGN);
+        int keep = S->guard.audit_fd, nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) {
+            dup2(nul, 0);
+            dup2(nul, 1);
+            if (keep != 2) dup2(nul, 2);
+            if (nul > 2) close(nul);
+        }
+        close_socket(C->F);
+        long max = sysconf(_SC_OPEN_MAX);
+        if (max < 0 || max > 65536) max = 65536;
+        for (int fd = 3; fd < max; ++fd)
+            if (fd != lfd && fd != keep) close(fd);
+        if (chdir("/") < 0) {
+            // stays where it was
+        }
+        watch(C, lfd, P, seconds, line, tables);
+        _exit(0);
+    }
+    close(lfd);
+    close(pfd[1]);
+    int pid = -1;
+    if (child > 0) {
+        while (read(pfd[0], &pid, sizeof(pid)) < 0 && errno == EINTR) {}
+        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+    }
+    close(pfd[0]);
+    if (pid <= 0) {
+        unlink(P->sock);
+        fail(C, ERR_OS, "can't start the process that would roll the firewall back");
+    }
+    return pid;
+}
+
+// Sends the batch in F->buf; with a watcher, any failure tells it to stand down (nothing changed)
+static int send_watched(Ctx *C, const Paths *P, uint32_t begin_seq, uint32_t last_seq, bool watched) {
+    SabfState *S = C->S;
+    jmp_buf on_error, *outer = S->error_jmp;
+    int sp = S->sp, depth = S->depth;
+    char answer[64];
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
+        S->sp = sp;
+        S->depth = depth;
+        close_socket(C->F);
+        if (watched) ask_watcher(C, P, "cancel\n", answer, sizeof(answer), true);
+        sabf_rethrow(S);
+    }
+    nl_open(C);
+    int r = run_batch(C, begin_seq, last_seq);
+    close_socket(C->F);
+    S->error_jmp = outer;
+    if (r && watched) ask_watcher(C, P, "cancel\n", answer, sizeof(answer), true);
+    return r;
+}
+
+// fw.confirm() and fw.rollback(): true if a change was waiting and is now confirmed or rolled back
+static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm) {
+    const char *fname = confirm ? "fw.confirm" : "fw.rollback";
+    expect_argc(S, fname, argc, 0, 0, line);
+    Ctx C;
+    init_ctx(&C, S, fname, line);
+    Fw *F = C.F;
+    Paths P;
+    watcher_paths(&C, &P, false);
+    char answer[ERROR_MAX + 100];
+    double left = 0;
+    int skip = 0;
+    if (!ask_watcher(&C, &P, "status\n", answer, sizeof(answer), false) ||
+        sscanf(answer, "pending %lf %n", &left, &skip) < 1 || skip == 0) {
+        int mine = F->watcher;
+        F->watcher = 0;
+        if (!mine) return make_bool(0);
+        // this script's change: say what happened to it
+        char last[ERROR_MAX + 100] = "";
+        FILE *f = fopen(P.last, "r");
+        if (f) {
+            if (!fgets(last, sizeof(last), f)) last[0] = '\0';
+            fclose(f);
+        }
+        last[strcspn(last, "\n")] = '\0';
+        char *end;
+        long pid = strtol(last, &end, 10);
+        if (pid != mine || *end != ' ')
+            fail(&C, ERR_OS, "the process that would roll back the change from line %d is gone, so the change stays",
+                 F->watch_line);
+        const char *outcome = end + 1;
+        if (strncmp(outcome, "rollback failed", 15) == 0) fail(&C, ERR_OS, "the change from line %d: %s", F->watch_line, outcome);
+        if (confirm && strcmp(outcome, "rolled back at the deadline") == 0)
+            fail(&C, ERR_TIMEOUT, "the change from line %d wasn't confirmed within %gs and was rolled back",
+                 F->watch_line, F->watch_seconds);
+        return make_bool(0);  // confirmed or rolled back by someone else
+    }
+    char tables[600];
+    snprintf(tables, sizeof(tables), "%s", answer + skip);
+    audit_begin(S, fname, line);
+    for (char *t = tables; *t;) {
+        char *comma = strchr(t, ',');
+        if (comma) *comma = '\0';
+        audit_arg(S, t, strlen(t));
+        char *space = strchr(t, ' ');
+        if (space) {
+            *space = '\0';
+            guard_fw(S, t, space + 1, line);
+            *space = ' ';
+        }
+        if (!comma) break;
+        *comma = ',';
+        t = comma + 1;
+    }
+    if (dry_run_skip(S)) return make_bool(1);
+    ask_watcher(&C, &P, confirm ? "confirm\n" : "rollback\n", answer, sizeof(answer), false);
+    F->watcher = 0;
+    if (strncmp(answer, "rollback failed", 15) == 0) fail(&C, ERR_OS, "%s", answer);
+    if (!answer[0] && !confirm) fail(&C, ERR_OS, "no answer from the process rolling the firewall back");
+    if (!answer[0] && confirm)
+        fail(&C, ERR_TIMEOUT, "the change was rolled back at its deadline before it could be confirmed");
+    audit_end(S, AUDIT_NO_CODE);
+    return make_bool(answer[0] != '\0');
+}
+
+static Value fw_confirm(SabfState *S, int argc, Value *args, int line) {
+    (void)args;
+    return confirm_or_rollback(S, argc, line, true);
+}
+
+static Value fw_rollback(SabfState *S, int argc, Value *args, int line) {
+    (void)args;
+    return confirm_or_rollback(S, argc, line, false);
+}
+
 static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
-    expect_argc(S, "fw.apply", argc, 1, 4, line);
+    expect_argc(S, "fw.apply", argc, 1, 5, line);
     Ctx C;
     init_ctx(&C, S, "fw.apply", line);
     Opts o;
     parse_opts(&C, argc > 1 ? args[1] : make_nil(), argc > 2 ? args[2] : make_nil(), argc > 3 ? args[3] : make_nil(), &o);
+    double confirm = 0;
+    if (argc > 4 && args[4].type != VAL_NIL) {
+        if (args[4].type == VAL_BOOL || !is_number(args[4]))
+            fail(&C, ERR_TYPE, "confirm takes seconds (confirm=60s), not %s", value_type_to_string(args[4].type));
+        confirm = as_float(args[4]);
+        if (!(confirm > 0 && confirm <= CONFIRM_MAX)) fail(&C, ERR_VALUE, "confirm must be more than 0 and at most 1d");
+    }
     compile_tables(&C, args[0]);
     Fw *F = C.F;
     int nwant = F->ntables;
@@ -3217,7 +3779,19 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
                          F->tables[i].name);
         audit_arg(S, text, (size_t)n);
     }
+    if (confirm > 0) {
+        int n = snprintf(text, sizeof(text), "confirm=%g", confirm);
+        audit_arg(S, text, (size_t)n);
+    }
     for (int i = 0; i < nwant; ++i) guard_fw(S, family_name(F->tables[i].family), F->tables[i].name, line);
+    Paths P;
+    watcher_paths(&C, &P, false);
+    char answer[700];
+    if (ask_watcher(&C, &P, "status\n", answer, sizeof(answer), true) && strncmp(answer, "pending ", 8) == 0) {
+        const char *tables = strchr(answer + 8, ' ');
+        fail(&C, ERR_VALUE, "a change to %s is waiting for confirmation; fw.confirm() or fw.rollback() it first "
+             "(or run sabf --fw-confirm)", tables ? tables + 1 : "the firewall");
+    }
     for (int attempt = 0;; ++attempt) {
         uint32_t gen = 0;
         if (!try_read_live(&C, nwant, &o, &gen)) {
@@ -3241,6 +3815,31 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
             return make_bool(0);
         }
         if (dry_run_skip(S)) return make_bool(1);
+        int watcher = 0;
+        char tables[600] = "";
+        if (confirm > 0) {  // save what's there, then start the watcher before anything changes
+            F->snap_len = 0;
+            nl_open(&C);
+            for (int i = 0; i < nwant + F->nlive; ++i) {
+                char name[260];
+                int family;
+                if (i < nwant) {
+                    snprintf(name, sizeof(name), "%.*s", (int)F->tables[i].name_len, F->tables[i].name);
+                    family = F->tables[i].family;
+                } else if (F->live[i - nwant].remove) {
+                    snprintf(name, sizeof(name), "%s", F->live[i - nwant].name);
+                    family = F->live[i - nwant].family;
+                } else {
+                    continue;
+                }
+                save_table(&C, family, name, i >= nwant || F->tables[i].exists);
+                size_t used = strlen(tables);
+                snprintf(tables + used, sizeof(tables) - used, "%s%s %s", used ? "," : "", family_name(family), name);
+            }
+            close_socket(F);
+            watcher_paths(&C, &P, true);
+            watcher = start_watcher(&C, &P, confirm, line, tables);
+        }
         F->len = 0;
         F->nmsgs = 0;
         size_t m = msg_begin(&C, BATCH_BEGIN, 0, 0, M_BATCH, 0);
@@ -3258,10 +3857,15 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
         put_u16(F->buf + F->last_msg + 6, (uint16_t)(get_u16((const uint8_t *)F->buf + F->last_msg + 6) | NL_ACK));
         m = msg_begin(&C, BATCH_END, 0, 0, M_BATCH, 0);
         msg_end(&C, m);
-        nl_open(&C);
-        int r = run_batch(&C, begin_seq, last_seq);
-        close_socket(F);
-        if (r == 0) break;
+        int r = send_watched(&C, &P, begin_seq, last_seq, watcher > 0);
+        if (r == 0) {
+            if (watcher > 0) {
+                F->watcher = watcher;
+                F->watch_line = line;
+                F->watch_seconds = confirm;
+            }
+            break;
+        }
         if (attempt == 4) fail(&C, ERR_OS, "the firewall kept changing while applying; try again");
     }
     audit_end(S, AUDIT_NO_CODE);
@@ -3986,7 +4590,7 @@ void define_fw(SabfState *S) {
     static const char *const set_params[] = {NULL, "elements", "type", "interval"};
     static const char *const chain_params[] = {NULL, "rules", "hook", "type", "priority", "policy"};
     static const char *const table_params[] = {NULL, "items", "family"};
-    static const char *const apply_params[] = {NULL, "mode", "keep", "takeover"};
+    static const char *const apply_params[] = {NULL, "mode", "keep", "takeover", "confirm"};
     static const char *const diff_params[] = {NULL, "mode", "keep"};
     static const BuiltinSpec specs[] = {
         {"accept", fw_accept, rule_params, 13, true},
@@ -4004,7 +4608,9 @@ void define_fw(SabfState *S) {
         {"chain", fw_chain, chain_params, 6, false},
         {"table", fw_table, table_params, 3, false},
         {"render", fw_render, NULL, 0, false},
-        {"apply", fw_apply, apply_params, 4, false},
+        {"apply", fw_apply, apply_params, 5, false},
+        {"confirm", fw_confirm, NULL, 0, false},
+        {"rollback", fw_rollback, NULL, 0, false},
         {"diff", fw_diff, diff_params, 3, false},
         {"list", fw_list, NULL, 0, false},
     };
