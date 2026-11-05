@@ -1,0 +1,27 @@
+# flags: --allow-netcfg=d0 --allow-run=ip --allow-env=PATH
+# needs: netns
+# In allow-list mode, net.link_set / addr_add / addr_del / route_add / route_del change only the links
+# --allow-netcfg names; routes without a link (blackhole, ...) need --allow-netcfg without items
+run("ip", "link", "add", "d0", "type", "dummy")
+run("ip", "link", "add", "d1", "type", "dummy")
+run("ip", "link", "set", "d1", "up")
+run("ip", "addr", "add", "10.2.0.1/24", "dev", "d1")
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: net.link_set("d0", up=true))  # true
+check(lambda: net.addr_add("d0", "10.1.0.1/24"))  # true
+check(lambda: net.route_add("10.9.0.0/16", gateway="10.1.0.254"))  # true: through d0
+check(lambda: net.route_del("10.9.0.0/16"))  # true
+check(lambda: net.link_set("d1", up=false))  # NotAllowedError
+check(lambda: net.link_set("d0", rename="d9"))  # NotAllowedError: the new name isn't allowed either
+check(lambda: net.link_set("d0", master="d1"))  # NotAllowedError
+check(lambda: net.addr_add("d1", "10.2.0.2/24"))  # NotAllowedError
+check(lambda: net.route_add("10.8.0.0/16", gateway="10.2.0.254"))  # NotAllowedError: through d1
+check(lambda: net.route_del("10.2.0.0/24"))  # NotAllowedError: that route is through d1
+check(lambda: net.route_add("10.7.0.0/16", type="blackhole"))  # NotAllowedError: no link
+print(net.confirm(), net.rollback())  # false false

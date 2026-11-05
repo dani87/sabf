@@ -1,0 +1,83 @@
+# needs: netns
+# Changing the network: net.link_set, net.addr_add / addr_del, net.route_add / route_del. Each returns
+# true if it changed something and false if things were already as asked.
+run("ip", "link", "set", "lo", "up")
+run("ip", "link", "add", "d0", "address", "02:00:00:00:00:10", "type", "dummy")
+run("ip", "link", "add", "d1", "address", "02:00:00:00:00:11", "type", "dummy")
+run("ip", "link", "add", "br0", "address", "02:00:00:00:00:20", "type", "bridge")
+
+def check(f):  # musl's strerror says "Network unreachable", glibc's "Network is unreachable"
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace("Network unreachable", "Network is unreachable"))
+
+def link(name):
+    l = net.link(name)
+    return [l["name"], l["mac"], l["mtu"], l["up"], l["master"]]
+
+def addrs(name):
+    return [str(a["ip"]) + "/" + str(a["prefix"]) + (" brd " + str(a["broadcast"]) if a["broadcast"] else "")
+            for a in net.addresses(name) if a["scope"] != "link"]
+
+def routes(family="ip", table="main"):
+    return [str(r["dst"]) + " " + str(r["type"]) + " via " + str(r["gateway"]) + " dev " + str(r["link"]) +
+            " metric " + str(r["metric"]) for r in net.routes(family, table)]
+
+# links
+print(net.link_set("d0", up=true, mtu=1400))  # true
+print(net.link_set("d0", up=true, mtu=1400))  # false
+print(link("d0"))  # ["d0", "02:00:00:00:00:10", 1400, true, nil]
+print(net.link_set("d1", up=true))  # true
+print(net.link_set("d1", up=false, rename="wan", mac="02:00:00:00:00:99"))  # true
+print(link("wan"))  # ["wan", "02:00:00:00:00:99", 1500, false, nil]
+print(net.link_set("wan", master="br0", up=true))  # true
+print(link("wan"), net.link_set("wan", master="br0"))  # [..., true, "br0"] false
+print(net.link_set("wan", master=false))  # true
+print(net.link_set("wan", master=false))  # false
+check(lambda: net.link_set("nope", up=true))  # ValueError: no link named
+check(lambda: net.link_set("wan", rename="d0"))  # ValueError: there is a link named "d0" already
+check(lambda: net.link_set("wan", mac="02:00:00:00:01"))  # ValueError: 6-byte address
+check(lambda: net.link_set("br0", master="br0"))  # ValueError: its own master
+check(lambda: net.link_set("br0", mtu=100000))  # OSError: Invalid argument
+
+# addresses
+print(net.addr_add("d0", "10.1.0.1/24"))  # true
+print(net.addr_add("d0", "10.1.0.1/24"))  # false
+print(net.addr_add("d0", net.ip("10.1.0.9")))  # true: /32
+print(net.addr_add("d0", "10.1.0.9/16"))  # true: the same address with another prefix is another one
+print(net.addr_add("d0", "10.3.0.1", peer="10.3.0.2"))  # true
+print(net.addr_add("d0", "2001:db8::1/64"))  # true
+print(addrs("d0"))
+check(lambda: net.addr_add("d0", "2001:db8::1/80"))  # FileExistsError: IPv6 keeps one per address
+print(net.addr_del("d0", "10.1.0.9"))  # true: both prefixes
+print(net.addr_del("d0", "10.1.0.9"))  # false
+print(net.addr_del("d0", "10.3.0.1/32"))  # true
+print(net.addr_del("d0", "2001:db8::1/80"))  # false: not with that prefix
+print(addrs("d0"))  # ["10.1.0.1/24 brd 10.1.0.255", "2001:db8::1/64"]
+
+# routes
+print(net.route_add("default", gateway="10.1.0.254"))  # true: through d0, found from the gateway
+print(net.route_add("default", gateway="10.1.0.254"))  # false
+print(net.route_add("default", gateway="10.1.0.253"))  # true: replaces it (same metric)
+print(net.route_add("default", gateway="10.1.0.254", metric=100))  # true: another metric, another route
+print(net.route_add("10.9.0.0/16", link="d0", src="10.1.0.1"))  # true
+print(net.route_add(net.cidr("10.8.0.0/16"), type="blackhole"))  # true
+print(net.route_add("10.7.0.0/16", gateway="10.1.0.254", table=100))  # true
+print(net.route_add("2001:db8:1::/48", gateway="2001:db8::fe"))  # true
+print(net.route_add("default", gateway="2001:db8::fe"))  # true: IPv6 from the gateway
+for r in routes(): print(r)
+print(routes("ip", 100))  # ["10.7.0.0/16 unicast via 10.1.0.254 dev d0 metric 0"]
+for r in routes("ip6"):
+    if "2001:db8::fe" in r: print(r)  # metric 1024
+print(net.route_del("default", gateway="10.1.0.1"))  # false: no such gateway
+print(net.route_del("default"))  # true: both metrics
+print(net.route_del("default"))  # false
+print(net.route_del("10.8.0.0/16", type="unreachable"))  # false
+print(net.route_del("10.8.0.0/16"))  # true
+print(net.route_del("10.7.0.0/16"))  # false: it's in table 100
+print(net.route_del("10.7.0.0/16", table=100))  # true
+print(net.route_del("::/0", link="d0"))  # true
+for r in routes(): print(r)
+check(lambda: net.route_add("10.5.0.0/16", gateway="192.168.9.1"))  # ValueError: can't be reached
+check(lambda: net.route_add("10.5.0.0/16", gateway="192.168.9.1", link="d0"))  # OSError: Network is unreachable

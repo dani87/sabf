@@ -37,7 +37,7 @@ static char *read_file(const char *filename) {
 
 static const char usage[] =
     "Usage: sabf [options] file.sab [args...]\n"
-    "       sabf [options] --fw-confirm | --fw-rollback\n"
+    "       sabf [options] --confirm | --rollback\n"
     "\n"
     "  --dry-run            record commands and file changes instead of doing them\n"
     "                       (run(..., readonly=true) still runs); sys.dry_run is true\n"
@@ -50,9 +50,10 @@ static const char usage[] =
     "  --allow-net[=HOSTS]  hosts (host or host:port) that net.tcp_check and net.resolve may reach\n"
     "  --allow-fw[=TABLES]  firewall tables (name, or family:name) that fw.apply may change\n"
     "  --allow-sys[=ITEMS]  system state the script may read: net (links, addresses, routes, sockets)\n"
+    "  --allow-netcfg[=LINKS] network links whose settings, addresses and routes may be changed\n"
     "\n"
-    "  --fw-confirm         keep the firewall change waiting from fw.apply(confirm=...)\n"
-    "  --fw-rollback        put the firewall back as it was before that change, now\n"
+    "  --confirm            keep the firewall or network change waiting from confirm=...\n"
+    "  --rollback           put the firewall and network back as they were before it, now\n"
     "\n"
     "  --version            print the version\n"
     "\n"
@@ -93,7 +94,7 @@ static bool option(const char *arg, const char *name, const char **value) {
 
 int main(int argc, char **argv) {
     static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env",
-                                         "--allow-net", "--allow-fw", "--allow-sys"};
+                                         "--allow-net", "--allow-fw", "--allow-sys", "--allow-netcfg"};
     SabfState *S = sabf_new();
     if (!S) {
         fprintf(stderr, "Out of memory\n");
@@ -110,7 +111,7 @@ int main(int argc, char **argv) {
             ++i;
             break;
         }
-        for (int k = 0; k < 7; ++k)
+        for (int k = 0; k < 8; ++k)
             if (option(argv[i], allow[k], &value)) what = k;
         if (what >= 0) {
             if (allow_option(S, what, value) != SABF_OK) return 1;
@@ -120,8 +121,10 @@ int main(int argc, char **argv) {
             if (sabf_restrict(S) != SABF_OK) return 1;
         } else if (option(argv[i], "--audit", &value) && value && *value) {
             audit = value;
-        } else if (strcmp(argv[i], "--fw-confirm") == 0 || strcmp(argv[i], "--fw-rollback") == 0) {
-            fw_command = argv[i];
+        } else if (strcmp(argv[i], "--confirm") == 0 || strcmp(argv[i], "--fw-confirm") == 0) {
+            fw_command = "--confirm";
+        } else if (strcmp(argv[i], "--rollback") == 0 || strcmp(argv[i], "--fw-rollback") == 0) {
+            fw_command = "--rollback";
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("sabf %s\n", SABF_VERSION);
             return 0;
@@ -133,13 +136,17 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    // --fw-confirm and --fw-rollback run a small script of their own
+    // --confirm and --rollback (and the older --fw-confirm, --fw-rollback) run a small script of their own
     static const char confirm_code[] =
-        "if fw.confirm():\n    print(\"Confirmed the firewall change.\")\n"
-        "else:\n    sys.exit(\"sabf: no firewall change is waiting for confirmation\")\n";
+        "done = false\n"
+        "if fw.confirm():\n    print(\"Confirmed the firewall change.\")\n    done = true\n"
+        "if net.confirm():\n    print(\"Confirmed the network change.\")\n    done = true\n"
+        "if not done:\n    sys.exit(\"sabf: no change is waiting for confirmation\")\n";
     static const char rollback_code[] =
-        "if fw.rollback():\n    print(\"Rolled the firewall change back.\")\n"
-        "else:\n    sys.exit(\"sabf: no firewall change is waiting for confirmation\")\n";
+        "done = false\n"
+        "if fw.rollback():\n    print(\"Rolled the firewall change back.\")\n    done = true\n"
+        "if net.rollback():\n    print(\"Rolled the network change back.\")\n    done = true\n"
+        "if not done:\n    sys.exit(\"sabf: no change is waiting for confirmation\")\n";
     if (fw_command ? i < argc : i >= argc) {
         fputs(usage, stderr);
         return 1;
@@ -147,7 +154,7 @@ int main(int argc, char **argv) {
     const char *script = fw_command ? fw_command : argv[i];
     char *code = NULL;
     if (fw_command) {
-        const char *text = strcmp(fw_command, "--fw-confirm") == 0 ? confirm_code : rollback_code;
+        const char *text = strcmp(fw_command, "--confirm") == 0 ? confirm_code : rollback_code;
         code = malloc(strlen(text) + 1);
         if (!code) {
             fprintf(stderr, "Out of memory\n");
