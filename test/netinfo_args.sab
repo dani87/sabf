@@ -1,0 +1,29 @@
+# Bad arguments to net.links / link / addresses / routes / route_to / neighbors / sockets are caught
+# before anything is asked of the kernel
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: net.links(1))  # TypeError
+check(lambda: net.link())  # TypeError
+check(lambda: net.link(1))  # TypeError
+check(lambda: net.addresses(family="ip4"))  # ValueError
+check(lambda: net.addresses(5))  # TypeError
+check(lambda: net.addresses(link="lo", bogus=1))  # TypeError
+check(lambda: net.routes("inet"))  # ValueError
+check(lambda: net.routes(table="mian"))  # ValueError
+check(lambda: net.routes(table=0))  # ValueError
+check(lambda: net.routes(table=1.5))  # TypeError
+check(lambda: net.route_to("10.0.0.0/8"))  # ValueError: a network
+check(lambda: net.route_to("10.0.0.300"))  # ValueError
+check(lambda: net.route_to(net.cidr("10.0.0.0/8")))  # TypeError
+check(lambda: net.neighbors(family=4))  # TypeError
+check(lambda: net.sockets("tcp"))  # TypeError: keywords only
+check(lambda: net.sockets(proto="icmp"))  # ValueError
+check(lambda: net.sockets(state="listening"))  # ValueError
+check(lambda: net.sockets(state=["listen", 1]))  # TypeError
+check(lambda: net.sockets(sport=70000))  # ValueError
+check(lambda: net.sockets(src="example.com"))  # ValueError
+check(lambda: net.sockets(processes=1))  # TypeError

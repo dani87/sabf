@@ -30,7 +30,7 @@
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
-static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw"};
+static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys"};
 
 // ---- paths ----
 
@@ -221,6 +221,15 @@ void guard_fw_conntrack(SabfState *S, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to use conntrack (see --allow-fw=conntrack)");
 }
 
+// --allow-sys=item, or --allow-sys without items; what says what was refused ("read network state")
+void guard_sys(SabfState *S, const char *item, const char *what, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_SYS]) return;
+    for (const char *p = G->items[GUARD_SYS]; p && p < G->items[GUARD_SYS] + G->items_len[GUARD_SYS]; p += strlen(p) + 1)
+        if (strcmp(p, item) == 0) return;
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s (see --allow-sys=%s)", what, item);
+}
+
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
 static bool parse_net_item(const char *item, char *out, size_t size) {
     const char *colon = strrchr(item, ':');
@@ -308,6 +317,17 @@ int sabf_allow(SabfState *S, int what, const char *item) {
             return SABF_ERROR;
         }
         if (!add_item(G, what, real)) {
+            snprintf(S->error, sizeof(S->error), "Out of memory");
+            return SABF_ERROR;
+        }
+        return SABF_OK;
+    }
+    if (what == GUARD_SYS) {
+        if (strcmp(item, "net") != 0) {
+            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net)", item);
+            return SABF_ERROR;
+        }
+        if (!add_item(G, what, item)) {
             snprintf(S->error, sizeof(S->error), "Out of memory");
             return SABF_ERROR;
         }

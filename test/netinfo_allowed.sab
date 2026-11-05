@@ -1,0 +1,6 @@
+# flags: --allow-sys=net
+# needs: netns
+# --allow-sys=net allows reading network state, and nothing else
+print([l["name"] for l in net.links()])  # ["lo"]
+print(net.sockets())  # []
+run("true")  # NotAllowedError

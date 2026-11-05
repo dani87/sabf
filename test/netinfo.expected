@@ -1,0 +1,42 @@
+[1, "lo", nil, "loopback", "00:00:00:00:00:00", 65536, true, nil]
+[2, "d0", "dummy", "ether", "02:00:00:00:00:10", 1500, true, nil]
+[3, "d1", "dummy", "ether", "02:00:00:00:00:11", 9000, false, "br0"]
+[4, "br0", "bridge", "ether", "02:00:00:00:00:11", 9000, false, nil]
+unknown true ["rx_bytes", "rx_dropped", "rx_errors", "rx_packets", "tx_bytes", "tx_dropped", "tx_errors", "tx_packets"]
+down false
+nil
+10.0.0.1 24 10.0.0.0/24 global nil nil ["permanent"] false false
+10.9.9.1 32 10.9.9.2/32 global nil 10.9.9.2 ["permanent"] false false
+10.0.0.7 24 10.0.0.0/24 global nil nil ["secondary"] true true
+["2001:db8::1", "fe80::ff:fe00:10"]
+[127.0.0.1]
+[]
+{"dst": 0.0.0.0/0, "gateway": 10.0.0.254, "link": "d0", "src": nil, "metric": 50, "table": "main", "protocol": "boot", "scope": "global", "type": "unicast", "nexthops": nil}
+{"dst": 10.0.0.0/24, "gateway": nil, "link": "d0", "src": 10.0.0.1, "metric": 0, "table": "main", "protocol": "kernel", "scope": "link", "type": "unicast", "nexthops": nil}
+{"dst": 10.9.9.2/32, "gateway": nil, "link": "d0", "src": 10.9.9.1, "metric": 0, "table": "main", "protocol": "kernel", "scope": "link", "type": "unicast", "nexthops": nil}
+{"dst": 100.64.0.0/16, "gateway": nil, "link": nil, "src": nil, "metric": 0, "table": "main", "protocol": "static", "scope": "global", "type": "unicast", "nexthops": [{"gateway": 10.0.0.2, "link": "d0", "weight": 2}, {"gateway": 10.0.0.3, "link": "d0", "weight": 1}]}
+{"dst": 192.0.2.0/24, "gateway": nil, "link": nil, "src": nil, "metric": 0, "table": "main", "protocol": "boot", "scope": "global", "type": "blackhole", "nexthops": nil}
+{"dst": 198.51.100.0/24, "gateway": nil, "link": nil, "src": nil, "metric": 0, "table": "main", "protocol": "boot", "scope": "global", "type": "unreachable", "nexthops": nil}
+2001:db8::/64 nil d0 kernel unicast
+2001:db8:1::/48 2001:db8::fe d0 dhcp unicast
+fe80::/64 nil d0 kernel unicast
+[{"dst": 100.65.0.0/16, "gateway": 10.0.0.4, "link": "d0", "src": nil, "metric": 0, "table": 100, "protocol": "boot", "scope": "global", "type": "unicast", "nexthops": nil}]
+["100", "local", "main"]
+true
+{"dst": 10.0.0.9, "gateway": nil, "link": "d0", "src": 10.0.0.1, "metric": 0, "table": "main", "protocol": "unspec", "scope": "global", "type": "unicast", "nexthops": nil}
+10.0.0.254
+local lo
+nil nil nil
+{"link": "d0", "family": "ip", "ip": 10.0.0.5, "mac": "02:00:00:00:00:05", "state": "permanent", "router": false}
+{"link": "d0", "family": "ip6", "ip": 2001:db8::5, "mac": "02:00:00:00:00:06", "state": "stale", "router": true}
+2001:db8::5 []
+ValueError: net.addresses(): no link named "nope"
+ValueError: net.neighbors(): no link named "nope"
+[]
+["ip", "tcp", "listen", 127.0.0.1, 8080, 0.0.0.0, 0]
+["ip6", "udp", "unconn", ::1, 5353, ::, 0]
+1 2
+1 0
+3 0
+python3 true true 5
+false

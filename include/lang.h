@@ -264,7 +264,7 @@ typedef struct PoolPage PoolPage;
 #define POOL_CLASSES 32  // small-block size classes (memory.c), 16 bytes apart
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
-enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_KINDS };
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_KINDS };
 typedef struct {
     bool    restricted;           // only what's allowed below is permitted
     bool    all[GUARD_KINDS];     // allowed without a list
@@ -441,6 +441,7 @@ void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: 
 void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
 void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
 void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries
+void guard_sys(SabfState *S, const char *item, const char *what, int line);  // --allow-sys=item
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
@@ -476,6 +477,21 @@ const char *ip_proto_name(int proto);  // nflog.c: 6 -> "tcp"; NULL if it has no
 Value       net_conntrack(SabfState *S, int argc, Value *args, int line);       // conntrack.c
 Value       net_conntrack_drop(SabfState *S, int argc, Value *args, int line);
 extern const char *const conntrack_params[8];  // keyword-only: family proto src dst sport dport state all
+// conntrack.c, shared with netinfo.c: netlink attributes p[0..len) by type (types above max skipped), and
+// the src= / dst= / port filters
+void nl_attrs(const uint8_t *p, size_t len, const uint8_t **at, size_t *alen, int max);
+bool net_addr_in(const ObjAddr *net, int family, const uint8_t *p);  // family 2 or 10, p the address bytes
+void net_addr_filter(SabfState *S, const char *fname, const char *what, Value v, ObjAddr *out, int line);
+int  net_port_filter(SabfState *S, const char *fname, const char *what, Value v, int line);
+// netinfo.c: reading network state over rtnetlink and sock_diag
+Value net_links(SabfState *S, int argc, Value *args, int line);
+Value net_link(SabfState *S, int argc, Value *args, int line);
+Value net_addresses(SabfState *S, int argc, Value *args, int line);
+Value net_routes(SabfState *S, int argc, Value *args, int line);
+Value net_route_to(SabfState *S, int argc, Value *args, int line);
+Value net_neighbors(SabfState *S, int argc, Value *args, int line);
+Value net_sockets(SabfState *S, int argc, Value *args, int line);
+extern const char *const sockets_params[8];  // keyword-only: family proto state src dst sport dport processes
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

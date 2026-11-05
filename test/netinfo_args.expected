@@ -1,0 +1,21 @@
+TypeError: net.links() takes 0 argument(s), got 1
+TypeError: net.link() takes 1 argument(s), got 0
+TypeError: net.link() takes a link name, not int
+ValueError: net.addresses(): family must be "ip" or "ip6", not "ip4"
+TypeError: net.addresses(): link takes a link name, not int
+TypeError: net.addresses() got an unexpected keyword argument 'bogus'
+ValueError: net.routes(): family must be "ip" or "ip6", not "inet"
+ValueError: net.routes(): table must be "main", "local", "default", "all" or a number, not "mian"
+ValueError: net.routes(): table must be from 1 to 4294967295
+TypeError: net.routes(): table takes a name or number, not float
+ValueError: net.route_to() takes an address, not a network
+ValueError: net.route_to(): "10.0.0.300" is not a valid IP address
+TypeError: net.route_to() takes an address, not network
+TypeError: net.neighbors(): family takes "ip" or "ip6", not int
+TypeError: net.sockets() takes only keyword arguments (state="listen", ...)
+ValueError: net.sockets(): proto must be "tcp" or "udp", not "icmp"
+ValueError: net.sockets(): unknown state "listening" (listen established syn_sent syn_recv fin_wait1 fin_wait2 time_wait close close_wait last_ack closing unconn)
+TypeError: net.sockets(): state takes a state name or a list of them, not int
+ValueError: net.sockets(): sport must be from 0 to 65535
+ValueError: net.sockets(): src: "example.com" is not a valid IP address
+TypeError: net.sockets(): processes must be true or false

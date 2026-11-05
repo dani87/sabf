@@ -1,0 +1,15 @@
+# flags: --sandbox
+# Reading network state needs --allow-sys=net (or --allow-sys) in allow-list mode
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: net.links())  # NotAllowedError
+check(lambda: net.link("lo"))  # NotAllowedError
+check(lambda: net.addresses())  # NotAllowedError
+check(lambda: net.routes())  # NotAllowedError
+check(lambda: net.route_to("127.0.0.1"))  # NotAllowedError
+check(lambda: net.neighbors())  # NotAllowedError
+check(lambda: net.sockets(processes=true))  # NotAllowedError

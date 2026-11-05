@@ -80,7 +80,7 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
 
 // The attributes in p[0..len) by type (types above max are skipped)
-static void attrs(const uint8_t *p, size_t len, const uint8_t **at, size_t *alen, int max) {
+void nl_attrs(const uint8_t *p, size_t len, const uint8_t **at, size_t *alen, int max) {
     memset(at, 0, sizeof(*at) * (size_t)(max + 1));
     for (size_t off = 0; off + 4 <= len;) {
         uint16_t n, t;
@@ -99,16 +99,16 @@ static void attrs(const uint8_t *p, size_t len, const uint8_t **at, size_t *alen
 static void parse_tuple(const uint8_t *p, size_t len, int family, Tuple *t, int *proto) {
     const uint8_t *at[5], *ip[5], *pr[4];
     size_t al[5], il[5], pl[4];
-    attrs(p, len, at, al, 2);
+    nl_attrs(p, len, at, al, 2);
     t->sport = t->dport = -1;
     if (at[1]) {  // CTA_TUPLE_IP: V4_SRC V4_DST V6_SRC V6_DST
-        attrs(at[1], al[1], ip, il, 4);
+        nl_attrs(at[1], al[1], ip, il, 4);
         int s = family == 2 ? 1 : 3, n = family == 2 ? 4 : 16;
         if (ip[s] && il[s] == (size_t)n) memcpy(t->src, ip[s], (size_t)n);
         if (ip[s + 1] && il[s + 1] == (size_t)n) memcpy(t->dst, ip[s + 1], (size_t)n);
     }
     if (at[2]) {  // CTA_TUPLE_PROTO: NUM SRC_PORT DST_PORT
-        attrs(at[2], al[2], pr, pl, 3);
+        nl_attrs(at[2], al[2], pr, pl, 3);
         if (pr[1] && pl[1] >= 1) *proto = pr[1][0];
         if (pr[2] && pl[2] >= 2) t->sport = be16(pr[2]);
         if (pr[3] && pl[3] >= 2) t->dport = be16(pr[3]);
@@ -121,7 +121,7 @@ static bool parse_conn(const uint8_t *m, size_t mlen, Conn *c) {
     memset(c, 0, sizeof(*c));
     c->family = m[NL_HDR];
     if (c->family != 2 && c->family != 10) return false;
-    attrs(m + NL_HDR + NFGEN_HDR, mlen - NL_HDR - NFGEN_HDR, at, al, CTA_LAST);
+    nl_attrs(m + NL_HDR + NFGEN_HDR, mlen - NL_HDR - NFGEN_HDR, at, al, CTA_LAST);
     if (!at[CTA_TUPLE_ORIG]) return false;
     c->proto = -1;
     c->state = -1;
@@ -137,9 +137,9 @@ static bool parse_conn(const uint8_t *m, size_t mlen, Conn *c) {
     if (at[CTA_PROTOINFO]) {  // CTA_PROTOINFO_TCP { CTA_PROTOINFO_TCP_STATE }
         const uint8_t *pi[2], *tcp[2];
         size_t pil[2], tl[2];
-        attrs(at[CTA_PROTOINFO], al[CTA_PROTOINFO], pi, pil, 1);
+        nl_attrs(at[CTA_PROTOINFO], al[CTA_PROTOINFO], pi, pil, 1);
         if (pi[1]) {
-            attrs(pi[1], pil[1], tcp, tl, 1);
+            nl_attrs(pi[1], pil[1], tcp, tl, 1);
             if (tcp[1] && tl[1] >= 1 && tcp[1][0] < TCP_STATES) c->state = tcp[1][0];
         }
     }
@@ -147,7 +147,7 @@ static bool parse_conn(const uint8_t *m, size_t mlen, Conn *c) {
         const uint8_t *cnt = at[CTA_COUNTERS_ORIG + dir], *ca[3];
         size_t cl[3];
         if (!cnt) continue;
-        attrs(cnt, al[CTA_COUNTERS_ORIG + dir], ca, cl, 2);
+        nl_attrs(cnt, al[CTA_COUNTERS_ORIG + dir], ca, cl, 2);
         if (ca[1] && cl[1] == 8) c->packets += be64(ca[1]);
         if (ca[2] && cl[2] == 8) c->bytes += be64(ca[2]);
         c->counted = true;
@@ -166,7 +166,7 @@ static bool parse_conn(const uint8_t *m, size_t mlen, Conn *c) {
     return true;
 }
 
-static bool addr_in(const ObjAddr *net, int family, const uint8_t *p) {
+bool net_addr_in(const ObjAddr *net, int family, const uint8_t *p) {
     int version = family == 2 ? 4 : 6;
     if (net->version != version) return false;
     uint64_t hi = 0, lo = 0;
@@ -185,8 +185,8 @@ static bool addr_in(const ObjAddr *net, int family, const uint8_t *p) {
 static bool matches(const Filter *f, const Conn *c) {
     return (!f->family || f->family == c->family) && (f->proto < 0 || f->proto == c->proto) &&
            (f->state < 0 || f->state == c->state) && (f->sport < 0 || f->sport == c->orig.sport) &&
-           (f->dport < 0 || f->dport == c->orig.dport) && (!f->src || addr_in(&f->src_net, c->family, c->orig.src)) &&
-           (!f->dst || addr_in(&f->dst_net, c->family, c->orig.dst));
+           (f->dport < 0 || f->dport == c->orig.dport) && (!f->src || net_addr_in(&f->src_net, c->family, c->orig.src)) &&
+           (!f->dst || net_addr_in(&f->dst_net, c->family, c->orig.dst));
 }
 
 // ---- reading the arguments ----
@@ -195,7 +195,7 @@ enum { K_FAMILY, K_PROTO, K_SRC, K_DST, K_SPORT, K_DPORT, K_STATE, K_ALL };
 // net.c registers both functions with these (net.conntrack without "all")
 const char *const conntrack_params[8] = {"family", "proto", "src", "dst", "sport", "dport", "state", "all"};
 
-static void addr_filter(SabfState *S, const char *fname, const char *what, Value v, ObjAddr *out, int line) {
+void net_addr_filter(SabfState *S, const char *fname, const char *what, Value v, ObjAddr *out, int line) {
     char err[300];
     if (v.type == VAL_IP || v.type == VAL_NET) {
         *out = *AS_ADDR(v);
@@ -207,7 +207,7 @@ static void addr_filter(SabfState *S, const char *fname, const char *what, Value
     }
 }
 
-static int port_filter(SabfState *S, const char *fname, const char *what, Value v, int line) {
+int net_port_filter(SabfState *S, const char *fname, const char *what, Value v, int line) {
     if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s(): %s takes a port number, not %s", fname, what, value_type_to_string(v.type));
     if (v.as.i < 0 || v.as.i > 65535) sabf_raise(S, ERR_VALUE, line, "%s(): %s must be from 0 to 65535", fname, what);
     return (int)v.as.i;
@@ -240,12 +240,12 @@ static int read_filter(SabfState *S, const char *fname, int argc, Value *kw, Fil
     } else if (v.type != VAL_NIL) {
         sabf_raise(S, ERR_TYPE, line, "%s(): proto takes a name or number, not %s", fname, value_type_to_string(v.type));
     }
-    if ((f->src = kw[K_SRC].type != VAL_NIL)) addr_filter(S, fname, "src", kw[K_SRC], &f->src_net, line);
-    if ((f->dst = kw[K_DST].type != VAL_NIL)) addr_filter(S, fname, "dst", kw[K_DST], &f->dst_net, line);
+    if ((f->src = kw[K_SRC].type != VAL_NIL)) net_addr_filter(S, fname, "src", kw[K_SRC], &f->src_net, line);
+    if ((f->dst = kw[K_DST].type != VAL_NIL)) net_addr_filter(S, fname, "dst", kw[K_DST], &f->dst_net, line);
     if (f->src && f->dst && f->src_net.version != f->dst_net.version)
         sabf_raise(S, ERR_VALUE, line, "%s(): src is IPv%d but dst is IPv%d", fname, f->src_net.version, f->dst_net.version);
-    if (kw[K_SPORT].type != VAL_NIL) f->sport = port_filter(S, fname, "sport", kw[K_SPORT], line);
-    if (kw[K_DPORT].type != VAL_NIL) f->dport = port_filter(S, fname, "dport", kw[K_DPORT], line);
+    if (kw[K_SPORT].type != VAL_NIL) f->sport = net_port_filter(S, fname, "sport", kw[K_SPORT], line);
+    if (kw[K_DPORT].type != VAL_NIL) f->dport = net_port_filter(S, fname, "dport", kw[K_DPORT], line);
     v = kw[K_STATE];
     if (v.type != VAL_NIL) {
         if (v.type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "%s(): state takes a TCP state name, not %s", fname, value_type_to_string(v.type));
