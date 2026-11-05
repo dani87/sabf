@@ -5,6 +5,14 @@ true
 []
 true
 false
+true
+nil
+false
+true
+false
+true
+false
+d0
 false
 [stderr]
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":5,"action":"run","args":["ip","link","add","d0","type","dummy"],"code":0,"ms":0}
@@ -13,3 +21,9 @@ false
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":9,"action":"net.addr_add","args":["d0","10.1.0.1/24","confirm=60"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":11,"action":"net.route_add","args":["10.7.0.0/16","type=blackhole"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":12,"action":"net.route_del","args":["10.7.0.0/16","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":13,"action":"net.link_add","args":["d1","bridge","up=true"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":15,"action":"net.link_add","args":["d0","dummy","mtu=1500","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":16,"action":"net.link_del","args":["d0"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":17,"action":"net.link_del","args":["d1","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":18,"action":"net.neighbor_add","args":["d0","10.1.0.2","02:00:00:00:00:02"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":19,"action":"net.neighbor_del","args":["d0","10.1.0.2","unchanged"],"dry_run":true,"ms":0}

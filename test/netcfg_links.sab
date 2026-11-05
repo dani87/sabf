@@ -1,0 +1,93 @@
+# needs: netns
+# net.link_add makes a link of a kind (dummy bridge vlan veth bond macvlan) unless there is one by that name
+# already, which must then be the same link (kind, parent, vlan id, peer); either way it ends up with the
+# settings asked for. net.link_del deletes a link and what goes with it. net.neighbor_add / neighbor_del
+# keep permanent neighbor entries. Each returns whether it changed anything.
+def check(f):  # musl's strerror says "Not supported", glibc's "Operation not supported"
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace("(Not supported)", "(Operation not supported)"))
+
+# the link as `ip -d -j link` shows it: what makes it its kind
+def show(name):
+    l = json.parse(run("ip", "-d", "-j", "link", "show", name).out)[0]
+    info = l.get("linkinfo", {})
+    data = info.get("info_data", {})
+    keep = {k: data[k] for k in ["protocol", "id", "mode", "miimon", "stp_state"] if k in data}
+    up = "UP" in l["flags"]
+    print(l["ifname"], info.get("info_kind"), "on " + l["link"] if l.get("link") else "-", "up" if up else "down",
+          l["mtu"], "master " + l["master"] if l.get("master") else "-", keep)
+
+def names():
+    return [l["name"] for l in net.links()]
+
+# making links, and making them again changes nothing
+check(lambda: net.link_add("d0", "dummy", up=true, mtu=1400, mac="02:00:00:00:00:01"))  # true
+check(lambda: net.link_add("d0", "dummy", up=true, mtu=1400, mac="02:00:00:00:00:01"))  # false
+check(lambda: net.link_add("d0", "dummy"))  # false: the settings not given stay as they are
+check(lambda: net.link_add("d0.5", "vlan", parent="d0", id=5))  # true
+check(lambda: net.link_add("d0.5", "vlan", parent="d0", id=5, protocol="802.1Q"))  # false
+check(lambda: net.link_add("qq0", "vlan", parent="d0", id=7, protocol="802.1ad", up=true))  # true
+check(lambda: net.link_add("v0", "veth", peer="v1", up=true))  # true
+check(lambda: net.link_add("v1", "veth", peer="v0"))  # false
+check(lambda: net.link_add("mv0", "macvlan", parent="d0", mode="bridge"))  # true
+check(lambda: net.link_add("br0", "bridge", stp=true, up=true))  # true
+check(lambda: net.link_add("b0", "bond", mode="active-backup", miimon=100ms, up=true))  # true
+for name in ["d0", "d0.5", "qq0", "v0", "v1", "mv0", "br0", "b0"]:
+    show(name)
+
+# a link joins a bond only when it's down, and the bond brings it up; leaving takes it down
+check(lambda: net.link_add("d1", "dummy", master="b0"))  # true: made down, then the bond brings it up
+show("d1")
+check(lambda: net.link_add("d2", "dummy", up=true))  # true
+check(lambda: net.link_set("d2", master="b0"))  # true: down, into the bond, up again
+show("d2")
+check(lambda: net.link_set("d2", master="br0"))  # true: out of the bond, into the bridge, and up as it was
+show("d2")
+check(lambda: net.link_set("d2", master=false, up=false))  # true
+show("d2")
+
+# the kind's own settings change in place
+check(lambda: net.link_add("mv0", "macvlan", parent="d0", mode="private"))  # true
+check(lambda: net.link_add("br0", "bridge", stp=false))  # true
+check(lambda: net.link_add("b0", "bond", miimon=250ms))  # true
+check(lambda: net.link_add("b0", "bond", mode="802.3ad"))  # ValueError: while it's up
+check(lambda: net.link_add("b0", "bond", mode="802.3ad", up=false))  # ValueError: while it has ports (d1)
+check(lambda: net.link_set("d1", master=false))  # true
+check(lambda: net.link_add("b0", "bond", mode="802.3ad", up=false))  # true
+for name in ["mv0", "br0", "b0"]:
+    show(name)
+
+# a link of another kind or identity by that name is an error
+check(lambda: net.link_add("d0", "bridge"))  # ValueError: of kind dummy
+check(lambda: net.link_add("lo", "dummy"))  # ValueError: not of kind dummy
+check(lambda: net.link_add("d0.5", "vlan", parent="d1", id=5))  # ValueError: on d0 already
+check(lambda: net.link_add("d0.5", "vlan", parent="d0", id=6))  # ValueError: vlan id 5
+check(lambda: net.link_add("qq0", "vlan", parent="d0", id=7))  # ValueError: 802.1ad
+check(lambda: net.link_add("v0", "veth", peer="v9"))  # ValueError: paired with v1
+check(lambda: net.link_add("mv0", "macvlan", parent="d1"))  # ValueError: on d0 already
+check(lambda: net.link_add("v2", "veth", peer="d1"))  # ValueError: d1 is there
+check(lambda: net.link_add("d0.9", "vlan", parent="d0", id=9, mtu=9000))  # OSError: the kernel's answer
+check(lambda: net.link_add("d3", "dummy", master="nolink"))  # ValueError: no link named
+
+# deleting: a veth's peer, and vlans and macvlans on the link, go with it
+check(lambda: net.link_del("v1"))  # true
+check(lambda: net.link_del("v1"))  # false
+check(lambda: net.link_del("d0"))  # true: with d0.5, qq0 and mv0
+print(names())  # lo br0 b0 d1 d2
+check(lambda: net.link_del("lo"))  # OSError: the kernel's answer
+
+# neighbors
+net.link_add("d0", "dummy", up=true)
+check(lambda: net.neighbor_add("d0", "10.1.0.2", "02:00:00:00:00:02"))  # true
+check(lambda: net.neighbor_add("d0", "10.1.0.2", "02:00:00:00:00:02"))  # false
+check(lambda: net.neighbor_add("d0", "10.1.0.2", "02:00:00:00:00:03"))  # true: replaced
+check(lambda: net.neighbor_add("d0", net.ip("fd00::2"), "02:00:00:00:00:04"))  # true
+check(lambda: net.neighbor_add("d0", "10.1.0.3", "02:00:00:00:00:05:06"))  # ValueError: 6-byte addresses
+for n in net.neighbors("d0"):
+    print(n["ip"], n["mac"], n["state"])
+check(lambda: net.neighbor_del("d0", "10.1.0.2"))  # true
+check(lambda: net.neighbor_del("d0", "10.1.0.2"))  # false
+check(lambda: net.neighbor_del("d0", "fd00::2"))  # true
+print(net.neighbors("d0"))  # []

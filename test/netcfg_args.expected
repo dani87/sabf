@@ -17,6 +17,39 @@ ValueError: net.link_set(): confirm must be more than 0 and at most 1d
 ValueError: net.link_set(): confirm must be more than 0 and at most 1d
 TypeError: net.link_set(): confirm takes seconds (confirm=60s), not string
 TypeError: net.link_set() got an unexpected keyword argument 'speed'
+TypeError: net.link_add() takes 2 argument(s), got 1
+ValueError: net.link_add(): kind must be "dummy", "bridge", "vlan", "veth", "bond" or "macvlan", not "vxlan"
+TypeError: net.link_add(): kind takes a name like "bridge", not int
+ValueError: net.link_add(): a link name has 1 to 15 characters without /, : or spaces, not ""
+ValueError: net.link_add(): a link name has 1 to 15 characters without /, : or spaces, not "sabf-new-too-long"
+ValueError: net.link_add(): a dummy link takes no parent
+ValueError: net.link_add(): a bridge link takes no mode
+ValueError: net.link_add(): a vlan link needs parent=
+ValueError: net.link_add(): a vlan link needs id=
+ValueError: net.link_add(): id must be from 0 to 4094
+ValueError: net.link_add(): a link can't be its own parent
+ValueError: net.link_add(): protocol must be "802.1Q" or "802.1ad", not "802.1x"
+ValueError: net.link_add(): a veth link needs peer=
+ValueError: net.link_add(): a veth's peer needs a name of its own
+ValueError: net.link_add(): a link name has 1 to 15 characters without /, : or spaces, not "a:b"
+ValueError: net.link_add(): a bond's mode must be "balance-rr", "active-backup", "balance-xor", "broadcast", "802.3ad", "balance-tlb" or "balance-alb", not "lacp"
+ValueError: net.link_add(): a macvlan's mode must be "private", "vepa", "bridge", "passthru" or "source", not "vepa2"
+ValueError: net.link_add(): miimon must be from 0 to 1d
+TypeError: net.link_add(): miimon takes seconds (miimon=100ms), not bool
+TypeError: net.link_add(): stp takes true or false, not int
+ValueError: net.link_add(): a dummy link has a 6-byte address, not 5
+ValueError: net.link_add(): a link can't be its own master
+TypeError: net.link_add() got an unexpected keyword argument 'rename'
+ValueError: net.link_add(): no link named "sabf-nolink"
+TypeError: net.link_del() takes 1 argument(s), got 0
+TypeError: net.link_del() takes a link name, not nil
+ValueError: net.link_del(): confirm must be more than 0 and at most 1d
+TypeError: net.neighbor_add() takes 3 argument(s), got 2
+TypeError: net.neighbor_add() takes a mac, not nil
+ValueError: net.neighbor_add(): ip takes an address, not a network
+ValueError: net.neighbor_add(): no link named "sabf-nolink"
+TypeError: net.neighbor_del() takes 2 argument(s), got 3
+TypeError: net.neighbor_del(): ip takes an address, not int
 TypeError: net.addr_add() takes 2 argument(s), got 1
 ValueError: net.addr_add(): the prefix in "10.0.0.1/33" must be from 0 to 32
 ValueError: net.addr_add(): "10.0.0.256" is not a valid IP address

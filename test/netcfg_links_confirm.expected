@@ -1,0 +1,42 @@
+true
+true
+true
+true
+true
+true
+["lo", "d1", "d2", "d0"]
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+["lo", "d0", "d0.5", "mv0", "v1", "v0", "b0", "d1", "br0", "d2", "n0", "n2", "n3"]
+true
+true
+true
+true
+true
+true
+true
+true
+true
+nil
+net.confirm(): the change from line 88 wasn't confirmed within 1s and was rolled back
+true
+true
+dummy
+ValueError: net.link_del(): ipv0 goes with d3, and a rollback couldn't make it again, so d3 can't be deleted with confirm= (only dummy, bridge, vlan, veth, bond and macvlan links can be)
+ValueError: net.link_del(): a rollback couldn't make ipv0 again, so it can't be deleted with confirm= (only dummy, bridge, vlan, veth, bond and macvlan links can be)
+true
+ValueError: net.link_del(): a rollback couldn't make ipv0 again, so it can't be deleted while a change waits for confirmation (only dummy, bridge, vlan, veth, bond and macvlan links can be)
+ipvlan
+true
+true
+["lo", "d0", "d0.5", "mv0", "v1", "v0", "b0", "d1", "br0", "d2"]

@@ -22,10 +22,17 @@
 #define NL_HDR             16
 #define RECV_BUFFER        65536
 
-enum { RTM_NEWLINK = 16, RTM_GETLINK = 18, RTM_NEWADDR = 20, RTM_DELADDR, RTM_GETADDR, RTM_NEWROUTE = 24,
-       RTM_DELROUTE, RTM_GETROUTE, RTM_NEWNEIGH = 28, RTM_GETNEIGH = 30, SOCK_DIAG_BY_FAMILY = 20 };
-enum { IFLA_ADDRESS = 1, IFLA_IFNAME = 3, IFLA_MTU = 4, IFLA_MASTER = 10, IFLA_OPERSTATE = 16, IFLA_LINKINFO = 18,
-       IFLA_STATS64 = 23, IFLA_MAX_ = 23 };
+enum { RTM_NEWLINK = 16, RTM_DELLINK, RTM_GETLINK, RTM_NEWADDR = 20, RTM_DELADDR, RTM_GETADDR, RTM_NEWROUTE = 24,
+       RTM_DELROUTE, RTM_GETROUTE, RTM_NEWNEIGH = 28, RTM_DELNEIGH, RTM_GETNEIGH, SOCK_DIAG_BY_FAMILY = 20 };
+enum { IFLA_ADDRESS = 1, IFLA_IFNAME = 3, IFLA_MTU = 4, IFLA_LINK = 5, IFLA_MASTER = 10, IFLA_OPERSTATE = 16,
+       IFLA_LINKINFO = 18, IFLA_STATS64 = 23, IFLA_LINK_NETNSID = 37, IFLA_MAX_ = 37 };
+enum { IFLA_INFO_KIND = 1, IFLA_INFO_DATA = 2 };  // in IFLA_LINKINFO
+// In IFLA_INFO_DATA, by kind
+enum { IFLA_VLAN_ID = 1, IFLA_VLAN_PROTOCOL = 5, IFLA_MACVLAN_MODE = 1, IFLA_BOND_MODE = 1, IFLA_BOND_MIIMON = 3,
+       IFLA_BR_STP_STATE = 5, VETH_INFO_PEER = 1, LINK_DATA_MAX_ = 5 };
+enum { NDA_DST = 1, NDA_LLADDR, NDA_MAX_ = 2 };
+#define NUD_NOARP_     0x40
+#define NUD_PERMANENT_ 0x80
 enum { IFA_ADDRESS = 1, IFA_LOCAL, IFA_LABEL, IFA_BROADCAST, IFA_ANYCAST, IFA_CACHEINFO, IFA_FLAGS = 8, IFA_MAX_ = 8 };
 enum { RTA_DST = 1, RTA_SRC, RTA_IIF, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_PREFSRC, RTA_METRICS, RTA_MULTIPATH,
        RTA_FLOW = 11, RTA_CACHEINFO, RTA_TABLE = 15, RTA_VIA = 18, RTA_PREF = 20, RTA_ENCAP_TYPE, RTA_ENCAP,
@@ -36,6 +43,8 @@ enum { RTA_DST = 1, RTA_SRC, RTA_IIF, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_PR
 
 typedef struct {
     int      index, master, type, operstate;
+    int      parent;      // IFLA_LINK: a vlan's or macvlan's lower link, a veth's peer (0: none, or in another netns)
+    int      vlan_id, vlan_proto, mode, miimon, stp;  // from IFLA_INFO_DATA for those kinds (-1: not there)
     unsigned flags, mtu;
     char     name[16], kind[24];
     uint8_t  mac[32];
