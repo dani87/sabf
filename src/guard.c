@@ -127,6 +127,12 @@ static bool find_command(const char *name, const char *path_var, const char *cwd
     }
 }
 
+// For built-ins that run a program of their own (journal.c's journalctl): found with path_var (NULL:
+// the default), into out (PATH_MAX)
+bool find_program(const char *name, const char *path_var, char *out) {
+    return find_command(name, path_var, NULL, out);
+}
+
 // ---- permissions ----
 
 static void check_path(SabfState *S, int kind, const char *path, bool follow, int line) {
@@ -222,11 +228,16 @@ void guard_fw_conntrack(SabfState *S, int line) {
 }
 
 // --allow-sys=item, or --allow-sys without items; what says what was refused ("read network state")
-void guard_sys(SabfState *S, const char *item, const char *what, int line) {
+bool guard_sys_allowed(SabfState *S, const char *item) {
     Guard *G = &S->guard;
-    if (!G->restricted || G->all[GUARD_SYS]) return;
+    if (!G->restricted || G->all[GUARD_SYS]) return true;
     for (const char *p = G->items[GUARD_SYS]; p && p < G->items[GUARD_SYS] + G->items_len[GUARD_SYS]; p += strlen(p) + 1)
-        if (strcmp(p, item) == 0) return;
+        if (strcmp(p, item) == 0) return true;
+    return false;
+}
+
+void guard_sys(SabfState *S, const char *item, const char *what, int line) {
+    if (guard_sys_allowed(S, item)) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s (see --allow-sys=%s)", what, item);
 }
 
@@ -347,8 +358,8 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         return SABF_OK;
     }
     if (what == GUARD_SYS) {
-        if (strcmp(item, "net") != 0 && strcmp(item, "systemd") != 0) {
-            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net, systemd)", item);
+        if (strcmp(item, "net") != 0 && strcmp(item, "systemd") != 0 && strcmp(item, "journal") != 0) {
+            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net, systemd, journal)", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, item)) {

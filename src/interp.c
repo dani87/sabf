@@ -2278,6 +2278,7 @@ void define_builtins(SabfState *S) {
     define_time(S);
     define_net(S);
     define_systemd(S);
+    define_journal(S);
     define_args(S);
     define_fw(S);
     define_window(S);

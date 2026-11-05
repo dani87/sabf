@@ -1,0 +1,5 @@
+{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1700000001000000","_BOOT_ID":"0123456789abcdef0123456789abcdef","_HOSTNAME":"web1","PRIORITY":"6","_PID":"1","_COMM":"systemd","SYSLOG_IDENTIFIER":"systemd","_SYSTEMD_UNIT":"init.scope","UNIT":"nginx.service","MESSAGE":"Started nginx.service - A web server."}
+{"__CURSOR":"c2","__REALTIME_TIMESTAMP":"1700000002500000","_HOSTNAME":"web1","_PID":"812","_COMM":"nginx","_SYSTEMD_UNIT":"nginx.service","PRIORITY":"3","MESSAGE":"bind() to 0.0.0.0:80 failed (98: Address already in use)","TAG":["a","b"]}
+
+{"__CURSOR":"c3","__REALTIME_TIMESTAMP":"1700000003000000","MESSAGE":[104,105,255,10,116,119,111],"BLOB":[0,1,2],"MIXED":["x",[255]]}
+{"__CURSOR":"c4","__REALTIME_TIMESTAMP":"1700000004000001","_SYSTEMD_USER_UNIT":"app.service","_SYSTEMD_UNIT":"user@1000.service","SYSLOG_IDENTIFIER":"app","SYSLOG_PID":"4242","MESSAGE":"user unit says hi","BIG":null}

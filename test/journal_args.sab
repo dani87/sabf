@@ -1,0 +1,44 @@
+# Bad arguments to journal.read, journal.follow and journal.send are errors before anything runs.
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: journal.read(unit=5))  # TypeError
+check(lambda: journal.read(unit=["nginx", 5]))  # TypeError
+check(lambda: journal.read(unit="ng inx"))  # ValueError
+check(lambda: journal.read(since=true))  # TypeError
+check(lambda: journal.read(since=-5))  # ValueError
+check(lambda: journal.read(until=""))  # ValueError
+check(lambda: journal.read(priority=8))  # ValueError
+check(lambda: journal.read(priority="loud"))  # ValueError
+check(lambda: journal.read(priority=2.5))  # TypeError
+check(lambda: journal.read(grep=5))  # TypeError
+check(lambda: journal.read(grep="("))  # ValueError: a bad pattern
+check(lambda: journal.read(lines=-1))  # ValueError
+check(lambda: journal.read(lines="5"))  # TypeError
+check(lambda: journal.read(boot="abc"))  # ValueError
+check(lambda: journal.read(boot=1.5))  # TypeError
+check(lambda: journal.read(user=1))  # TypeError
+check(lambda: journal.read(match=["_PID=1"]))  # TypeError
+check(lambda: journal.read(match={"pid": 1}))  # ValueError: field names are capitals
+check(lambda: journal.read(match={"_PID": []}))  # ValueError
+check(lambda: journal.read(match={"_PID": 1.5}))  # TypeError
+check(lambda: journal.read(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))  # TypeError: too many
+check(lambda: journal.follow(until="today"))  # TypeError: follow has no until
+check(lambda: journal.follow(timeout=0))  # ValueError
+check(lambda: journal.follow(timeout="1s"))  # TypeError
+check(lambda: journal.send())  # TypeError
+check(lambda: journal.send(42))  # TypeError
+check(lambda: journal.send("x", priority="loud"))  # ValueError
+check(lambda: journal.send("x", fields=[1]))  # TypeError
+check(lambda: journal.send("x", fields={"lower": 1}))  # ValueError
+check(lambda: journal.send("x", fields={"_PID": 1}))  # ValueError: trusted fields are journald's
+check(lambda: journal.send("x", fields={"MESSAGE": "y"}))  # ValueError
+check(lambda: journal.send("x", fields={"PRIORITY": 3}))  # ValueError
+check(lambda: journal.send("x", fields={"A": {}}))  # TypeError
+
+# without journalctl
+env["PATH"] = "/nonexistent"
+check(lambda: journal.read())  # OSError

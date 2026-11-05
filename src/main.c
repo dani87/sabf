@@ -50,7 +50,7 @@ static const char usage[] =
     "  --allow-net[=HOSTS]  hosts (host or host:port) that net.tcp_check and net.resolve may reach\n"
     "  --allow-fw[=TABLES]  firewall tables (name, or family:name) that fw.apply may change\n"
     "  --allow-sys[=ITEMS]  system state the script may read: net (links, addresses, routes, sockets),\n"
-    "                       systemd (units)\n"
+    "                       systemd (units), journal (journal.read, journal.follow)\n"
     "  --allow-netcfg[=LINKS] network links that may be made, deleted or changed (settings, addresses,\n"
     "                       routes, neighbors)\n"
     "  --allow-systemd[=UNITS] systemd units that may be started, stopped, enabled, ... (without a\n"

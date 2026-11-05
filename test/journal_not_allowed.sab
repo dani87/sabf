@@ -1,0 +1,11 @@
+# flags: --allow-sys=net
+# In allow-list mode, reading the journal needs --allow-sys=journal (journal.send needs nothing).
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: journal.read("nginx"))  # NotAllowedError
+check(lambda: journal.follow())  # NotAllowedError
+check(lambda: journal.read(priority=9))  # ValueError: arguments are checked first

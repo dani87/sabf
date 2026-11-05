@@ -31,13 +31,15 @@ true
 true
 true
 systemd.start(): starting sabf-fail.service failed: exit-code
-sabf-fail.service failed exit-code
+sabf-fail.service failed exit-code true
 ["failed", "failed", "static"]
 false
 CommandError: systemd.restart(): restarting sabf-fail.service failed: exit-code
 systemd.start(): starting sabf-dep.service failed: a dependency failed
 sabf-dep.service dependency nil
 ["inactive", "dead", "static"]
+systemd.start(): starting sabf-log.service failed: exit-code (last log: bind: Address already in use)
+["Starting sabf-log.service...", "starting", "bind: Address already in use", "Failed to start sabf-log.service."]
 CommandError: systemd.start(): Unit nope.service not found.
 CommandError: systemd.stop(): Unit nope.service not found.
 true
@@ -64,8 +66,9 @@ false
 ["inactive", "dead", "static"]
 CommandError: systemd.mask(): File /etc/systemd/system/sabf-ok.service already exists.
 {"name": "sabf-fail.service", "description": "sabf-fail.service", "load": "loaded", "active": "failed", "sub": "failed"}
+{"name": "sabf-log.service", "description": "sabf-log.service", "load": "loaded", "active": "failed", "sub": "failed"}
 {"name": "sabf-ok.service", "description": "SABF test", "load": "loaded", "active": "active", "sub": "running"}
 ["sabf-fail.service", "sabf-ok.service"]
-["sabf-fail.service"]
-["sabf-fail.service", "sabf-ok.service"]
+["sabf-fail.service", "sabf-log.service"]
+["sabf-fail.service", "sabf-log.service", "sabf-ok.service"]
 true []

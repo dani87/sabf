@@ -1,0 +1,3 @@
+NotAllowedError: Not allowed to read the journal (see --allow-sys=journal)
+NotAllowedError: Not allowed to read the journal (see --allow-sys=journal)
+ValueError: journal.read(): priority must be from 0 (emerg) to 7 (debug)

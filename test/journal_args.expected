@@ -1,0 +1,34 @@
+TypeError: journal.read(): unit takes a name or a list of them, not int
+TypeError: journal.read(): unit takes a name or a list of them, not int
+ValueError: journal.read(): "ng inx": a unit name has only letters, digits and : - _ . \ @
+TypeError: journal.read(): since takes a time, seconds ago (1h) or journalctl's syntax ("today"), not bool
+ValueError: journal.read(): since takes seconds ago, 0 or more
+ValueError: journal.read(): until can't be an empty string
+ValueError: journal.read(): priority must be from 0 (emerg) to 7 (debug)
+ValueError: journal.read(): "loud" isn't a level (emerg alert crit err warning notice info debug)
+TypeError: journal.read(): priority takes a level ("err") or 0 to 7, not float
+TypeError: journal.read(): grep: the pattern must be a string, bytes or a pattern, not int
+ValueError: re: missing ), unterminated subpattern at position 0 in "("
+ValueError: journal.read(): lines must be 0 or more
+TypeError: journal.read(): lines takes an int, not string
+ValueError: journal.read(): boot takes a boot ID (32 hex digits), not "abc"
+TypeError: journal.read(): boot takes true (this boot), an offset (-1: the one before) or a boot ID, not float
+TypeError: journal.read(): user takes true or false, not int
+TypeError: journal.read(): match takes a dict of fields ({"_PID": 1}), not list
+ValueError: journal.read(): match keys are journal field names (capital letters, digits and _)
+ValueError: journal.read(): match["_PID"] is an empty list
+TypeError: journal.read(): match values are strings, ints or lists of them, not float
+TypeError: journal.read() takes 0 to 9 arguments, got 10
+TypeError: journal.follow() got an unexpected keyword argument 'until'
+ValueError: journal.follow(): timeout must be more than 0
+TypeError: journal.follow(): timeout takes seconds (timeout=10m), not string
+TypeError: journal.send() takes 1 to 3 arguments, got 0
+TypeError: journal.send() takes the message as a string, not int
+ValueError: journal.send(): "loud" isn't a level (emerg alert crit err warning notice info debug)
+TypeError: journal.send(): fields takes a dict ({"ORDER_ID": 42}), not list
+ValueError: journal.send(): field names are capital letters, digits and _, not starting with _ or a digit
+ValueError: journal.send(): field names are capital letters, digits and _, not starting with _ or a digit
+ValueError: journal.send(): give the message as an argument, not in fields
+ValueError: journal.send(): give priority as an argument, not in fields
+TypeError: journal.send(): fields["A"] must be a string, bytes, a number or a list of them, not dict
+OSError: journal.read(): there's no journalctl here (is systemd's journal installed?)

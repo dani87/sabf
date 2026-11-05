@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for journalctl in test/journal_fake.sab: prints an entry whose MESSAGE is its arguments, then the
+# entries in entries.json next to it; with --follow it then waits, until the stream's timeout or close()
+dir=$(dirname "$0")
+case " $* " in
+*" FAIL=1 "*) echo "Hint: something" >&2; echo "Failed to add match 'FAIL=1': Invalid argument" >&2; exit 1 ;;
+esac
+printf '{"__CURSOR":"args","__REALTIME_TIMESTAMP":"1700000000000000","PRIORITY":"7","MESSAGE":"%s"}\n' "$*"
+cat "$dir/entries.json"
+case " $* " in
+*" --follow "*) exec sleep 30 ;;
+esac

@@ -725,6 +725,7 @@ ObjStream *new_stream(SabfState *S, const char *name) {
     s->next = NULL;
     s->close = NULL;
     s->data = NULL;
+    s->keep = make_nil();
     return s;
 }
 
