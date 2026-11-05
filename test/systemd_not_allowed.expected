@@ -1,0 +1,7 @@
+NotAllowedError: Not allowed to read systemd units (see --allow-sys=systemd)
+NotAllowedError: Not allowed to read systemd units (see --allow-sys=systemd)
+NotAllowedError: Not allowed to change systemd unit sshd.service (see --allow-systemd)
+NotAllowedError: Not allowed to change systemd unit app@2.service (see --allow-systemd)
+NotAllowedError: Not allowed to change systemd unit backup.service (see --allow-systemd)
+NotAllowedError: Not allowed to reload systemd (see --allow-systemd)
+NotAllowedError: Not allowed to change systemd unit nope.service (see --allow-systemd)

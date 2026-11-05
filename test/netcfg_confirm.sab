@@ -21,11 +21,16 @@ def check(f):  # musl's strerror says "Network unreachable", glibc's "Network is
     except Error as e:
         print(e.kind.name + ":", str(e).replace("Network unreachable", "Network is unreachable"))
 
-# the kernel gives a link a queue when it first goes up, and lists routes in hash order
+# the kernel gives a link a queue when it first goes up, and lists routes in hash order; what it adds by
+# itself once a link or address is ready, at a moment of its own, is left out: IPv6 link-local addresses and
+# their routes, local routes, "tentative" while duplicate detection runs
+kernel_routes = r"^(local [0-9a-f]*:[0-9a-f:]* |fe80::/64 |multicast ff00::/8 )"
 def state():
     out = [run("ip", "-d", "-br", "link").out, run("ip", "addr").out, run("ip", "route", "show", "table", "all").out]
-    return [re.sub(r" qdisc \S+", "", out[0]), re.sub(r" qdisc \S+", "", out[1]),
-            "\n".join(sorted(out[2].splitlines())) + "\n"]
+    addrs = re.sub(r"\n    inet6 \S+ scope link( tentative)? proto kernel_ll *\n[^\n]*", "", out[1])
+    routes = [r for r in out[2].splitlines() if not re.match(kernel_routes, r)]
+    return [re.sub(r" qdisc \S+", "", out[0]), re.sub(r" qdisc \S+", "", addrs).replace(" tentative", ""),
+            "\n".join(sorted(routes)) + "\n"]
 
 def same(was):
     now = state()
@@ -44,7 +49,8 @@ print(net.route_add("10.6.0.0/16", type="unreachable"))  # true: joins, with the
 print(net.route_del("10.7.0.0/16"))  # true
 print(net.route_add("fd09::/64", gateway="fe80::1", link="d2", metric=7))  # true: replaces the one on d0
 print(state() == before)  # false
-sleep(2.5)
+wait_for(lambda: state() == before, timeout=15s, interval=0.25s, what="the rollback")  # after the 1s deadline
+sleep(0.25)  # the watcher writes its outcome once the rollback is done
 print(same(before))  # true
 check(lambda: net.confirm())  # TimeoutError: wasn't confirmed within 1s
 print(net.confirm())  # false

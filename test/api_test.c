@@ -142,7 +142,12 @@ static void test_permissions(void) {
     CHECK(sabf_allow(S, SABF_ALLOW_NETCFG, "eth1") == SABF_OK);
     CHECK(sabf_run(S, "net.link_set(\"eth0\", up=true)") == SABF_ERROR);
     CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to change network link eth0 (see --allow-netcfg) on line 1") == 0);
-    CHECK(sabf_allow(S, 8, NULL) == SABF_ERROR);
+    CHECK(sabf_allow(S, SABF_ALLOW_SYSTEMD, "bad name") == SABF_ERROR);
+    CHECK(sabf_allow(S, SABF_ALLOW_SYSTEMD, "nginx") == SABF_OK);
+    CHECK(sabf_run(S, "systemd.start(\"sshd\")") == SABF_ERROR);
+    CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to change systemd unit sshd.service (see --allow-systemd) "
+                                "on line 1") == 0);
+    CHECK(sabf_allow(S, 9, NULL) == SABF_ERROR);
     sabf_free(S);
 }
 

@@ -1,0 +1,71 @@
+nil
+name sabf-ok.service
+description SABF test
+load loaded
+active inactive
+sub dead
+enabled disabled
+since nil
+path /etc/systemd/system/sabf-ok.service
+result success
+pid nil
+restarts 0
+nil
+nil
+sabf-ok.service
+nil nil
+active
+true
+false
+active running true true true
+true
+true 0
+true
+CommandError: systemd.reload(): Job type reload is not applicable for unit sabf-ok.service.
+true
+true
+false
+false
+CommandError: systemd.reload(): reloading sabf-reload.service failed: it isn't active
+true
+true
+true
+systemd.start(): starting sabf-fail.service failed: exit-code
+sabf-fail.service failed exit-code
+["failed", "failed", "static"]
+false
+CommandError: systemd.restart(): restarting sabf-fail.service failed: exit-code
+systemd.start(): starting sabf-dep.service failed: a dependency failed
+sabf-dep.service dependency nil
+["inactive", "dead", "static"]
+CommandError: systemd.start(): Unit nope.service not found.
+CommandError: systemd.stop(): Unit nope.service not found.
+true
+false
+["inactive", "dead", "enabled"]
+/etc/systemd/system/sabf-ok.service
+true
+false
+true
+["active", "running", "enabled"]
+false
+true
+["inactive", "dead", "disabled"]
+false
+ValueError: systemd.enable(): sabf-fail.service has no [Install] section, so it can't be enabled
+CommandError: systemd.enable(): nope.service: No such file or directory
+true
+false
+["inactive", "dead", "masked"]
+CommandError: systemd.start(): Unit sabf-reload.service is masked.
+CommandError: systemd.enable(): Unit file sabf-reload.service is masked.
+true
+false
+["inactive", "dead", "static"]
+CommandError: systemd.mask(): File /etc/systemd/system/sabf-ok.service already exists.
+{"name": "sabf-fail.service", "description": "sabf-fail.service", "load": "loaded", "active": "failed", "sub": "failed"}
+{"name": "sabf-ok.service", "description": "SABF test", "load": "loaded", "active": "active", "sub": "running"}
+["sabf-fail.service", "sabf-ok.service"]
+["sabf-fail.service"]
+["sabf-fail.service", "sabf-ok.service"]
+true []

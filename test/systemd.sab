@@ -1,0 +1,115 @@
+# needs: systemd
+# systemd.unit / units read units over D-Bus; start stop restart reload try_restart reload_or_restart wait for
+# their job and raise CommandError if it fails; enable disable mask unmask change unit files and reload
+# systemd. Each change returns whether it changed anything. (Runs as root in a throwaway systemd container:
+# it writes unit files to /etc/systemd/system and /run/systemd/system.)
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def state(name):
+    u = systemd.unit(name)
+    return [u["active"], u["sub"], u["enabled"]]
+
+d = "/etc/systemd/system/"
+fs.write(d + "sabf-ok.service", "[Unit]\nDescription=SABF test\n[Service]\nExecStart=/bin/sleep infinity\n" +
+         "[Install]\nWantedBy=multi-user.target\n")
+fs.write(d + "sabf-fail.service", "[Service]\nType=oneshot\nExecStart=/bin/false\n")
+fs.write("/run/systemd/system/sabf-reload.service", "[Service]\nExecStart=/bin/sleep infinity\nExecReload=/bin/true\n")
+fs.write(d + "sabf-dep.service", "[Unit]\nRequires=sabf-fail.service\nAfter=sabf-fail.service\n" +
+         "[Service]\nExecStart=/bin/sleep infinity\n")
+print(systemd.daemon_reload())  # nil
+
+# reading
+u = systemd.unit("sabf-ok")
+for k in ["name", "description", "load", "active", "sub", "enabled", "since", "path", "result", "pid", "restarts"]:
+    print(k, u[k])
+print(u["memory"])  # nil: not running
+print(systemd.unit("nope"))  # nil
+print(systemd.unit("sabf-ok.service")["name"])  # sabf-ok.service
+print(systemd.unit("multi-user.target")["result"], systemd.unit("multi-user.target")["pid"])  # nil nil
+print(systemd.unit("-.mount")["active"])  # active
+
+# jobs
+check(lambda: systemd.start("sabf-ok"))  # true
+check(lambda: systemd.start("sabf-ok"))  # false: running already
+u = systemd.unit("sabf-ok")
+print(u["active"], u["sub"], u["pid"] > 0, u["memory"] > 0, u["since"] <= time.now())
+pid = u["pid"]
+check(lambda: systemd.restart("sabf-ok"))  # true
+print(systemd.unit("sabf-ok")["pid"] != pid, systemd.unit("sabf-ok")["restarts"])  # true 0: restarts counts automatic ones
+check(lambda: systemd.try_restart("sabf-ok"))  # true
+check(lambda: systemd.reload("sabf-ok"))  # CommandError: no ExecReload
+check(lambda: systemd.reload_or_restart("sabf-ok"))  # true
+check(lambda: systemd.stop("sabf-ok"))  # true
+check(lambda: systemd.stop("sabf-ok"))  # false
+check(lambda: systemd.try_restart("sabf-ok"))  # false: not running
+check(lambda: systemd.reload("sabf-reload"))  # CommandError: not active
+check(lambda: systemd.start("sabf-reload"))  # true
+check(lambda: systemd.reload("sabf-reload"))  # true
+check(lambda: systemd.stop("sabf-reload"))  # true
+
+# a job that fails
+try:
+    systemd.start("sabf-fail")
+except CommandError as e:
+    print(e)
+    print(e.unit, e.job, e.result)
+print(state("sabf-fail"))  # failed
+check(lambda: systemd.stop("sabf-fail"))  # false: failed is stopped
+check(lambda: systemd.restart("sabf-fail"))  # CommandError
+try:
+    systemd.start("sabf-dep")
+except CommandError as e:
+    print(e)
+    print(e.unit, e.job, e.result)
+print(state("sabf-dep"))  # inactive dead static
+check(lambda: systemd.start("nope"))  # CommandError: not found
+check(lambda: systemd.stop("nope"))  # CommandError: not found
+
+# unit files
+check(lambda: systemd.enable("sabf-ok"))  # true
+check(lambda: systemd.enable("sabf-ok"))  # false
+print(state("sabf-ok"))  # inactive dead enabled
+print(fs.readlink(d + "multi-user.target.wants/sabf-ok.service"))
+check(lambda: systemd.disable("sabf-ok"))  # true
+check(lambda: systemd.disable("sabf-ok"))  # false
+check(lambda: systemd.enable("sabf-ok", now=true))  # true: enabled and started
+print(state("sabf-ok"))  # active running enabled
+check(lambda: systemd.enable("sabf-ok", now=true))  # false
+check(lambda: systemd.disable("sabf-ok", now=true))  # true: disabled and stopped
+print(state("sabf-ok"))  # inactive dead disabled
+check(lambda: systemd.disable("sabf-ok", now=true))  # false
+check(lambda: systemd.enable("sabf-fail"))  # ValueError: no [Install]
+check(lambda: systemd.enable("nope"))  # CommandError: no such unit file
+check(lambda: systemd.mask("sabf-reload"))  # true
+check(lambda: systemd.mask("sabf-reload"))  # false
+print(state("sabf-reload"))  # inactive dead masked
+check(lambda: systemd.start("sabf-reload"))  # CommandError: masked
+check(lambda: systemd.enable("sabf-reload"))  # CommandError: masked
+check(lambda: systemd.unmask("sabf-reload"))  # true
+check(lambda: systemd.unmask("sabf-reload"))  # false
+print(state("sabf-reload"))  # inactive dead static
+check(lambda: systemd.mask("sabf-ok"))  # CommandError: its unit file in /etc is in the way
+
+# listing (systemd unloads inactive units it doesn't need, so only these are sure to be listed)
+systemd.start("sabf-ok")
+for u in systemd.units("sabf-*", state=["active", "failed"]):
+    print(u)
+print([u["name"] for u in systemd.units(["sabf-ok", "sabf-fail"])])
+print([u["name"] for u in systemd.units("sabf-*", state="failed")])
+print([u["name"] for u in systemd.units(state=["running", "failed"]) if u["name"].startswith("sabf-")])
+print(len(systemd.units()) > 20, systemd.units("nope*"))
+systemd.stop("sabf-ok")
+
+# clean up, so the test can run again
+for name in ["sabf-ok", "sabf-reload"]:
+    systemd.stop(name)
+fs.rm(d + "sabf-ok.service")
+fs.rm(d + "sabf-fail.service")
+fs.rm(d + "sabf-dep.service")
+fs.rm("/run/systemd/system/sabf-reload.service")
+systemd.daemon_reload()
+run("systemctl", "reset-failed")

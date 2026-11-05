@@ -30,6 +30,7 @@
 #define SCOPE_LINK       253
 #define SCOPE_HOST       254
 #define PROTO_KERNEL     2
+#define TABLE_LOCAL      255
 #define PROTO_BOOT       3
 #define RTN_UNICAST_     1
 #define IFA_F_TEMPORARY_ 0x01   // for IPv6; IFA_F_SECONDARY for IPv4
@@ -804,6 +805,7 @@ typedef struct {
     int     family, prefix, index;
     uint8_t local[16], peer[16];
     bool    temporary;
+    bool    kernel;   // made by the kernel (IFA_PROTO kernel_lo, kernel_ra or kernel_ll; Linux 6.3+)
 } AddrKey;
 
 static bool addr_key(const uint8_t *m, size_t len, AddrKey *k) {
@@ -822,6 +824,7 @@ static bool addr_key(const uint8_t *m, size_t len, AddrKey *k) {
     memcpy(k->peer, at[IFA_ADDRESS] && al[IFA_ADDRESS] >= n ? at[IFA_ADDRESS] : local, n);
     uint32_t flags = at[IFA_FLAGS] && al[IFA_FLAGS] >= 4 ? u32_at(at[IFA_FLAGS]) : m[2];
     k->temporary = k->family == 10 && (flags & IFA_F_TEMPORARY_);
+    k->kernel = at[IFA_PROTO] && al[IFA_PROTO] >= 1 && at[IFA_PROTO][0] >= 1 && at[IFA_PROTO][0] <= 3;
     return true;
 }
 
@@ -1188,7 +1191,7 @@ static void on_save_addr(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size
     Watch *w = ctx;
     AddrKey k;
     int at;
-    if (!addr_key(m, len, &k) || k.temporary || (at = touched_at(w, k.index)) < (int)w->newfrom) return;
+    if (!addr_key(m, len, &k) || k.temporary || k.kernel || (at = touched_at(w, k.index)) < (int)w->newfrom) return;
     uint8_t out[ADDR_MAX];
     size_t n = canon_addr(m, len, out);
     if (n) save(S, &w->addrs, &w->alen, &w->acap, out, n, line);
@@ -1213,6 +1216,9 @@ static void on_save_route(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, siz
     (void)nl;
     Watch *w = ctx;
     if (!route_touched(w, m, len, true)) return;
+    // IPv6 local routes come with an address once duplicate detection is done, at metric 0, which a route
+    // added from outside can't have (the kernel makes it 1024): adding one back would race the kernel
+    if (m[0] == 10 && m[4] == TABLE_LOCAL && m[5] == PROTO_KERNEL) return;
     uint8_t out[CANON_MAX + 4];
     size_t n = canon_route(m, len, out, false);
     if (n) save(S, &w->routes, &w->rlen, &w->rcap, out, n, line);
@@ -1557,7 +1563,7 @@ static void on_current_neigh(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, 
 static void on_current_addr(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
     Watch *w = ctx;
     AddrKey k;
-    if (!addr_key(m, len, &k) || k.temporary || touched_at(w, k.index) < 0) return;
+    if (!addr_key(m, len, &k) || k.temporary || k.kernel || touched_at(w, k.index) < 0) return;
     uint8_t out[ADDR_MAX];
     size_t n = canon_addr(m, len, out);
     if (n) save(S, &nl->data, &nl->dlen, &nl->dcap, out, n, line);
@@ -1617,7 +1623,9 @@ static void restore_v4_order(Watch *w, int index, char *problem, size_t size) {
 // Deletes the links the change made, makes the deleted ones again, then puts the touched links back as
 // saved: their settings, addresses, permanent neighbors and the routes through them (deleting what wasn't
 // there first). Routes the kernel makes itself (proto kernel) come and go with the addresses and the
-// links' state, so they're never deleted, and adding one back is best effort.
+// links' state, so they're never deleted, and adding one back is best effort (IPv6 local ones aren't
+// saved at all). Addresses the kernel makes itself (link-local, from router advertisements, loopback)
+// are left to it: neither saved nor deleted.
 static void do_rollback(Watch *w, void *arg) {
     (void)arg;
     SabfState *S = w->S;

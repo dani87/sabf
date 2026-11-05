@@ -1,0 +1,29 @@
+["inactive", "dead", "disabled"]
+true
+false
+false
+true
+true
+false
+true
+false
+nil
+["inactive", "dead", "disabled"]
+false
+ValueError: systemd.enable(): systemd-journald.service has no [Install] section, so it can't be enabled
+CommandError: systemd.start(): Unit nope.service not found.
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":16,"action":"run","args":["sh","-c","printf '[Service]\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/sabf-dry.service && systemctl daemon-reload"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":19,"action":"systemd.start","args":["sabf-dry.service"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":20,"action":"systemd.stop","args":["sabf-dry.service","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":21,"action":"systemd.try_restart","args":["sabf-dry.service","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":22,"action":"systemd.restart","args":["sabf-dry.service"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":23,"action":"systemd.enable","args":["sabf-dry.service","now=true"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":24,"action":"systemd.disable","args":["sabf-dry.service","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":25,"action":"systemd.mask","args":["sabf-dry.service"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":26,"action":"systemd.unmask","args":["sabf-dry.service","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":27,"action":"systemd.daemon_reload","args":[],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":29,"action":"systemd.start","args":["systemd-journald.service","unchanged"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":30,"action":"systemd.enable","args":["systemd-journald.service"],"error":"ValueError: systemd.enable(): systemd-journald.service has no [Install] section, so it can't be enabled","ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":31,"action":"systemd.start","args":["nope.service"],"error":"CommandError: systemd.start(): Unit nope.service not found.","ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/systemd_dry_run.sab","line":32,"action":"run","args":["rm","/etc/systemd/system/sabf-dry.service"],"code":0,"ms":0}

@@ -30,7 +30,7 @@
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
-static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys", "netcfg"};
+static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys", "netcfg", "systemd"};
 
 // ---- paths ----
 
@@ -242,6 +242,18 @@ void guard_netcfg(SabfState *S, const char *link, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change network link %.100s (see --allow-netcfg)", link);
 }
 
+// --allow-systemd=unit, or --allow-systemd without items; unit NULL is a change to systemd itself
+// (daemon_reload), which only the blanket form allows
+void guard_systemd(SabfState *S, const char *unit, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_SYSTEMD]) return;
+    if (!unit) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to reload systemd (see --allow-systemd)");
+    for (const char *p = G->items[GUARD_SYSTEMD]; p && p < G->items[GUARD_SYSTEMD] + G->items_len[GUARD_SYSTEMD];
+         p += strlen(p) + 1)
+        if (strcmp(p, unit) == 0) return;
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change systemd unit %.260s (see --allow-systemd)", unit);
+}
+
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
 static bool parse_net_item(const char *item, char *out, size_t size) {
     const char *colon = strrchr(item, ':');
@@ -335,11 +347,24 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         return SABF_OK;
     }
     if (what == GUARD_SYS) {
-        if (strcmp(item, "net") != 0) {
-            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net)", item);
+        if (strcmp(item, "net") != 0 && strcmp(item, "systemd") != 0) {
+            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net, systemd)", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, item)) {
+            snprintf(S->error, sizeof(S->error), "Out of memory");
+            return SABF_ERROR;
+        }
+        return SABF_OK;
+    }
+    if (what == GUARD_SYSTEMD) {  // a unit name, as systemd takes it ("nginx" is nginx.service)
+        char unit[256];
+        const char *bad = systemd_unit_name(item, false, unit);
+        if (bad) {
+            snprintf(S->error, sizeof(S->error), "--allow-systemd: \"%.200s\": %s", item, bad);
+            return SABF_ERROR;
+        }
+        if (!add_item(G, what, unit)) {
             snprintf(S->error, sizeof(S->error), "Out of memory");
             return SABF_ERROR;
         }

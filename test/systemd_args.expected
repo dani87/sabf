@@ -1,0 +1,19 @@
+TypeError: systemd.unit() takes a unit name, not int
+ValueError: systemd.unit(): "": an empty unit name
+ValueError: systemd.unit(): "nginx service": a unit name has only letters, digits and : - _ . \ @
+ValueError: systemd.unit(): ".service": a unit name can't start with . or @
+ValueError: systemd.unit(): "@x.service": a unit name can't start with . or @
+ValueError: systemd.unit(): "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": a unit name has at most 255 characters
+TypeError: systemd.unit(): user must be true or false
+TypeError: systemd.unit() takes 1 argument(s), got 0
+TypeError: systemd.unit() takes 1 argument(s), got 2
+TypeError: systemd.units(): pattern takes a string or a list of them, not int
+TypeError: systemd.units(): pattern takes a string or a list of them, not int
+ValueError: systemd.units(): "bad name": a unit name has only letters, digits and : - _ . \ @
+ValueError: systemd.units(): "Running" isn't a unit state (active, failed, running, ...)
+ValueError: systemd.units(): at most 32 states
+ValueError: systemd.start(): "x*": a unit name has only letters, digits and : - _ . \ @
+TypeError: systemd.start() got an unexpected keyword argument 'now'
+TypeError: systemd.enable(): now must be true or false
+TypeError: systemd.stop() takes a unit name, not nil
+TypeError: systemd.daemon_reload() takes 0 argument(s), got 1
