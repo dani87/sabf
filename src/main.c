@@ -49,6 +49,7 @@ static const char usage[] =
     "  --allow-env[=NAMES]  environment variables the script and its commands see\n"
     "  --allow-net[=HOSTS]  hosts (host or host:port) that net.tcp_check and net.resolve may reach\n"
     "  --allow-fw[=TABLES]  firewall tables (name, or family:name) that fw.apply may change\n"
+    "  --allow-sys[=ITEMS]  system state the script may read: net (links, addresses, routes, sockets)\n"
     "\n"
     "  --fw-confirm         keep the firewall change waiting from fw.apply(confirm=...)\n"
     "  --fw-rollback        put the firewall back as it was before that change, now\n"
@@ -92,7 +93,7 @@ static bool option(const char *arg, const char *name, const char **value) {
 
 int main(int argc, char **argv) {
     static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env",
-                                         "--allow-net", "--allow-fw"};
+                                         "--allow-net", "--allow-fw", "--allow-sys"};
     SabfState *S = sabf_new();
     if (!S) {
         fprintf(stderr, "Out of memory\n");
@@ -109,7 +110,7 @@ int main(int argc, char **argv) {
             ++i;
             break;
         }
-        for (int k = 0; k < 6; ++k)
+        for (int k = 0; k < 7; ++k)
             if (option(argv[i], allow[k], &value)) what = k;
         if (what >= 0) {
             if (allow_option(S, what, value) != SABF_OK) return 1;

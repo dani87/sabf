@@ -1,0 +1,5 @@
+["lo"]
+[]
+[stderr]
+NotAllowedError: Not allowed to run "true" (see --allow-run) on line 6
+[exit 1]

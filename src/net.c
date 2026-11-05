@@ -158,6 +158,8 @@ static Value net_resolve(SabfState *S, int argc, Value *args, int line) {
 void define_net(SabfState *S) {
     static const char *const check_params[] = {"host", "port", "timeout"};
     static const char *const cidr_params[] = {NULL, "strict"};
+    static const char *const link_params[] = {"link", "family"};
+    static const char *const route_params[] = {"family", "table"};
     static const BuiltinSpec specs[] = {
         {"tcp_check", net_tcp_check, check_params, 3, false},
         {"resolve", net_resolve, NULL, 0, false},
@@ -165,6 +167,13 @@ void define_net(SabfState *S) {
         {"cidr", native_net_cidr, cidr_params, 2, false},
         {"conntrack", net_conntrack, conntrack_params, 7, true},
         {"conntrack_drop", net_conntrack_drop, conntrack_params, 8, true},
+        {"links", net_links, NULL, 0, false},
+        {"link", net_link, NULL, 0, false},
+        {"addresses", net_addresses, link_params, 2, false},
+        {"routes", net_routes, route_params, 2, false},
+        {"route_to", net_route_to, NULL, 0, false},
+        {"neighbors", net_neighbors, link_params, 2, false},
+        {"sockets", net_sockets, sockets_params, 8, true},
     };
     define_namespace(S, "net", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }
