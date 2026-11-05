@@ -1,0 +1,43 @@
+TypeError: net.link_set() takes 1 argument(s), got 0
+TypeError: net.link_set() takes a link name, not nil
+TypeError: net.link_set(): link takes a link name, not int
+ValueError: net.link_set(): no link named ""
+ValueError: net.link_set(): no link named "a-very-long-link-name"
+ValueError: net.link_set(): no link named "no/link"
+TypeError: net.link_set(): up takes true or false, not int
+ValueError: net.link_set(): mtu must be from 1 to 2147483647
+TypeError: net.link_set(): mtu takes an int, not float
+ValueError: net.link_set(): no link named "sabf-nolink"
+ValueError: net.link_set(): mac must be hex bytes like "02:00:00:00:00:01", not "02:00:00:00:00:zz"
+TypeError: net.link_set(): mac takes text like "02:00:00:00:00:01", not bytes
+TypeError: net.link_set(): master takes a link name, or false to take the link out of its master, not true
+ValueError: net.link_set(): a link name has 1 to 15 characters without /, : or spaces, not ""
+ValueError: net.link_set(): a link name has 1 to 15 characters without /, : or spaces, not "a b"
+ValueError: net.link_set(): confirm must be more than 0 and at most 1d
+ValueError: net.link_set(): confirm must be more than 0 and at most 1d
+TypeError: net.link_set(): confirm takes seconds (confirm=60s), not string
+TypeError: net.link_set() got an unexpected keyword argument 'speed'
+TypeError: net.addr_add() takes 2 argument(s), got 1
+ValueError: net.addr_add(): the prefix in "10.0.0.1/33" must be from 0 to 32
+ValueError: net.addr_add(): "10.0.0.256" is not a valid IP address
+ValueError: net.addr_add(): "eth1" is not a valid IP address
+TypeError: net.addr_add(): the address must be text like "10.0.0.1/24" or net.ip(), not int
+TypeError: net.addr_add(): the address must be text like "10.0.0.1/24" or net.ip(), not network
+ValueError: net.addr_add(): the peer isn't an IPv4 address like the address
+TypeError: net.addr_add(): peer takes an address, not int
+TypeError: net.addr_del() got an unexpected keyword argument 'peer'
+TypeError: net.route_add() takes 1 argument(s), got 0
+ValueError: net.route_add(): a unicast route needs gateway= or link=
+ValueError: net.route_add(): 10.0.0.1/8 has host bits set (the network is 10.0.0.0/8)
+ValueError: net.route_add(): "nowhere" is not a valid IP address
+ValueError: net.route_add(): the gateway isn't an IPv4 address like the destination
+ValueError: net.route_add(): src and gateway are different IP versions
+ValueError: net.route_add(): metric must be from 0 to 4294967295
+ValueError: net.route_add(): table must be "main", "local", "default" or a number, not "mine"
+ValueError: net.route_add(): table must be from 1 to 4294967295
+ValueError: net.route_add(): type must be "unicast", "blackhole", "unreachable", "prohibit" or "throw", not "anycast"
+ValueError: net.route_add(): a blackhole route takes no gateway or link
+TypeError: net.route_del() got an unexpected keyword argument 'src'
+TypeError: net.route_del(): type takes a name, not int
+false false
+TypeError: net.confirm() takes 0 argument(s), got 1

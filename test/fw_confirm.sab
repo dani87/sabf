@@ -35,13 +35,13 @@ print(fw.apply([old], confirm=60s))  # true
 print(fw.rollback())  # true
 print(live() == after)  # true
 
-# from another session: sabf --fw-confirm / --fw-rollback
+# from another session: sabf --confirm / --rollback (--fw-confirm / --fw-rollback are the older names)
 fw.apply([old], confirm=60s)
-print(run("./sabf", "--fw-confirm").out)
+print(run("./sabf", "--confirm").out)
 print(live() == before)  # true
 fw.apply([new], confirm=60s)
 print(run("./sabf", "--fw-rollback").out)
-r = run("./sabf", "--fw-confirm", check=false)
+r = run("./sabf", "--confirm", check=false)
 print(r.code, r.err)
 print(live() == before)  # true
 

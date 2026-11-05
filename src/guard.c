@@ -30,7 +30,7 @@
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
-static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys"};
+static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys", "netcfg"};
 
 // ---- paths ----
 
@@ -230,6 +230,18 @@ void guard_sys(SabfState *S, const char *item, const char *what, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s (see --allow-sys=%s)", what, item);
 }
 
+// --allow-netcfg=link, or --allow-netcfg without items; link NULL is a change that isn't on one link (a
+// blackhole route), which only the blanket form allows
+void guard_netcfg(SabfState *S, const char *link, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_NETCFG]) return;
+    if (!link) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change routes without a link (see --allow-netcfg)");
+    for (const char *p = G->items[GUARD_NETCFG]; p && p < G->items[GUARD_NETCFG] + G->items_len[GUARD_NETCFG];
+         p += strlen(p) + 1)
+        if (strcmp(p, link) == 0) return;
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to change network link %.100s (see --allow-netcfg)", link);
+}
+
 // "host", "host:port", "[v6]:port" or a bare IPv6 address, as "PORT HOST" (PORT 0 for any)
 static bool parse_net_item(const char *item, char *out, size_t size) {
     const char *colon = strrchr(item, ':');
@@ -325,6 +337,19 @@ int sabf_allow(SabfState *S, int what, const char *item) {
     if (what == GUARD_SYS) {
         if (strcmp(item, "net") != 0) {
             snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net)", item);
+            return SABF_ERROR;
+        }
+        if (!add_item(G, what, item)) {
+            snprintf(S->error, sizeof(S->error), "Out of memory");
+            return SABF_ERROR;
+        }
+        return SABF_OK;
+    }
+    if (what == GUARD_NETCFG) {  // a link name, as the kernel takes it
+        size_t n = strlen(item);
+        if (n == 0 || n > 15 || strpbrk(item, "/: \t\n\r\v\f") || strcmp(item, ".") == 0 || strcmp(item, "..") == 0) {
+            snprintf(S->error, sizeof(S->error), "--allow-netcfg: expected a link name (1 to 15 characters, no /, : or "
+                     "spaces), not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, item)) {

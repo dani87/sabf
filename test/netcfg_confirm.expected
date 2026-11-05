@@ -1,0 +1,33 @@
+true
+true
+true
+true
+true
+true
+false
+true
+TimeoutError: net.confirm(): the change from line 40 wasn't confirmed within 1s and was rolled back
+false
+true
+true
+true
+false false
+true
+true
+true
+true
+true
+Confirmed the network change.
+
+Rolled the network change back.
+
+1 sabf: no change is waiting for confirmation
+
+1280
+ValueError: net.addr_add(): a change to d2 is waiting for confirmation; net.confirm() or net.rollback() it first (or run sabf --confirm)
+false true true
+OSError: net.route_add(): can't add the route to 10.5.0.0/16 (Network is unreachable)
+false
+OSError: net.link_set(): can't set the mtu of br0 to 100000 (Invalid argument)
+false false
+true

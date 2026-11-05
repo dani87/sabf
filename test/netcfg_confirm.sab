@@ -1,0 +1,89 @@
+# needs: netns
+# confirm=: a detached process puts the links a change touched back as they were (settings, addresses,
+# routes) unless net.confirm() follows in time. Later changes join a waiting one.
+run("ip", "link", "set", "lo", "up")
+run("ip", "link", "add", "d0", "address", "02:00:00:00:00:10", "type", "dummy")
+run("ip", "link", "add", "d1", "address", "02:00:00:00:00:11", "type", "dummy")
+run("ip", "link", "add", "d2", "address", "02:00:00:00:00:12", "type", "dummy")
+run("ip", "link", "add", "br0", "address", "02:00:00:00:00:20", "type", "bridge")
+run("ip", "link", "set", "d0", "up")
+run("ip", "link", "set", "d2", "up")
+run("ip", "addr", "add", "10.1.0.1/24", "dev", "d0")
+run("ip", "addr", "add", "10.1.0.2/24", "dev", "d0")
+run("ip", "addr", "add", "fd00::1/64", "dev", "d0", "nodad")
+run("ip", "route", "add", "10.9.0.0/16", "via", "10.1.0.254")
+run("ip", "route", "add", "blackhole", "10.7.0.0/16")
+run("ip", "-6", "route", "add", "fd09::/64", "via", "fd00::fe", "metric", "7")
+
+def check(f):  # musl's strerror says "Network unreachable", glibc's "Network is unreachable"
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace("Network unreachable", "Network is unreachable"))
+
+# the kernel gives a link a queue when it first goes up, and lists routes in hash order
+def state():
+    out = [run("ip", "-d", "-br", "link").out, run("ip", "addr").out, run("ip", "route", "show", "table", "all").out]
+    return [re.sub(r" qdisc \S+", "", out[0]), re.sub(r" qdisc \S+", "", out[1]),
+            "\n".join(sorted(out[2].splitlines())) + "\n"]
+
+def same(was):
+    now = state()
+    for i in range(3):
+        if now[i] != was[i]:
+            print("now:\n" + now[i] + "was:\n" + was[i])
+    return now == was
+
+# at the deadline everything goes back, including what the kernel did by itself: taking the address away
+# took the route through it, taking d0 down flushed its IPv4 routes and its IPv6 addresses
+before = state()
+print(net.addr_del("d0", "10.1.0.1", confirm=1s))  # true
+print(net.link_set("d0", up=false, mtu=1300))  # true: joins
+print(net.link_set("d1", rename="x1", mac="02:00:00:00:00:99", master="br0", up=true))  # true: joins
+print(net.route_add("10.6.0.0/16", type="unreachable"))  # true: joins, with the routes without a link
+print(net.route_del("10.7.0.0/16"))  # true
+print(net.route_add("fd09::/64", gateway="fe80::1", link="d2", metric=7))  # true: replaces the one on d0
+print(state() == before)  # false
+sleep(2.5)
+print(same(before))  # true
+check(lambda: net.confirm())  # TimeoutError: wasn't confirmed within 1s
+print(net.confirm())  # false
+
+# confirmed in time, it stays
+print(net.link_set("d2", mtu=1400, confirm=60s))  # true
+print(net.addr_add("d2", "192.168.5.5/24"))  # true: joins
+after = state()
+print(net.confirm())  # true
+print(net.confirm(), net.rollback())  # false false
+print(same(after))  # true
+
+# rolled back now
+print(net.link_set("d2", mtu=1280, confirm=60s))  # true
+print(net.route_add("default", gateway="192.168.5.1", confirm=120s))  # true: joins, restarts the deadline
+print(net.rollback())  # true
+print(same(after))  # true
+
+# from another session: sabf --confirm / --rollback
+net.link_set("d2", mtu=1280, confirm=60s)
+print(run("./sabf", "--confirm").out)  # Confirmed the network change.
+net.link_set("d2", mtu=1500, confirm=60s)
+print(run("./sabf", "--rollback").out)  # Rolled the network change back.
+r = run("./sabf", "--confirm", check=false)
+print(r.code, r.err)  # 1 sabf: no change is waiting for confirmation
+print(net.link("d2")["mtu"])  # 1280
+
+# another run's waiting change: changes are refused until it's confirmed or rolled back
+tmp = run("mktemp", "-d").out.strip()
+fs.write(fs.join(tmp, "other.sab"), 'net.link_set("d2", up=false, confirm=60s)\n')
+run("./sabf", fs.join(tmp, "other.sab"))
+check(lambda: net.addr_add("d0", "10.1.0.3/24"))  # ValueError: a change to d2 is waiting
+print(net.link("d2")["up"], net.rollback(), net.link("d2")["up"])  # false true true
+fs.rm(tmp, recursive=true)
+
+# a change the kernel refuses leaves nothing waiting; done in part, it's rolled back
+before = state()
+check(lambda: net.route_add("10.5.0.0/16", gateway="192.168.9.1", link="d0", confirm=60s))  # OSError
+print(net.confirm())  # false
+check(lambda: net.link_set("br0", up=true, mtu=100000, confirm=60s))  # OSError: Invalid argument
+print(net.link("br0")["up"], net.confirm())  # false false
+print(same(before))  # true

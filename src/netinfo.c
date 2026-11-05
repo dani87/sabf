@@ -18,30 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
-#include "lang.h"
+#include "rtnl.h"
 
-// From the kernel's uapi headers (linux/rtnetlink.h, linux/inet_diag.h), which musl builds lack
-#define NETLINK_ROUTE_     0
-#define NETLINK_SOCK_DIAG_ 4
-#define NL_REQUEST         0x1
-#define NL_DUMP            0x300
-#define NL_ERROR           2
-#define NL_DONE            3
-#define NL_HDR             16
-#define RECV_BUFFER        65536
-
-enum { RTM_NEWLINK = 16, RTM_GETLINK = 18, RTM_NEWADDR = 20, RTM_GETADDR = 22, RTM_NEWROUTE = 24, RTM_GETROUTE = 26,
-       RTM_NEWNEIGH = 28, RTM_GETNEIGH = 30, SOCK_DIAG_BY_FAMILY = 20 };
-enum { IFLA_ADDRESS = 1, IFLA_IFNAME = 3, IFLA_MTU = 4, IFLA_MASTER = 10, IFLA_OPERSTATE = 16, IFLA_LINKINFO = 18,
-       IFLA_STATS64 = 23, IFLA_MAX_ = 23 };
-enum { IFA_ADDRESS = 1, IFA_LOCAL, IFA_LABEL, IFA_BROADCAST, IFA_ANYCAST, IFA_CACHEINFO, IFA_FLAGS = 8, IFA_MAX_ = 8 };
-enum { RTA_DST = 1, RTA_OIF = 4, RTA_GATEWAY, RTA_PRIORITY, RTA_PREFSRC, RTA_MULTIPATH = 9, RTA_TABLE = 15,
-       RTA_VIA = 18, RTA_MAX_ = 18 };
+// From the kernel's uapi headers (linux/neighbour.h, linux/inet_diag.h), which musl builds lack
 enum { NDA_DST = 1, NDA_LLADDR, NDA_MAX_ = 2 };
-#define IFF_UP_       0x1
-#define IFF_LOWER_UP_ 0x10000
-#define RTM_F_CLONED_ 0x200
 #define NUD_NOARP_    0x40
 #define NTF_ROUTER_   0x80
 #define TCP_STATE_BITS 0xffe  // TCP_ESTABLISHED (1) to TCP_CLOSING (11), without TCP_NEW_SYN_RECV
@@ -75,32 +57,6 @@ static const char *const stat_names[] = {"rx_packets", "tx_packets", "rx_bytes",
                                          "rx_dropped", "tx_dropped"};
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-typedef struct {
-    int      index, master, type, operstate;
-    unsigned flags, mtu;
-    char     name[16], kind[24];
-    uint8_t  mac[32];
-    size_t   mac_len;
-    bool     has_stats;
-    uint64_t stats[8];
-} Link;
-
-typedef struct {
-    uint32_t inode;
-    int      pid;
-} Owner;
-
-// What a call holds while it talks to the kernel; freed by with_nl's error handler too
-typedef struct {
-    int      fd;
-    uint32_t seq;
-    Link    *links;
-    size_t   nlinks, lcap;
-    Owner   *owners;  // net.sockets(processes=true): socket inodes and the processes holding them
-    size_t   nowners, ocap;
-    uint8_t  buf[RECV_BUFFER];
-} Nl;
-
 // The arguments, checked before anything is opened
 typedef struct {
     const char *fname;
@@ -116,12 +72,6 @@ typedef struct {
     uint8_t     ip[16];
 } Opts;
 
-static uint32_t u32_at(const uint8_t *p) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
-
 static const char *named(const Named *t, int n, int value) {
     for (int i = 0; i < n; ++i)
         if (t[i].value == value) return t[i].name;
@@ -130,13 +80,12 @@ static const char *named(const Named *t, int n, int value) {
 
 // ---- talking to the kernel ----
 
-static void nl_fail(SabfState *S, const char *fname, int err, int line) SABF_NORETURN;
-static void nl_fail(SabfState *S, const char *fname, int err, int line) {
+void nl_fail(SabfState *S, const char *fname, int err, int line) {
     if (err == EPERM || err == EACCES) sabf_raise(S, ERR_PERMISSION, line, "%s(): %s", fname, strerror(err));
     sabf_raise(S, ERR_OS, line, "%s(): %s", fname, strerror(err));
 }
 
-static void *grow(SabfState *S, void *p, size_t *cap, size_t n, size_t size, int line) {
+void *nl_grow(SabfState *S, void *p, size_t *cap, size_t n, size_t size, int line) {
     if (n < *cap) return p;
     size_t more = *cap ? *cap * 2 : 32;
     void *q = realloc(p, more * size);
@@ -146,7 +95,7 @@ static void *grow(SabfState *S, void *p, size_t *cap, size_t n, size_t size, int
 }
 
 // Appends attribute type with data[0..len) to msg at *used (msg has room)
-static void put_attr(uint8_t *msg, size_t *used, int type, const void *data, size_t len) {
+void put_attr(uint8_t *msg, size_t *used, int type, const void *data, size_t len) {
     uint16_t n = (uint16_t)(4 + len), t = (uint16_t)type;
     memcpy(msg + *used, &n, 2);
     memcpy(msg + *used + 2, &t, 2);
@@ -154,21 +103,41 @@ static void put_attr(uint8_t *msg, size_t *used, int type, const void *data, siz
     *used += (n + 3u) & ~3u;
 }
 
-static int nl_send(Nl *nl, int type, int flags, const uint8_t *body, size_t blen) {
-    uint8_t msg[NL_HDR + 128];
+void nl_append(SabfState *S, Nl *nl, const void *p, size_t len, int line) {
+    size_t padded = (len + 3u) & ~(size_t)3;
+    while (nl->dcap - nl->dlen < padded) {
+        size_t more = nl->dcap ? nl->dcap * 2 : 4096;
+        uint8_t *q = realloc(nl->data, more);
+        if (!q) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+        nl->data = q;
+        nl->dcap = more;
+    }
+    memcpy(nl->data + nl->dlen, p, len);
+    memset(nl->data + nl->dlen + len, 0, padded - len);
+    nl->dlen += padded;
+}
+
+int nl_send(Nl *nl, int type, int flags, const uint8_t *body, size_t blen) {
+    uint8_t hdr[NL_HDR];
     uint32_t total = (uint32_t)(NL_HDR + blen), seq = ++nl->seq;
     uint16_t t = (uint16_t)type, fl = (uint16_t)flags;
-    memset(msg, 0, NL_HDR);
-    memcpy(msg, &total, 4);
-    memcpy(msg + 4, &t, 2);
-    memcpy(msg + 6, &fl, 2);
-    memcpy(msg + 8, &seq, 4);
-    memcpy(msg + NL_HDR, body, blen);
+    memset(hdr, 0, NL_HDR);
+    memcpy(hdr, &total, 4);
+    memcpy(hdr + 4, &t, 2);
+    memcpy(hdr + 6, &fl, 2);
+    memcpy(hdr + 8, &seq, 4);
     struct sockaddr_storage addr;  // a sockaddr_nl for the kernel
     memset(&addr, 0, sizeof(addr));
     addr.ss_family = AF_NETLINK;
+    struct iovec iov[2] = {{hdr, NL_HDR}, {(void *)body, blen}};
+    struct msghdr mh;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_name = &addr;
+    mh.msg_namelen = 12;
+    mh.msg_iov = iov;
+    mh.msg_iovlen = blen ? 2 : 1;
     for (;;) {
-        if (sendto(nl->fd, msg, total, 0, (struct sockaddr *)&addr, 12) >= 0) return 0;
+        if (sendmsg(nl->fd, &mh, 0) >= 0) return 0;
         if (errno != EINTR) return errno;
     }
 }
@@ -186,13 +155,10 @@ static ssize_t nl_recv(Nl *nl) {
     }
 }
 
-typedef void (*OnMsg)(SabfState *S, Nl *nl, const Opts *o, const uint8_t *body, size_t len, int line);
-
-// Sends a request and calls fn for each reply of type want (a dump: until the end; else the first one).
-// Returns 0, or the errno the kernel or the socket gave.
-static int nl_request(SabfState *S, Nl *nl, const Opts *o, int type, bool dump, const uint8_t *body, size_t blen,
-                      int want, OnMsg fn, int line) {
-    int err = nl_send(nl, type, NL_REQUEST | (dump ? NL_DUMP : 0), body, blen);
+int nl_request(SabfState *S, Nl *nl, void *ctx, int type, int flags, const uint8_t *body, size_t blen, int want,
+               OnMsg fn, int line) {
+    bool dump = (flags & NL_DUMP) == NL_DUMP;
+    int err = nl_send(nl, type, NL_REQUEST | flags, body, blen);
     if (err) return err;
     uint32_t seq = nl->seq;
     for (;;) {
@@ -211,10 +177,11 @@ static int nl_request(SabfState *S, Nl *nl, const Opts *o, int type, bool dump, 
                 int32_t e;
                 memcpy(&e, m + NL_HDR, 4);
                 if (e) return -e;
+                if (!dump) return 0;  // the ack
                 continue;
             }
             if (mtype != want) continue;
-            fn(S, nl, o, m + NL_HDR, mlen - NL_HDR, line);
+            if (fn) fn(S, nl, ctx, m + NL_HDR, mlen - NL_HDR, line);
             if (!dump) return 0;
         }
     }
@@ -266,9 +233,15 @@ static void append_top(SabfState *S, int list_slot) {  // list.append(top of sta
     pop(S, 1);
 }
 
-static const char *link_name(const Nl *nl, int index) {
+const char *link_name(const Nl *nl, int index) {
     for (size_t i = 0; i < nl->nlinks; ++i)
         if (nl->links[i].index == index) return nl->links[i].name;
+    return NULL;
+}
+
+const Link *find_link(const Nl *nl, const char *name) {
+    for (size_t i = 0; i < nl->nlinks; ++i)
+        if (strcmp(nl->links[i].name, name) == 0) return &nl->links[i];
     return NULL;
 }
 
@@ -282,10 +255,10 @@ static void put_family(SabfState *S, int slot, int family, int line) {
 
 // ---- links ----
 
-static void on_link(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
-    (void)o;
+static void on_link(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    (void)ctx;
     if (len < 16) return;
-    nl->links = grow(S, nl->links, &nl->lcap, nl->nlinks, sizeof(Link), line);
+    nl->links = nl_grow(S, nl->links, &nl->lcap, nl->nlinks, sizeof(Link), line);
     Link *l = &nl->links[nl->nlinks];
     memset(l, 0, sizeof(*l));
     uint16_t type;
@@ -325,10 +298,11 @@ static void on_link(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_
     nl->nlinks++;
 }
 
-static void load_links(SabfState *S, Nl *nl, const Opts *o, int line) {
+void load_links(SabfState *S, Nl *nl, const char *fname, int line) {
     uint8_t ifi[16] = {0};
-    int err = nl_request(S, nl, o, RTM_GETLINK, true, ifi, sizeof(ifi), RTM_NEWLINK, on_link, line);
-    if (err) nl_fail(S, o->fname, err, line);
+    nl->nlinks = 0;
+    int err = nl_request(S, nl, NULL, RTM_GETLINK, NL_DUMP, ifi, sizeof(ifi), RTM_NEWLINK, on_link, line);
+    if (err) nl_fail(S, fname, err, line);
 }
 
 // The index of the link named by o->link (0 without one); a ValueError if there is none
@@ -370,7 +344,7 @@ static Value link_dict(SabfState *S, const Nl *nl, const Link *l, int line) {
 }
 
 static Value body_links(SabfState *S, Nl *nl, const Opts *o, int line) {
-    load_links(S, nl, o, line);
+    load_links(S, nl, o->fname, line);
     if (o->link) {  // net.link(name)
         for (size_t i = 0; i < nl->nlinks; ++i)
             if (strcmp(nl->links[i].name, o->link) == 0) return link_dict(S, nl, &nl->links[i], line);
@@ -387,7 +361,8 @@ static Value body_links(SabfState *S, Nl *nl, const Opts *o, int line) {
 
 // ---- addresses ----
 
-static void on_addr(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
+static void on_addr(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    const Opts *o = ctx;
     if (len < 8) return;
     int family = m[0], prefix = m[1], scope = m[3], index = (int)u32_at(m + 4);
     uint32_t flags = m[2];
@@ -434,11 +409,11 @@ static void on_addr(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_
 }
 
 static Value body_addresses(SabfState *S, Nl *nl, const Opts *o, int line) {
-    load_links(S, nl, o, line);
+    load_links(S, nl, o->fname, line);
     link_index(S, nl, o, line);  // a link that isn't there is an error even with no addresses
     push(S, new_list(S, 0));
     uint8_t ifa[8] = {(uint8_t)o->family};
-    int err = nl_request(S, nl, o, RTM_GETADDR, true, ifa, sizeof(ifa), RTM_NEWADDR, on_addr, line);
+    int err = nl_request(S, nl, (void *)o, RTM_GETADDR, NL_DUMP, ifa, sizeof(ifa), RTM_NEWADDR, on_addr, line);
     if (err) nl_fail(S, o->fname, err, line);
     return S->stack[--S->sp];
 }
@@ -508,7 +483,8 @@ static void route_dict(SabfState *S, const Nl *nl, const uint8_t *m, size_t len,
     put(S, d, "nexthops", line);
 }
 
-static void on_route(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
+static void on_route(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    const Opts *o = ctx;
     if (len < 12) return;
     int family = m[0];
     if ((family != 2 && family != 10) || (o->family && family != o->family)) return;
@@ -527,28 +503,28 @@ static void on_route(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size
 }
 
 static Value body_routes(SabfState *S, Nl *nl, const Opts *o, int line) {
-    load_links(S, nl, o, line);
+    load_links(S, nl, o->fname, line);
     push(S, new_list(S, 0));
     uint8_t rtm[12] = {(uint8_t)o->family};
-    int err = nl_request(S, nl, o, RTM_GETROUTE, true, rtm, sizeof(rtm), RTM_NEWROUTE, on_route, line);
+    int err = nl_request(S, nl, (void *)o, RTM_GETROUTE, NL_DUMP, rtm, sizeof(rtm), RTM_NEWROUTE, on_route, line);
     if (err) nl_fail(S, o->fname, err, line);
     return S->stack[--S->sp];
 }
 
-static void on_route_to(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
-    (void)o;
+static void on_route_to(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    (void)ctx;
     if (len >= 12) route_dict(S, nl, m, len, true, line);
 }
 
 static Value body_route_to(SabfState *S, Nl *nl, const Opts *o, int line) {
-    load_links(S, nl, o, line);
+    load_links(S, nl, o->fname, line);
     uint8_t req[12 + 4 + 16] = {0};
     size_t used = 12;
     req[0] = o->version == 4 ? 2 : 10;
     req[1] = o->version == 4 ? 32 : 128;
     put_attr(req, &used, RTA_DST, o->ip, o->version == 4 ? 4 : 16);
     int sp = S->sp;
-    int err = nl_request(S, nl, o, RTM_GETROUTE, false, req, used, RTM_NEWROUTE, on_route_to, line);
+    int err = nl_request(S, nl, (void *)o, RTM_GETROUTE, 0, req, used, RTM_NEWROUTE, on_route_to, line);
     // no route, or one that refuses: unreachable / prohibit / blackhole
     if (err == ENETUNREACH || err == EHOSTUNREACH || err == EACCES || err == EINVAL) return make_nil();
     if (err) nl_fail(S, o->fname, err, line);
@@ -557,7 +533,8 @@ static Value body_route_to(SabfState *S, Nl *nl, const Opts *o, int line) {
 
 // ---- neighbors ----
 
-static void on_neigh(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
+static void on_neigh(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    const Opts *o = ctx;
     if (len < 12) return;
     int family = m[0], index = (int)u32_at(m + 4), flags = m[10];
     uint16_t state;
@@ -587,11 +564,11 @@ static void on_neigh(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size
 }
 
 static Value body_neighbors(SabfState *S, Nl *nl, const Opts *o, int line) {
-    load_links(S, nl, o, line);
+    load_links(S, nl, o->fname, line);
     link_index(S, nl, o, line);
     push(S, new_list(S, 0));
     uint8_t ndm[12] = {(uint8_t)o->family};
-    int err = nl_request(S, nl, o, RTM_GETNEIGH, true, ndm, sizeof(ndm), RTM_NEWNEIGH, on_neigh, line);
+    int err = nl_request(S, nl, (void *)o, RTM_GETNEIGH, NL_DUMP, ndm, sizeof(ndm), RTM_NEWNEIGH, on_neigh, line);
     if (err) nl_fail(S, o->fname, err, line);
     return S->stack[--S->sp];
 }
@@ -674,7 +651,8 @@ static void put_process(SabfState *S, int slot, int pid, int line) {
 
 // inet_diag_msg: family state timer retrans, sockid {sport dport (big-endian) src[16] dst[16] if cookie[8]},
 // expires rqueue wqueue uid inode
-static void on_socket(SabfState *S, Nl *nl, const Opts *o, const uint8_t *m, size_t len, int line) {
+static void on_socket(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    const Opts *o = ctx;
     if (len < 72) return;
     int family = m[0], state = m[1];
     int sport = m[4] << 8 | m[5], dport = m[6] << 8 | m[7];
@@ -715,7 +693,7 @@ static Value body_sockets(SabfState *S, Nl *nl, const Opts *o, int line) {
             memcpy(req + 4, &o->states, 4);
             Opts each = *o;
             each.proto = protos[p];
-            int err = nl_request(S, nl, &each, SOCK_DIAG_BY_FAMILY, true, req, sizeof(req), SOCK_DIAG_BY_FAMILY,
+            int err = nl_request(S, nl, &each, SOCK_DIAG_BY_FAMILY, NL_DUMP, req, sizeof(req), SOCK_DIAG_BY_FAMILY,
                                  on_socket, line);
             if (err == ENOENT && protos[p] == 17) continue;  // no udp_diag module
             if (err) nl_fail(S, o->fname, err, line);
@@ -726,22 +704,20 @@ static Value body_sockets(SabfState *S, Nl *nl, const Opts *o, int line) {
 
 // ---- the functions ----
 
-typedef Value (*Body)(SabfState *S, Nl *nl, const Opts *o, int line);
-
 // Runs body with a netlink socket open, closing it and freeing nl on any error
-static Value with_nl(SabfState *S, const Opts *o, int proto, Body body, int line) {
-    guard_sys(S, "net", "read network state", line);
+Value nl_with(SabfState *S, const char *fname, int proto, NlBody body, void *ctx, int line) {
     Nl *nl = malloc(sizeof(Nl));
     if (!nl) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
     nl->seq = 0;
     nl->links = NULL;
     nl->owners = NULL;
-    nl->nlinks = nl->lcap = nl->nowners = nl->ocap = 0;
+    nl->data = NULL;
+    nl->nlinks = nl->lcap = nl->nowners = nl->ocap = nl->dlen = nl->dcap = 0;
     nl->fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, proto);
     if (nl->fd < 0) {
         int err = errno;
         free(nl);
-        nl_fail(S, o->fname, err, line);
+        nl_fail(S, fname, err, line);
     }
     jmp_buf on_error, *outer = S->error_jmp;
     int sp = S->sp;
@@ -752,16 +728,36 @@ static Value with_nl(SabfState *S, const Opts *o, int proto, Body body, int line
         close(nl->fd);
         free(nl->links);
         free(nl->owners);
+        free(nl->data);
         free(nl);
         sabf_rethrow(S);
     }
-    Value result = body(S, nl, o, line);
+    Value result = body(S, nl, ctx, line);
     S->error_jmp = outer;
     close(nl->fd);
     free(nl->links);
     free(nl->owners);
+    free(nl->data);
     free(nl);
     return result;
+}
+
+typedef Value (*Body)(SabfState *S, Nl *nl, const Opts *o, int line);
+typedef struct {
+    Body        body;
+    const Opts *o;
+} Call;
+
+static Value call_body(SabfState *S, Nl *nl, void *ctx, int line) {
+    Call *c = ctx;
+    return c->body(S, nl, c->o, line);
+}
+
+// Runs body with a socket of protocol proto (NETLINK_ROUTE_ or NETLINK_SOCK_DIAG_)
+static Value with_nl(SabfState *S, const Opts *o, int proto, Body body, int line) {
+    guard_sys(S, "net", "read network state", line);
+    Call c = {body, o};
+    return nl_with(S, o->fname, proto, call_body, &c, line);
 }
 
 static Value arg(int argc, Value *args, int k) {

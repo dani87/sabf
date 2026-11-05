@@ -264,7 +264,7 @@ typedef struct PoolPage PoolPage;
 #define POOL_CLASSES 32  // small-block size classes (memory.c), 16 bytes apart
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
-enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_KINDS };
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_NETCFG, GUARD_KINDS };
 typedef struct {
     bool    restricted;           // only what's allowed below is permitted
     bool    all[GUARD_KINDS];     // allowed without a list
@@ -337,6 +337,9 @@ struct SabfState {
     bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
     struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
+    int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
+    int      net_watch_line;  // the line that started it or last set its deadline
+    double   net_watch_seconds;
     struct PoolPage *pool_avail[POOL_CLASSES];  // memory.c: pages of each size class with a free block
     struct PoolPage *pool_pages;                // pool pages in use
     struct PoolPage *pool_empty;                // empty pages kept for reuse
@@ -442,6 +445,7 @@ void guard_fw(SabfState *S, const char *family, const char *name, int line);  //
 void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
 void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries
 void guard_sys(SabfState *S, const char *item, const char *what, int line);  // --allow-sys=item
+void guard_netcfg(SabfState *S, const char *link, int line);  // --allow-netcfg=link (NULL: needs all)
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
@@ -483,6 +487,31 @@ void nl_attrs(const uint8_t *p, size_t len, const uint8_t **at, size_t *alen, in
 bool net_addr_in(const ObjAddr *net, int family, const uint8_t *p);  // family 2 or 10, p the address bytes
 void net_addr_filter(SabfState *S, const char *fname, const char *what, Value v, ObjAddr *out, int line);
 int  net_port_filter(SabfState *S, const char *fname, const char *what, Value v, int line);
+// confirm.c: commit-confirmed watchers (fw.apply(confirm=), the net changes). Functions that fail leave
+// the error kind and text in err_kind / err for the caller to raise.
+typedef struct {
+    const char *kind, *noun;  // "fw" / "firewall", "net" / "network"
+    char        dir[200], sock[260], last[260];
+    ErrorKind   err_kind;
+    char        err[400];
+} Confirm;
+typedef struct {
+    // in the watcher process: put things back (deadline: the time ran out); outcome is "rolled back",
+    // "rolled back at the deadline" or "rollback failed: ..."
+    void (*rollback)(void *ctx, bool deadline, char *outcome, size_t size);
+    // in the watcher process: a command of the kind's own; writes the reply, may move *deadline; false if unknown
+    bool (*command)(void *ctx, const char *cmd, char *reply, size_t size, double *deadline);
+    const char *(*what)(void *ctx);  // what the change covers, for status
+    void (*prepare)(void *ctx);      // in the watcher process, before it closes every other fd (may be NULL)
+    void *ctx;
+    int   keep_fd;                   // an fd the watcher keeps (the audit log), or -1
+} WatchOps;
+bool confirm_init(Confirm *c, const char *kind, const char *noun, bool create);  // create: make the directory
+int  confirm_ask(Confirm *c, const char *cmd, char *answer, size_t size, bool quiet);  // 1 answered, 0 no watcher, -1 error
+int  confirm_status(Confirm *c, double *left, int *pid, char *what, size_t size, bool quiet);  // 1 pending, 0 none, -1 error
+bool confirm_outcome(const Confirm *c, int pid, char *outcome, size_t size);  // what pid's watcher wrote last; false if not it
+int  confirm_start(Confirm *c, double seconds, const WatchOps *ops);  // the watcher's pid, or -1
+
 // netinfo.c: reading network state over rtnetlink and sock_diag
 Value net_links(SabfState *S, int argc, Value *args, int line);
 Value net_link(SabfState *S, int argc, Value *args, int line);
@@ -492,6 +521,20 @@ Value net_route_to(SabfState *S, int argc, Value *args, int line);
 Value net_neighbors(SabfState *S, int argc, Value *args, int line);
 Value net_sockets(SabfState *S, int argc, Value *args, int line);
 extern const char *const sockets_params[8];  // keyword-only: family proto state src dst sport dport processes
+
+// netcfg.c: changing network links, addresses and routes over rtnetlink (keyword-only parameters below)
+Value net_link_set(SabfState *S, int argc, Value *args, int line);
+Value net_addr_add(SabfState *S, int argc, Value *args, int line);
+Value net_addr_del(SabfState *S, int argc, Value *args, int line);
+Value net_route_add(SabfState *S, int argc, Value *args, int line);
+Value net_route_del(SabfState *S, int argc, Value *args, int line);
+Value net_confirm(SabfState *S, int argc, Value *args, int line);
+Value net_rollback(SabfState *S, int argc, Value *args, int line);
+extern const char *const link_set_params[6];   // up mtu mac master rename confirm
+extern const char *const addr_add_params[2];   // peer confirm
+extern const char *const addr_del_params[1];   // confirm
+extern const char *const route_add_params[7];  // gateway link metric table src type confirm
+extern const char *const route_del_params[6];  // gateway link metric table type confirm
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

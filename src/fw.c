@@ -3585,77 +3585,18 @@ static void roll_back(Ctx *C) {
     fail(C, ERR_OS, "the firewall kept changing while rolling back");
 }
 
-typedef struct {
-    char dir[200], sock[260], last[260];
-} Paths;
+typedef Confirm Paths;
 
 static void watcher_paths(Ctx *C, Paths *P, bool create) {
-    const char *env = getenv("SABF_RUNTIME_DIR"), *xdg = getenv("XDG_RUNTIME_DIR");
-    if (env && *env) snprintf(P->dir, sizeof(P->dir), "%s", env);
-    else if (getuid() != 0 && xdg && *xdg) snprintf(P->dir, sizeof(P->dir), "%s/sabf", xdg);
-    else snprintf(P->dir, sizeof(P->dir), "/run/sabf");
-    struct stat st;
-    unsigned long ns = stat("/proc/self/ns/net", &st) == 0 ? (unsigned long)st.st_ino : 0;
-    snprintf(P->sock, sizeof(P->sock), "%s/fw-%lu.sock", P->dir, ns);
-    snprintf(P->last, sizeof(P->last), "%s/fw-%lu.last", P->dir, ns);
-    if (strlen(P->sock) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
-        if (create) fail(C, ERR_VALUE, "the runtime directory's path is too long for a socket: %s", P->dir);
-        P->sock[0] = '\0';  // so no watcher can be there
-    }
-    if (create && mkdir(P->dir, 0700) < 0 && errno != EEXIST)
-        fail(C, errno == EACCES ? ERR_PERMISSION : ERR_OS, "can't create %s: %s", P->dir, strerror(errno));
+    if (!confirm_init(P, "fw", "firewall", create)) fail(C, P->err_kind, "%s", P->err);
 }
 
 // Sends cmd to this network namespace's watcher and reads its answer into buf. False if no watcher
 // is waiting (or, when quiet, it can't be reached at all).
-static bool ask_watcher(Ctx *C, const Paths *P, const char *cmd, char *buf, size_t size, bool quiet) {
-    buf[0] = '\0';
-    if (!P->sock[0]) return false;
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        if (quiet) return false;
-        fail(C, ERR_OS, "can't open a socket: %s", strerror(errno));
-    }
-    struct sockaddr_un a;
-    memset(&a, 0, sizeof(a));
-    a.sun_family = AF_UNIX;
-    memcpy(a.sun_path, P->sock, strlen(P->sock) + 1);  // watcher_paths checked the length
-    if (connect(fd, (const struct sockaddr *)(const void *)&a, sizeof(a)) < 0) {
-        int err = errno;
-        close(fd);
-        if (err == ECONNREFUSED) unlink(P->sock);  // left by a watcher that was killed
-        if (quiet || err == ENOENT || err == ECONNREFUSED || err == ENOTDIR) return false;
-        fail(C, err == EACCES ? ERR_PERMISSION : ERR_OS, "can't reach the firewall watcher at %s: %s", P->sock, strerror(err));
-    }
-    struct timeval tv = {60, 0};  // a rollback can take a while
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    if (send(fd, cmd, strlen(cmd), MSG_NOSIGNAL) < 0) {
-        close(fd);
-        return false;
-    }
-    size_t got = 0;
-    for (;;) {
-        ssize_t n = recv(fd, buf + got, size - 1 - got, 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        got += (size_t)n;
-        if (got == size - 1) break;
-    }
-    close(fd);
-    buf[got] = '\0';
-    if (got && buf[got - 1] == '\n') buf[got - 1] = '\0';
-    return got > 0;
-}
-
-static void write_last(const Paths *P, const char *outcome) {
-    int fd = open(P->last, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) return;
-    char text[ERROR_MAX + 80];
-    int n = snprintf(text, sizeof(text), "%ld %s\n", (long)getpid(), outcome);
-    if (n > 0 && write(fd, text, (size_t)n) < 0) {
-        // nothing more to do: it's only a note for fw.confirm()
-    }
-    close(fd);
+static bool ask_watcher(Ctx *C, Paths *P, const char *cmd, char *buf, size_t size, bool quiet) {
+    int r = confirm_ask(P, cmd, buf, size, quiet);
+    if (r < 0) fail(C, P->err_kind, "%s", P->err);
+    return r > 0;
 }
 
 // Rolls back in the watcher; on failure, outcome says why. A rollback at the deadline is audited
@@ -3680,129 +3621,38 @@ static bool watcher_rollback(Ctx *C, int line, const char *tables, bool deadline
     return true;
 }
 
-static void watch(Ctx *C, int lfd, const Paths *P, double seconds, int line, const char *tables) {
-    double deadline = monotonic_seconds() + seconds;
-    C->fname = "fw.rollback";
-    for (;;) {
-        double left = deadline - monotonic_seconds();
-        int client = -1;
-        if (left > 0) {
-            struct pollfd pf = {lfd, POLLIN, 0};
-            if (poll(&pf, 1, (int)(left * 1000) + 1) <= 0) continue;
-            client = accept(lfd, NULL, NULL);
-            if (client < 0) continue;
-            struct timeval tv = {2, 0};
-            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            char cmd[16];
-            ssize_t n = recv(client, cmd, sizeof(cmd) - 1, 0);
-            cmd[n > 0 ? n : 0] = '\0';
-            char reply[600];
-            if (strcmp(cmd, "status\n") == 0) {
-                int len = snprintf(reply, sizeof(reply), "pending %.0f %s\n", left < 1 ? 1 : left, tables);
-                if (send(client, reply, (size_t)len, MSG_NOSIGNAL) < 0) {
-                    // the asker went away
-                }
-                close(client);
-                continue;
-            }
-            if (strcmp(cmd, "confirm\n") == 0 || strcmp(cmd, "cancel\n") == 0) {
-                unlink(P->sock);
-                if (cmd[0] == 'c' && cmd[1] == 'o') write_last(P, "confirmed");
-                if (send(client, "done\n", 5, MSG_NOSIGNAL) < 0) {
-                    // the asker went away
-                }
-                _exit(0);
-            }
-            if (strcmp(cmd, "rollback\n") != 0) {
-                close(client);
-                continue;
-            }
-        }
-        char outcome[ERROR_MAX + 40];
-        watcher_rollback(C, line, tables, client < 0, outcome, sizeof(outcome));
-        unlink(P->sock);
-        write_last(P, outcome);
-        if (client >= 0) {
-            strcat(outcome, "\n");
-            if (send(client, outcome, strlen(outcome), MSG_NOSIGNAL) < 0) {
-                // the asker went away
-            }
-        }
-        _exit(0);
-    }
+typedef struct {
+    Ctx        *C;
+    int         line;
+    const char *tables;
+} FwWatch;
+
+static void fw_watch_rollback(void *ctx, bool deadline, char *outcome, size_t size) {
+    FwWatch *w = ctx;
+    w->C->fname = "fw.rollback";
+    watcher_rollback(w->C, w->line, w->tables, deadline, outcome, size);
 }
 
-// Starts the watcher (detached: its own session, no terminal, survives SIGHUP and the script) and
-// returns its pid. It listens before this returns, so a confirm can't come too early.
-static int start_watcher(Ctx *C, const Paths *P, double seconds, int line, const char *tables) {
-    SabfState *S = C->S;
-    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (lfd < 0) fail(C, ERR_OS, "can't open a socket: %s", strerror(errno));
-    struct sockaddr_un a;
-    memset(&a, 0, sizeof(a));
-    a.sun_family = AF_UNIX;
-    memcpy(a.sun_path, P->sock, strlen(P->sock) + 1);  // watcher_paths checked the length
-    unlink(P->sock);
-    int pfd[2] = {-1, -1};
-    if (bind(lfd, (const struct sockaddr *)(const void *)&a, sizeof(a)) < 0 || listen(lfd, 8) < 0 || pipe(pfd) < 0) {
-        int err = errno;
-        close(lfd);
-        fail(C, err == EACCES ? ERR_PERMISSION : ERR_OS, "can't listen on %s: %s", P->sock, strerror(err));
-    }
-    fflush(stdout);
-    fflush(stderr);
-    pid_t child = fork();
-    if (child == 0) {
-        close(pfd[0]);
-        setsid();
-        pid_t w = fork();
-        if (w != 0) {
-            int v = (int)w;
-            if (write(pfd[1], &v, sizeof(v)) < 0) {
-                // the parent then reports that the watcher didn't start
-            }
-            _exit(0);
-        }
-        close(pfd[1]);
-        signal(SIGHUP, SIG_IGN);
-        signal(SIGINT, SIG_IGN);
-        signal(SIGQUIT, SIG_IGN);
-        signal(SIGPIPE, SIG_IGN);
-        int keep = S->guard.audit_fd, nul = open("/dev/null", O_RDWR);
-        if (nul >= 0) {
-            dup2(nul, 0);
-            dup2(nul, 1);
-            if (keep != 2) dup2(nul, 2);
-            if (nul > 2) close(nul);
-        }
-        close_socket(C->F);
-        long max = sysconf(_SC_OPEN_MAX);
-        if (max < 0 || max > 65536) max = 65536;
-        for (int fd = 3; fd < max; ++fd)
-            if (fd != lfd && fd != keep) close(fd);
-        if (chdir("/") < 0) {
-            // stays where it was
-        }
-        watch(C, lfd, P, seconds, line, tables);
-        _exit(0);
-    }
-    close(lfd);
-    close(pfd[1]);
-    int pid = -1;
-    if (child > 0) {
-        while (read(pfd[0], &pid, sizeof(pid)) < 0 && errno == EINTR) {}
-        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
-    }
-    close(pfd[0]);
-    if (pid <= 0) {
-        unlink(P->sock);
-        fail(C, ERR_OS, "can't start the process that would roll the firewall back");
-    }
+static const char *fw_watch_what(void *ctx) {
+    return ((FwWatch *)ctx)->tables;
+}
+
+static void fw_watch_prepare(void *ctx) {
+    close_socket(((FwWatch *)ctx)->C->F);
+}
+
+// Starts the watcher (see confirm.c) and returns its pid. It listens before this returns, so a confirm
+// can't come too early.
+static int start_watcher(Ctx *C, Paths *P, double seconds, int line, const char *tables) {
+    FwWatch w = {C, line, tables};  // the watcher process runs inside this call, so w stays valid there
+    WatchOps ops = {fw_watch_rollback, NULL, fw_watch_what, fw_watch_prepare, &w, C->S->guard.audit_fd};
+    int pid = confirm_start(P, seconds, &ops);
+    if (pid < 0) fail(C, P->err_kind, "%s", P->err);
     return pid;
 }
 
 // Sends the batch in F->buf; with a watcher, any failure tells it to stand down (nothing changed)
-static int send_watched(Ctx *C, const Paths *P, uint32_t begin_seq, uint32_t last_seq, bool watched) {
+static int send_watched(Ctx *C, Paths *P, uint32_t begin_seq, uint32_t last_seq, bool watched) {
     SabfState *S = C->S;
     jmp_buf on_error, *outer = S->error_jmp;
     int sp = S->sp, depth = S->depth;
@@ -3833,36 +3683,25 @@ static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm)
     Fw *F = C.F;
     Paths P;
     watcher_paths(&C, &P, false);
-    char answer[ERROR_MAX + 100];
+    char answer[ERROR_MAX + 100], tables[600];
     double left = 0;
-    int skip = 0;
-    if (!ask_watcher(&C, &P, "status\n", answer, sizeof(answer), false) ||
-        sscanf(answer, "pending %lf %n", &left, &skip) < 1 || skip == 0) {
+    int pid = 0, status = confirm_status(&P, &left, &pid, tables, sizeof(tables), false);
+    if (status < 0) fail(&C, P.err_kind, "%s", P.err);
+    if (status == 0) {
         int mine = F->watcher;
         F->watcher = 0;
         if (!mine) return make_bool(0);
         // this script's change: say what happened to it
-        char last[ERROR_MAX + 100] = "";
-        FILE *f = fopen(P.last, "r");
-        if (f) {
-            if (!fgets(last, sizeof(last), f)) last[0] = '\0';
-            fclose(f);
-        }
-        last[strcspn(last, "\n")] = '\0';
-        char *end;
-        long pid = strtol(last, &end, 10);
-        if (pid != mine || *end != ' ')
+        char outcome[ERROR_MAX + 100];
+        if (!confirm_outcome(&P, mine, outcome, sizeof(outcome)))
             fail(&C, ERR_OS, "the process that would roll back the change from line %d is gone, so the change stays",
                  F->watch_line);
-        const char *outcome = end + 1;
         if (strncmp(outcome, "rollback failed", 15) == 0) fail(&C, ERR_OS, "the change from line %d: %s", F->watch_line, outcome);
         if (confirm && strcmp(outcome, "rolled back at the deadline") == 0)
             fail(&C, ERR_TIMEOUT, "the change from line %d wasn't confirmed within %gs and was rolled back",
                  F->watch_line, F->watch_seconds);
         return make_bool(0);  // confirmed or rolled back by someone else
     }
-    char tables[600];
-    snprintf(tables, sizeof(tables), "%s", answer + skip);
     audit_begin(S, fname, line);
     for (char *t = tables; *t;) {
         char *comma = strchr(t, ',');
@@ -3939,12 +3778,12 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
     for (int i = 0; i < nwant; ++i) guard_fw(S, family_name(F->tables[i].family), F->tables[i].name, line);
     Paths P;
     watcher_paths(&C, &P, false);
-    char answer[700];
-    if (ask_watcher(&C, &P, "status\n", answer, sizeof(answer), true) && strncmp(answer, "pending ", 8) == 0) {
-        const char *tables = strchr(answer + 8, ' ');
+    char pending[600];
+    double left = 0;
+    int pid = 0;
+    if (confirm_status(&P, &left, &pid, pending, sizeof(pending), true) > 0)
         fail(&C, ERR_VALUE, "a change to %s is waiting for confirmation; fw.confirm() or fw.rollback() it first "
-             "(or run sabf --fw-confirm)", tables ? tables + 1 : "the firewall");
-    }
+             "(or run sabf --confirm)", pending[0] ? pending : "the firewall");
     for (int attempt = 0;; ++attempt) {
         uint32_t gen = 0;
         if (!try_read_live(&C, nwant, &o, &gen)) {

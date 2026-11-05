@@ -174,6 +174,13 @@ void define_net(SabfState *S) {
         {"route_to", net_route_to, NULL, 0, false},
         {"neighbors", net_neighbors, link_params, 2, false},
         {"sockets", net_sockets, sockets_params, 8, true},
+        {"link_set", net_link_set, link_set_params, 6, true},
+        {"addr_add", net_addr_add, addr_add_params, 2, true},
+        {"addr_del", net_addr_del, addr_del_params, 1, true},
+        {"route_add", net_route_add, route_add_params, 7, true},
+        {"route_del", net_route_del, route_del_params, 6, true},
+        {"confirm", net_confirm, NULL, 0, false},
+        {"rollback", net_rollback, NULL, 0, false},
     };
     define_namespace(S, "net", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

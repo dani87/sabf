@@ -1,0 +1,58 @@
+# Arguments of net.link_set, net.addr_add / addr_del and net.route_add / route_del are checked before
+# anything is changed; a link that isn't there is a ValueError
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# links
+check(lambda: net.link_set())  # TypeError: 1 argument
+check(lambda: net.link_set(nil, up=true))  # TypeError: a link name, not nil
+check(lambda: net.link_set(3, up=true))  # TypeError
+check(lambda: net.link_set("", up=true))  # ValueError: no link named ""
+check(lambda: net.link_set("a-very-long-link-name", up=true))  # ValueError: no link named
+check(lambda: net.link_set("no/link", up=true))  # ValueError: no link named
+check(lambda: net.link_set("sabf-nolink", up=1))  # TypeError: true or false
+check(lambda: net.link_set("sabf-nolink", mtu=0))  # ValueError: from 1
+check(lambda: net.link_set("sabf-nolink", mtu=1.5))  # TypeError
+check(lambda: net.link_set("sabf-nolink", mac="02:00:00:00:00"))  # ValueError: no link named (its type decides the length)
+check(lambda: net.link_set("sabf-nolink", mac="02:00:00:00:00:zz"))  # ValueError: hex bytes
+check(lambda: net.link_set("sabf-nolink", mac=b"\x02\x00"))  # TypeError
+check(lambda: net.link_set("sabf-nolink", master=true))  # TypeError: false takes it out
+check(lambda: net.link_set("sabf-nolink", rename=""))  # ValueError: 1 to 15 characters
+check(lambda: net.link_set("sabf-nolink", rename="a b"))  # ValueError: without spaces
+check(lambda: net.link_set("sabf-nolink", up=true, confirm=0))  # ValueError: more than 0
+check(lambda: net.link_set("sabf-nolink", up=true, confirm=2d))  # ValueError: at most a day
+check(lambda: net.link_set("sabf-nolink", up=true, confirm="1m"))  # TypeError
+check(lambda: net.link_set("sabf-nolink", speed=100))  # TypeError: no such keyword
+
+# addresses
+check(lambda: net.addr_add("sabf-nolink"))  # TypeError: 2 arguments
+check(lambda: net.addr_add("sabf-nolink", "10.0.0.1/33"))  # ValueError: prefix from 0 to 32
+check(lambda: net.addr_add("sabf-nolink", "10.0.0.256/24"))  # ValueError: not a valid IP address
+check(lambda: net.addr_add("sabf-nolink", "eth1"))  # ValueError: not a valid IP address
+check(lambda: net.addr_add("sabf-nolink", 10))  # TypeError
+check(lambda: net.addr_add("sabf-nolink", net.cidr("10.0.0.0/24")))  # TypeError: an address, not a network
+check(lambda: net.addr_add("sabf-nolink", "10.0.0.1/24", peer="fd00::1"))  # ValueError: not like the address
+check(lambda: net.addr_add("sabf-nolink", "10.0.0.1/24", peer=1))  # TypeError
+check(lambda: net.addr_del("sabf-nolink", "10.0.0.1/24", peer="10.0.0.2"))  # TypeError: no peer for addr_del
+
+# routes
+check(lambda: net.route_add())  # TypeError
+check(lambda: net.route_add("10.0.0.0/8"))  # ValueError: needs gateway= or link=
+check(lambda: net.route_add("10.0.0.1/8", link="sabf-nolink"))  # ValueError: host bits set
+check(lambda: net.route_add("nowhere", link="sabf-nolink"))  # ValueError: not a valid IP address
+check(lambda: net.route_add("10.0.0.0/8", gateway="fd00::1"))  # ValueError: not IPv4
+check(lambda: net.route_add("default", gateway="10.0.0.1", src="fd00::1"))  # ValueError: different versions
+check(lambda: net.route_add("10.0.0.0/8", link="sabf-nolink", metric=-1))  # ValueError: from 0
+check(lambda: net.route_add("10.0.0.0/8", link="sabf-nolink", table="mine"))  # ValueError: "main", "local", "default" or a number
+check(lambda: net.route_add("10.0.0.0/8", link="sabf-nolink", table=0))  # ValueError: from 1
+check(lambda: net.route_add("10.0.0.0/8", type="anycast"))  # ValueError: unicast, blackhole, ...
+check(lambda: net.route_add("10.0.0.0/8", type="blackhole", link="sabf-nolink"))  # ValueError: takes no gateway or link
+check(lambda: net.route_del("10.0.0.0/8", src="10.0.0.1"))  # TypeError: no src for route_del
+check(lambda: net.route_del("10.0.0.0/8", type=6))  # TypeError
+
+# confirming with nothing waiting
+print(net.confirm(), net.rollback())  # false false
+check(lambda: net.confirm(1))  # TypeError

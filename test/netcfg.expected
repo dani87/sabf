@@ -1,0 +1,57 @@
+true
+false
+["d0", "02:00:00:00:00:10", 1400, true, nil]
+true
+true
+["wan", "02:00:00:00:00:99", 1500, false, nil]
+true
+["wan", "02:00:00:00:00:99", 1500, true, "br0"] false
+true
+false
+ValueError: net.link_set(): no link named "nope"
+ValueError: net.link_set(): there is a link named "d0" already
+ValueError: net.link_set(): wan has a 6-byte address, not 5
+ValueError: net.link_set(): a link can't be its own master
+OSError: net.link_set(): can't set the mtu of br0 to 100000 (Invalid argument)
+true
+false
+true
+true
+true
+true
+["10.1.0.1/24 brd 10.1.0.255", "10.1.0.9/32", "10.1.0.9/16 brd 10.1.255.255", "10.3.0.1/32", "2001:db8::1/64"]
+FileExistsError: net.addr_add(): can't add 2001:db8::1/80 to d0 (one that conflicts with it is there)
+true
+false
+true
+false
+["10.1.0.1/24 brd 10.1.0.255", "2001:db8::1/64"]
+true
+false
+true
+true
+true
+true
+true
+true
+true
+0.0.0.0/0 unicast via 10.1.0.253 dev d0 metric 0
+0.0.0.0/0 unicast via 10.1.0.254 dev d0 metric 100
+10.1.0.0/24 unicast via nil dev d0 metric 0
+10.8.0.0/16 blackhole via nil dev nil metric 0
+10.9.0.0/16 unicast via nil dev d0 metric 0
+["10.7.0.0/16 unicast via 10.1.0.254 dev d0 metric 0"]
+2001:db8:1::/48 unicast via 2001:db8::fe dev d0 metric 1024
+::/0 unicast via 2001:db8::fe dev d0 metric 1024
+false
+true
+false
+false
+true
+false
+true
+true
+10.1.0.0/24 unicast via nil dev d0 metric 0
+10.9.0.0/16 unicast via nil dev d0 metric 0
+ValueError: net.route_add(): the gateway 192.168.9.1 can't be reached through any link (pass link=)
+OSError: net.route_add(): can't add the route to 10.5.0.0/16 (Network is unreachable)

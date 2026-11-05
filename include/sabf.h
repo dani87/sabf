@@ -53,13 +53,14 @@ int sabf_exit_code(const SabfState *S);
 // variable. sabf_restrict() turns that off: from then on only what sabf_allow() grants is permitted,
 // anything else raises NotAllowedError, and the env dict (which commands inherit) holds only the
 // allowed variables. sabf_allow() calls sabf_restrict() itself.
-#define SABF_ALLOW_RUN   0   // item: a command name (looked up in PATH now) or a path to a program
-#define SABF_ALLOW_READ  1   // item: a file, or a directory and everything in it
-#define SABF_ALLOW_WRITE 2   // item: as for SABF_ALLOW_READ
-#define SABF_ALLOW_ENV   3   // item: the name of an environment variable
-#define SABF_ALLOW_NET   4   // item: "host" or "host:port" ("[::1]:80"), matched against the name a script uses
-#define SABF_ALLOW_FW    5   // item: a firewall table name ("sabf"), or family and name ("inet sabf")
-#define SABF_ALLOW_SYS   6   // item: "net" (reading network state: net.links, net.routes, net.sockets, ...)
+#define SABF_ALLOW_RUN    0  // item: a command name (looked up in PATH now) or a path to a program
+#define SABF_ALLOW_READ   1  // item: a file, or a directory and everything in it
+#define SABF_ALLOW_WRITE  2  // item: as for SABF_ALLOW_READ
+#define SABF_ALLOW_ENV    3  // item: the name of an environment variable
+#define SABF_ALLOW_NET    4  // item: "host" or "host:port" ("[::1]:80"), matched against the name a script uses
+#define SABF_ALLOW_FW     5  // item: a firewall table name ("sabf"), or family and name ("inet sabf")
+#define SABF_ALLOW_SYS    6  // item: "net" (reading network state: net.links, net.routes, net.sockets, ...)
+#define SABF_ALLOW_NETCFG 7  // item: a network link name the script may change (net.link_set, net.addr_add, ...)
 int sabf_restrict(SabfState *S);
 // item NULL allows everything of that kind. Returns SABF_OK, or SABF_ERROR (see sabf_error()) for a
 // command that can't be found or a path that can't be resolved.

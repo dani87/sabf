@@ -1,0 +1,13 @@
+# flags: --dry-run
+# needs: netns
+# under --dry-run, network changes are recorded and skipped, and return whether they would change anything;
+# with confirm= nothing waits
+run("ip", "link", "add", "d0", "type", "dummy", readonly=true)
+print(net.link_set("d0", up=true, mtu=1400))  # true
+print(net.link("d0")["up"], net.link("d0")["mtu"])  # false 1500
+print(net.link_set("d0", up=false))  # false: it's down already
+print(net.addr_add("d0", "10.1.0.1/24", confirm=1m))  # true
+print(net.addresses("d0"))  # []
+print(net.route_add("10.7.0.0/16", type="blackhole"))  # true
+print(net.route_del("10.7.0.0/16"))  # false: it isn't there
+print(net.confirm())  # false
