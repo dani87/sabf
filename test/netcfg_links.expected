@@ -1,0 +1,64 @@
+true
+false
+false
+true
+false
+true
+true
+false
+true
+true
+true
+d0 dummy - up 1400 - {}
+d0.5 vlan on d0 down 1400 - {"protocol": "802.1Q", "id": 5}
+qq0 vlan on d0 up 1400 - {"protocol": "802.1ad", "id": 7}
+v0 veth on v1 up 1500 - {}
+v1 veth on v0 down 1500 - {}
+mv0 macvlan on d0 down 1400 - {"mode": "bridge"}
+br0 bridge - up 1500 - {"stp_state": 1}
+b0 bond - up 1500 - {"mode": "active-backup", "miimon": 100}
+true
+d1 dummy - up 1500 master b0 {}
+true
+true
+d2 dummy - up 1500 master b0 {}
+true
+d2 dummy - up 1500 master br0 {}
+true
+d2 dummy - down 1500 - {}
+true
+true
+true
+ValueError: net.link_add(): can't change the mode of b0 while it's up (pass up=false too)
+ValueError: net.link_add(): can't change the mode of b0 while it has ports (d1 is one)
+true
+true
+mv0 macvlan on d0 down 1400 - {"mode": "private"}
+br0 bridge - up 1500 - {"stp_state": 0}
+b0 bond - down 1500 - {"mode": "802.3ad", "miimon": 250}
+ValueError: net.link_add(): there is a link named "d0" already, of kind dummy, not bridge
+ValueError: net.link_add(): there is a link named "lo" already, not of kind dummy
+ValueError: net.link_add(): d0.5 is a vlan on d0 already, not on d1
+ValueError: net.link_add(): d0.5 has vlan id 5 already, not 6
+ValueError: net.link_add(): qq0 uses 802.1ad already, not 802.1Q
+ValueError: net.link_add(): v0 is paired with v1 already, not v9
+ValueError: net.link_add(): mv0 is a macvlan on d0 already, not on d1
+ValueError: net.link_add(): can't make the veth pair v2 and d1: there is a link named "d1" already
+OSError: net.link_add(): can't make the vlan link d0.9 (Invalid argument)
+ValueError: net.link_add(): no link named "nolink"
+true
+false
+true
+["lo", "br0", "b0", "d1", "d2"]
+OSError: net.link_del(): can't delete lo (Operation not supported)
+true
+false
+true
+true
+ValueError: net.neighbor_add(): d0 has 6-byte addresses, not 7
+10.1.0.2 02:00:00:00:00:03 permanent
+fd00::2 02:00:00:00:00:04 permanent
+true
+false
+true
+[]

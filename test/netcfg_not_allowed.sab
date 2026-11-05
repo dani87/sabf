@@ -1,7 +1,8 @@
-# flags: --allow-netcfg=d0 --allow-run=ip --allow-env=PATH
+# flags: --allow-netcfg=d0,v0,d0.5 --allow-run=ip --allow-env=PATH
 # needs: netns
-# In allow-list mode, net.link_set / addr_add / addr_del / route_add / route_del change only the links
-# --allow-netcfg names; routes without a link (blackhole, ...) need --allow-netcfg without items
+# In allow-list mode, net.link_set / link_add / link_del / addr_add / ... change only the links
+# --allow-netcfg names (a new link's name, its parent or peer, and its master too); routes without a link
+# (blackhole, ...) need --allow-netcfg without items
 run("ip", "link", "add", "d0", "type", "dummy")
 run("ip", "link", "add", "d1", "type", "dummy")
 run("ip", "link", "set", "d1", "up")
@@ -24,4 +25,15 @@ check(lambda: net.addr_add("d1", "10.2.0.2/24"))  # NotAllowedError
 check(lambda: net.route_add("10.8.0.0/16", gateway="10.2.0.254"))  # NotAllowedError: through d1
 check(lambda: net.route_del("10.2.0.0/24"))  # NotAllowedError: that route is through d1
 check(lambda: net.route_add("10.7.0.0/16", type="blackhole"))  # NotAllowedError: no link
+check(lambda: net.link_add("d0.5", "vlan", parent="d0", id=5))  # true
+check(lambda: net.link_add("v0", "vlan", parent="d1", id=5))  # NotAllowedError: the parent d1
+check(lambda: net.link_add("v0", "veth", peer="v1"))  # NotAllowedError: the peer v1
+check(lambda: net.link_add("d0.5", "vlan", parent="d0", id=5, master="d1"))  # NotAllowedError: the master d1
+check(lambda: net.link_del("d0.5"))  # true
+check(lambda: net.link_del("d1"))  # NotAllowedError
+check(lambda: net.neighbor_add("d0", "10.1.0.2", "02:00:00:00:00:02"))  # true
+check(lambda: net.neighbor_add("d1", "10.2.0.2", "02:00:00:00:00:02"))  # NotAllowedError
+check(lambda: net.neighbor_del("d1", "10.2.0.2"))  # NotAllowedError
+run("ip", "link", "add", "link", "d0", "name", "d0.6", "type", "vlan", "id", "6")
+check(lambda: net.link_del("d0"))  # NotAllowedError: d0.6 goes with it
 print(net.confirm(), net.rollback())  # false false

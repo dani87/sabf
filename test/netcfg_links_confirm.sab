@@ -1,0 +1,118 @@
+# needs: netns
+# With confirm=, a rollback deletes the links the change made and makes the deleted ones again (dummy,
+# bridge, vlan, veth, bond and macvlan: their kind's settings, at their old index if it's free), then puts
+# back the touched links' settings, ports, addresses, permanent neighbors and routes.
+run("ip", "link", "set", "lo", "up")
+
+# what `ip` shows, without what the kernel makes up (queues) or counts down (lifetimes), in a fixed order
+def state():
+    out = []
+    for l in json.parse(run("ip", "-d", "-j", "link", "show").out):
+        info = l.get("linkinfo", {})
+        data = info.get("info_data", {})
+        keep = {k: data[k] for k in ["protocol", "id", "mode", "miimon", "stp_state"] if k in data}
+        out.append([l["ifindex"], l["ifname"], l.get("link"), l["flags"], l["mtu"], l["address"], l.get("master"),
+                    info.get("info_kind"), keep])
+    addrs = [re.sub(r"^\d+: ", "", re.sub(r"\s+valid_lft.*", "", a)) for a in run("ip", "-o", "addr").out.splitlines()]
+    routes = run("ip", "route", "show", "table", "all").out.splitlines()
+    neighbors = [[n["link"], str(n["ip"]), n["mac"]] for n in net.neighbors() if n["state"] == "permanent"]
+    return [sorted(out), sorted(addrs), sorted(routes), sorted(neighbors)]
+
+def same(was):
+    now = state()
+    for i in range(4):
+        for x in was[i]:
+            if x not in now[i]: print("-", x)
+        for x in now[i]:
+            if x not in was[i]: print("+", x)
+    return now == was
+
+def names():
+    return [l["name"] for l in net.links()]
+
+net.link_add("d0", "dummy", up=true, mac="02:00:00:00:00:01")
+net.addr_add("d0", "10.1.0.1/24")
+net.link_add("d0.5", "vlan", parent="d0", id=5, up=true)
+net.addr_add("d0.5", "10.5.0.1/24")
+net.addr_add("d0.5", "fd00:5::1/64")
+net.route_add("10.99.0.0/16", gateway="10.5.0.254")
+net.neighbor_add("d0.5", "10.5.0.254", "02:00:00:00:00:fe")
+net.link_add("mv0", "macvlan", parent="d0", mode="bridge", up=true)
+net.link_add("v0", "veth", peer="v1", up=true)
+net.link_set("v1", up=true)
+net.addr_add("v0", "10.7.0.1/30")
+net.link_add("b0", "bond", mode="active-backup", miimon=100ms)
+net.link_add("d1", "dummy", master="b0")
+net.link_set("b0", up=true)
+net.addr_add("b0", "10.8.0.1/24")
+net.link_add("br0", "bridge", stp=true)
+net.link_add("d2", "dummy", master="br0", up=true)
+before = state()
+
+# deleted links come back: d0 with its vlan and macvlan, the veth pair, the bond and the bridge with
+# their ports, and their addresses, routes and neighbors; a link made under the same name goes first
+print(net.link_del("d0", confirm=1m))  # true
+print(net.link_del("v1"))  # true: joins the waiting change
+print(net.link_del("b0"))  # true
+print(net.link_del("br0"))  # true
+print(net.link_add("d0", "bridge"))  # true
+print(net.neighbor_add("d1", "10.8.0.9", "02:00:00:00:00:09"))  # true
+print(names())  # lo d1 d2 d0
+print(net.rollback())  # true
+print(same(before))  # true: indexes too
+
+# made links go, and settings come back
+print(net.link_add("n0", "dummy", confirm=1m))  # true
+print(net.link_add("n1", "veth", peer="n2"))  # true
+print(net.link_set("n1", rename="n3"))  # true: a link made by this change is deleted under any name
+print(net.link_add("b0", "bond", miimon=300ms))  # true
+print(net.link_add("br0", "bridge", stp=false))  # true
+print(net.link_add("mv0", "macvlan", parent="d0", mode="private"))  # true
+print(net.neighbor_del("d0.5", "10.5.0.254"))  # true
+print(net.neighbor_add("d0.5", "10.5.0.253", "02:00:00:00:00:fd"))  # true
+print(net.link_set("d2", master=false))  # true
+print(net.link_set("d1", master=false))  # true
+print(names())  # ... n0 n2 n3
+print(net.rollback())  # true
+print(same(before))  # true
+
+# made, deleted and made again: the rollback deletes the one that's there
+print(net.link_add("n0", "dummy", confirm=1m))  # true
+print(net.link_set("n0", up=true))  # true
+print(net.link_del("n0"))  # true
+print(net.link_add("n0", "dummy"))  # true
+print(net.rollback())  # true
+print(same(before))  # true
+
+# at the deadline
+print(net.link_add("n0", "dummy", up=true, confirm=1s))  # true
+sleep(2.5)
+print(net.link("n0"))  # nil
+try:
+    net.confirm()
+except TimeoutError as e:
+    print(e)
+
+# kept when confirmed
+print(net.link_add("n0", "dummy", confirm=1m))  # true
+print(net.confirm())  # true
+print(net.link("n0")["kind"])  # dummy
+net.link_del("n0")
+before = state()
+
+# deleting a link a rollback couldn't make again is refused under confirm=, or while a change waits
+run("ip", "link", "add", "d3", "type", "dummy")
+run("ip", "link", "add", "link", "d3", "name", "ipv0", "type", "ipvlan")
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+check(lambda: net.link_del("d3", confirm=1m))  # ValueError: ipv0 goes with d3
+check(lambda: net.link_del("ipv0", confirm=1m))  # ValueError
+print(net.link_set("d0", mtu=1400, confirm=1m))  # true
+check(lambda: net.link_del("ipv0"))  # ValueError: while a change waits
+print(net.link("ipv0")["kind"])  # ipvlan
+print(net.rollback())  # true
+print(net.link_del("d3"))  # true: nothing waits now
+print(names())

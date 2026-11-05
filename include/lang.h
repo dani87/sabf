@@ -522,8 +522,12 @@ Value net_neighbors(SabfState *S, int argc, Value *args, int line);
 Value net_sockets(SabfState *S, int argc, Value *args, int line);
 extern const char *const sockets_params[8];  // keyword-only: family proto state src dst sport dport processes
 
-// netcfg.c: changing network links, addresses and routes over rtnetlink (keyword-only parameters below)
+// netcfg.c: changing network links, addresses, routes and neighbors over rtnetlink (keyword-only parameters below)
 Value net_link_set(SabfState *S, int argc, Value *args, int line);
+Value net_link_add(SabfState *S, int argc, Value *args, int line);
+Value net_link_del(SabfState *S, int argc, Value *args, int line);
+Value net_neighbor_add(SabfState *S, int argc, Value *args, int line);
+Value net_neighbor_del(SabfState *S, int argc, Value *args, int line);
 Value net_addr_add(SabfState *S, int argc, Value *args, int line);
 Value net_addr_del(SabfState *S, int argc, Value *args, int line);
 Value net_route_add(SabfState *S, int argc, Value *args, int line);
@@ -535,6 +539,10 @@ extern const char *const addr_add_params[2];   // peer confirm
 extern const char *const addr_del_params[1];   // confirm
 extern const char *const route_add_params[7];  // gateway link metric table src type confirm
 extern const char *const route_del_params[6];  // gateway link metric table type confirm
+extern const char *const link_add_params[12];  // parent id protocol peer mode miimon stp up mtu mac master confirm
+extern const char *const link_del_params[1];   // confirm
+extern const char *const neighbor_add_params[1];  // confirm
+extern const char *const neighbor_del_params[1];  // confirm
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 

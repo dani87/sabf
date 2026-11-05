@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "rtnl.h"
@@ -39,7 +40,20 @@
 #define CANON_MAX        4096   // a bigger route (hundreds of nexthops) isn't saved or compared
 #define ADDR_MAX         512
 
-enum { LINK_SET, ADDR_ADD, ADDR_DEL, ROUTE_ADD, ROUTE_DEL };
+enum { LINK_SET, ADDR_ADD, ADDR_DEL, ROUTE_ADD, ROUTE_DEL, LINK_ADD, LINK_DEL, NEIGH_ADD, NEIGH_DEL };
+
+// The kinds of links net.link_add makes (and a rollback can make again)
+enum { K_DUMMY, K_BRIDGE, K_VLAN, K_VETH, K_BOND, K_MACVLAN };
+static const char *const kind_names[] = {"dummy", "bridge", "vlan", "veth", "bond", "macvlan"};
+static const char *const bond_modes[] = {"balance-rr", "active-backup", "balance-xor", "broadcast", "802.3ad",
+                                         "balance-tlb", "balance-alb"};  // by value
+static const char *const macvlan_modes[] = {"private", "vepa", "bridge", "passthru", "source"};
+static const int macvlan_values[] = {1, 2, 4, 8, 16};
+#define VLAN_8021Q  0x8100
+#define VLAN_8021AD 0x88a8
+#define NTF_ROUTER_ 0x80
+#define LINK_BODY_MAX 320
+#define NLA_F_NESTED_ 0x8000
 
 static const char *const type_names[] = {"unicast", "blackhole", "unreachable", "prohibit", "throw"};
 static const int type_values[] = {1, 6, 7, 8, 9};
@@ -50,6 +64,11 @@ const char *const addr_add_params[2] = {"peer", "confirm"};
 const char *const addr_del_params[1] = {"confirm"};
 const char *const route_add_params[7] = {"gateway", "link", "metric", "table", "src", "type", "confirm"};
 const char *const route_del_params[6] = {"gateway", "link", "metric", "table", "type", "confirm"};
+const char *const link_add_params[12] = {"parent", "id", "protocol", "peer", "mode", "miimon", "stp", "up", "mtu", "mac",
+                                         "master", "confirm"};
+const char *const link_del_params[1] = {"confirm"};
+const char *const neighbor_add_params[1] = {"confirm"};
+const char *const neighbor_del_params[1] = {"confirm"};
 
 // A change, from the arguments, and what planning it found
 typedef struct {
@@ -66,7 +85,15 @@ typedef struct {
     const char *master;     // a link name, or NULL
     bool        nomaster;   // master=false
     const char *rename;
-    // addresses and routes
+    // net.link_add and net.link_del
+    int         kind;       // K_*
+    const char *parent;     // vlan, macvlan
+    const char *peer_name;  // veth
+    int         vlan_id, vlan_proto, mode, miimon, stp;  // -1: not given (miimon in ms)
+    const char *create[2];  // the links it makes: the name, and a veth's peer
+    int         ncreate;
+    char        lost[16];   // net.link_del: a link a rollback couldn't make again, or ""
+    // addresses, routes and neighbors
     int         family;     // 2 or 10
     bool        is_default; // dst="default"
     uint8_t     ip[16];     // the address, or the route's destination
@@ -286,14 +313,63 @@ static void mac_arg(SabfState *S, Change *c, Value v, int line) {
     c->mac_len = n;
 }
 
-static void rename_arg(SabfState *S, Change *c, Value v, int line) {
-    c->rename = link_arg(S, c, "rename", v, line);
-    if (!c->rename) return;
-    size_t n = strlen(c->rename);
-    if (n == 0 || n > 15 || strpbrk(c->rename, "/: \t\n\r\v\f") || strcmp(c->rename, ".") == 0 ||
-        strcmp(c->rename, "..") == 0)
+// A name for a link that may not exist yet, so it has to be one the kernel takes
+static const char *new_name_arg(SabfState *S, const Change *c, const char *what, Value v, int line) {
+    const char *name = link_arg(S, c, what, v, line);
+    if (!name) return NULL;
+    size_t n = strlen(name);
+    if (n == 0 || n > 15 || strpbrk(name, "/: \t\n\r\v\f") || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
         sabf_raise(S, ERR_VALUE, line, "%s(): a link name has 1 to 15 characters without /, : or spaces, not \"%.40s\"",
-                   c->fname, c->rename);
+                   c->fname, name);
+    return name;
+}
+
+static void rename_arg(SabfState *S, Change *c, Value v, int line) {
+    c->rename = new_name_arg(S, c, "rename", v, line);
+}
+
+static int name_in(const char *s, const char *const *names, int n) {
+    for (int i = 0; i < n; ++i)
+        if (strcmp(s, names[i]) == 0) return i;
+    return -1;
+}
+
+static int kind_of(const char *kind) {  // K_*, or -1
+    return name_in(kind, kind_names, COUNT(kind_names));
+}
+
+// up=, mtu=, mac=, master= (net.link_set and net.link_add)
+static void settings_args(SabfState *S, Change *c, const Value *kw, int line) {
+    if (kw[0].type != VAL_NIL && kw[0].type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "%s(): up takes true or false, not %s", c->fname, value_type_to_string(kw[0].type));
+    if (kw[0].type == VAL_BOOL) c->up = kw[0].as.i != 0;
+    c->mtu = uint_arg(S, c, "mtu", kw[1], 1, INT32_MAX, line);
+    mac_arg(S, c, kw[2], line);
+    if (kw[3].type == VAL_BOOL && !kw[3].as.i) c->nomaster = true;
+    else if (kw[3].type != VAL_NIL && kw[3].type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "%s(): master takes a link name, or false to take the link out of its "
+                   "master, not %s", c->fname, kw[3].type == VAL_BOOL ? "true" : value_type_to_string(kw[3].type));
+    else c->master = link_arg(S, c, "master", kw[3], line);
+}
+
+static int mode_arg(SabfState *S, const Change *c, Value v, int line) {
+    if (v.type == VAL_NIL) return -1;
+    if (v.type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "%s(): mode takes a name, not %s", c->fname, value_type_to_string(v.type));
+    const char *s = AS_STRING(v)->chars;
+    if (c->kind == K_BOND) {
+        int i = name_in(s, bond_modes, COUNT(bond_modes));
+        if (i < 0)
+            sabf_raise(S, ERR_VALUE, line, "%s(): a bond's mode must be \"balance-rr\", \"active-backup\", "
+                       "\"balance-xor\", \"broadcast\", \"802.3ad\", \"balance-tlb\" or \"balance-alb\", not \"%.40s\"",
+                       c->fname, s);
+        return i;
+    }
+    int i = name_in(s, macvlan_modes, COUNT(macvlan_modes));
+    if (i < 0)
+        sabf_raise(S, ERR_VALUE, line, "%s(): a macvlan's mode must be \"private\", \"vepa\", \"bridge\", "
+                   "\"passthru\" or \"source\", not \"%.40s\"", c->fname, s);
+    return macvlan_values[i];
 }
 
 static void init_change(Change *c, const char *fname, int op) {
@@ -304,6 +380,7 @@ static void init_change(Change *c, const char *fname, int op) {
     c->mtu = -1;
     c->metric = -1;
     c->table = 254;
+    c->kind = c->vlan_id = c->vlan_proto = c->mode = c->miimon = c->stp = -1;
 }
 
 static void audit_kv(SabfState *S, const char *key, Value v) {
@@ -375,16 +452,135 @@ static size_t link_body(uint8_t *body, int index, unsigned flags, unsigned chang
     return used;
 }
 
+static const Link *link_at(const Nl *nl, int index) {  // NULL if there's none
+    for (size_t i = 0; i < nl->nlinks; ++i)
+        if (nl->links[i].index == index) return &nl->links[i];
+    return NULL;
+}
+
+static bool is_bond(const Link *l) {
+    return l && strcmp(l->kind, "bond") == 0;
+}
+
+static size_t nest_start(uint8_t *msg, size_t *used, int type) {
+    size_t at = *used;
+    uint16_t n = 4, t = (uint16_t)(type | NLA_F_NESTED_);
+    memcpy(msg + at, &n, 2);
+    memcpy(msg + at + 2, &t, 2);
+    *used += 4;
+    return at;
+}
+
+static void nest_end(uint8_t *msg, size_t used, size_t at) {
+    uint16_t n = (uint16_t)(used - at);
+    memcpy(msg + at, &n, 2);
+}
+
+// What makes a link the kind of link it is; -1: not given
+typedef struct {
+    int         kind;  // K_*
+    int         vlan_id, vlan_proto, mode, miimon, stp;
+    const char *peer;  // veth: the peer's name, and the index it gets (0: any)
+    int         peer_index;
+} KindInfo;
+
+// IFLA_LINKINFO: the kind, and its data
+static void put_linkinfo(uint8_t *msg, size_t *used, const KindInfo *k) {
+    size_t info = nest_start(msg, used, IFLA_LINKINFO);
+    put_attr(msg, used, IFLA_INFO_KIND, kind_names[k->kind], strlen(kind_names[k->kind]));
+    size_t data = nest_start(msg, used, IFLA_INFO_DATA);
+    if (k->kind == K_VLAN) {
+        uint16_t id = (uint16_t)k->vlan_id;
+        uint8_t proto[2] = {(uint8_t)(k->vlan_proto >> 8), (uint8_t)k->vlan_proto};  // big-endian
+        put_attr(msg, used, IFLA_VLAN_ID, &id, 2);
+        put_attr(msg, used, IFLA_VLAN_PROTOCOL, proto, 2);
+    } else if (k->kind == K_MACVLAN && k->mode >= 0) {
+        uint32_t mode = (uint32_t)k->mode;
+        put_attr(msg, used, IFLA_MACVLAN_MODE, &mode, 4);
+    } else if (k->kind == K_BOND) {
+        uint8_t mode = (uint8_t)k->mode;
+        uint32_t miimon = (uint32_t)k->miimon;
+        if (k->mode >= 0) put_attr(msg, used, IFLA_BOND_MODE, &mode, 1);
+        if (k->miimon >= 0) put_attr(msg, used, IFLA_BOND_MIIMON, &miimon, 4);
+    } else if (k->kind == K_BRIDGE && k->stp >= 0) {
+        uint32_t stp = (uint32_t)k->stp;
+        put_attr(msg, used, IFLA_BR_STP_STATE, &stp, 4);
+    } else if (k->kind == K_VETH) {
+        size_t peer = nest_start(msg, used, VETH_INFO_PEER);
+        uint8_t ifi[16] = {0};
+        int32_t index = k->peer_index;
+        memcpy(ifi + 4, &index, 4);
+        memcpy(msg + *used, ifi, 16);
+        *used += 16;
+        put_attr(msg, used, IFLA_IFNAME, k->peer, strlen(k->peer) + 1);
+        nest_end(msg, *used, peer);
+    }
+    if (*used == data + 4) *used = data;  // nothing in it
+    else nest_end(msg, *used, data);
+    nest_end(msg, *used, info);
+}
+
+static void plan_info(SabfState *S, Nl *nl, Change *c, const Link *l, const KindInfo *k, const char *what, int line) {
+    uint8_t body[LINK_BODY_MAX];
+    size_t used = link_body(body, l->index, 0, 0, 0, NULL, 0);
+    put_linkinfo(body, &used, k);
+    plan(S, nl, c, RTM_NEWLINK, 0, 0, body, used, what, line);
+}
+
+static const char *macvlan_mode_name(int mode) {
+    for (int i = 0; i < COUNT(macvlan_values); ++i)
+        if (macvlan_values[i] == mode) return macvlan_modes[i];
+    return "?";
+}
+
+// net.link_add on a link that's there: the kind's settings that can change in place (up: whether the link
+// will be up when these are sent)
+static void plan_tunables(SabfState *S, Nl *nl, Change *c, const Link *l, bool up, int line) {
+    KindInfo k = {c->kind, -1, -1, -1, -1, -1, NULL, 0};
+    char what[96];
+    if (c->kind == K_BOND && c->mode >= 0 && c->mode != l->mode) {
+        if (up)
+            sabf_raise(S, ERR_VALUE, line, "%s(): can't change the mode of %s while it's up (pass up=false too)", c->fname,
+                       l->name);
+        for (size_t i = 0; i < nl->nlinks; ++i)
+            if (nl->links[i].master == l->index)
+                sabf_raise(S, ERR_VALUE, line, "%s(): can't change the mode of %s while it has ports (%s is one)",
+                           c->fname, l->name, nl->links[i].name);
+        k.mode = c->mode;
+        snprintf(what, sizeof(what), "set the mode of %s to %s", l->name, bond_modes[c->mode]);
+        plan_info(S, nl, c, l, &k, what, line);
+        k.mode = -1;
+    }
+    if (c->kind == K_BOND && c->miimon >= 0 && c->miimon != l->miimon) {
+        k.miimon = c->miimon;
+        snprintf(what, sizeof(what), "set miimon of %s to %dms", l->name, c->miimon);
+        plan_info(S, nl, c, l, &k, what, line);
+    }
+    if (c->kind == K_MACVLAN && c->mode >= 0 && c->mode != l->mode) {
+        k.mode = c->mode;
+        snprintf(what, sizeof(what), "set the mode of %s to %s", l->name, macvlan_mode_name(c->mode));
+        plan_info(S, nl, c, l, &k, what, line);
+    }
+    if (c->kind == K_BRIDGE && c->stp >= 0 && c->stp != l->stp) {
+        k.stp = c->stp;
+        snprintf(what, sizeof(what), "turn stp %s on %s", c->stp ? "on" : "off", l->name);
+        plan_info(S, nl, c, l, &k, what, line);
+    }
+}
+
 static void plan_link_set(SabfState *S, Nl *nl, Change *c, int line) {
     const Link *l = need_link(S, nl, c, c->link, line);
     uint8_t body[16 + 4 + 32];
     char what[96];
-    bool up = (l->flags & IFF_UP_) != 0;
+    bool up = (l->flags & IFF_UP_) != 0;  // as it will be after the messages planned so far
+    int want = c->up >= 0 ? c->up : up;   // up=nil keeps it as it is
     touch(S, c, l->index, line);
     if (c->up == 0 && up) {
         snprintf(what, sizeof(what), "take %s down", l->name);
         plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, 0, IFF_UP_, 0, NULL, 0), what, line);
+        up = false;
     }
+    if (c->op == LINK_ADD) plan_tunables(S, nl, c, l, up, line);
     if (c->rename && strcmp(c->rename, l->name) != 0) {
         if (find_link(nl, c->rename))
             sabf_raise(S, ERR_VALUE, line, "%s(): there is a link named \"%s\" already", c->fname, c->rename);
@@ -410,18 +606,197 @@ static void plan_link_set(SabfState *S, Nl *nl, Change *c, int line) {
     if (c->master || (c->nomaster && l->master)) {
         const Link *m = c->master ? need_link(S, nl, c, c->master, line) : NULL;
         if (m && m->index == l->index) sabf_raise(S, ERR_VALUE, line, "%s(): a link can't be its own master", c->fname);
-        uint32_t want = m ? (uint32_t)m->index : 0;
-        if (want != (uint32_t)l->master) {
+        uint32_t want_master = m ? (uint32_t)m->index : 0;
+        if (want_master != (uint32_t)l->master) {
+            bool from_bond = is_bond(link_at(nl, l->master));
             if (l->master) touch(S, c, l->master, line);
             if (m) touch(S, c, m->index, line);
+            if (is_bond(m) && up) {  // a bond takes only links that are down, and brings them up itself
+                snprintf(what, sizeof(what), "take %s down to add it to %s", l->name, m->name);
+                plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, 0, IFF_UP_, 0, NULL, 0), what, line);
+            }
             if (m) snprintf(what, sizeof(what), "make %s the master of %s", m->name, l->name);
             else snprintf(what, sizeof(what), "take %s out of its master", l->name);
-            plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, 0, 0, IFLA_MASTER, &want, 4), what, line);
+            plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, 0, 0, IFLA_MASTER, &want_master, 4), what,
+                 line);
+            if (is_bond(m)) up = true;
+            else if (from_bond) up = false;  // a bond takes the links it lets go down
+            if (is_bond(m) && c->up < 0) want = 1;
         }
     }
-    if (c->up == 1 && !up) {
-        snprintf(what, sizeof(what), "bring %s up", c->rename ? c->rename : l->name);
+    const char *name = c->rename ? c->rename : l->name;
+    if (want == 1 && !up) {
+        snprintf(what, sizeof(what), "bring %s up", name);
         plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, IFF_UP_, IFF_UP_, 0, NULL, 0), what, line);
+    } else if (want == 0 && up) {
+        snprintf(what, sizeof(what), "take %s down", name);
+        plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, l->index, 0, IFF_UP_, 0, NULL, 0), what, line);
+    }
+}
+
+static const char *proto_name(int proto) {
+    return proto == VLAN_8021AD ? "802.1ad" : "802.1Q";
+}
+
+// net.link_add on a link that's there: it must be the link asked for
+static void check_same_link(SabfState *S, const Nl *nl, const Change *c, const Link *l, const Link *parent, int line) {
+    const char *kind = kind_names[c->kind];
+    if (strcmp(l->kind, kind) != 0) {
+        if (l->kind[0])
+            sabf_raise(S, ERR_VALUE, line, "%s(): there is a link named \"%s\" already, of kind %s, not %s", c->fname,
+                       l->name, l->kind, kind);
+        sabf_raise(S, ERR_VALUE, line, "%s(): there is a link named \"%s\" already, not of kind %s", c->fname, l->name,
+                   kind);
+    }
+    const char *now = l->parent ? link_name(nl, l->parent) : NULL;
+    if (!now) now = "a link in another namespace";
+    if (parent && l->parent != parent->index)
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s is a %s on %s already, not on %s", c->fname, l->name, kind, now,
+                   parent->name);
+    if (c->kind == K_VLAN && l->vlan_id != c->vlan_id)
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s has vlan id %d already, not %d", c->fname, l->name, l->vlan_id,
+                   c->vlan_id);
+    if (c->kind == K_VLAN && l->vlan_proto != c->vlan_proto)
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s uses %s already, not %s", c->fname, l->name, proto_name(l->vlan_proto),
+                   proto_name(c->vlan_proto));
+    if (c->kind == K_VETH && strcmp(now, c->peer_name) != 0)
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s is paired with %s already, not %s", c->fname, l->name, now,
+                   c->peer_name);
+}
+
+static void plan_link_add(SabfState *S, Nl *nl, Change *c, int line) {
+    const Link *l = find_link(nl, c->link);
+    const Link *parent = c->parent ? need_link(S, nl, c, c->parent, line) : NULL;
+    if (l) {
+        check_same_link(S, nl, c, l, parent, line);
+        plan_link_set(S, nl, c, line);
+        return;
+    }
+    if (c->peer_name && find_link(nl, c->peer_name))
+        sabf_raise(S, ERR_VALUE, line, "%s(): can't make the veth pair %s and %s: there is a link named \"%s\" already",
+                   c->fname, c->link, c->peer_name, c->peer_name);
+    const Link *m = c->master ? need_link(S, nl, c, c->master, line) : NULL;
+    if (m) touch(S, c, m->index, line);
+    uint8_t body[LINK_BODY_MAX];
+    unsigned up = c->up == 1 && !is_bond(m) ? IFF_UP_ : 0;  // a bond brings its ports up itself
+    size_t used = link_body(body, 0, up, up, IFLA_IFNAME, c->link, strlen(c->link) + 1);
+    uint32_t u;
+    if (parent) put_attr(body, &used, IFLA_LINK, (u = (uint32_t)parent->index, &u), 4);
+    if (c->mtu >= 0) put_attr(body, &used, IFLA_MTU, (u = (uint32_t)c->mtu, &u), 4);
+    if (c->mac_len) put_attr(body, &used, IFLA_ADDRESS, c->mac, c->mac_len);
+    if (m) put_attr(body, &used, IFLA_MASTER, (u = (uint32_t)m->index, &u), 4);
+    KindInfo k = {c->kind, c->vlan_id, c->vlan_proto, c->mode, c->miimon, c->stp, c->peer_name, 0};
+    put_linkinfo(body, &used, &k);
+    char what[96];
+    if (c->peer_name) snprintf(what, sizeof(what), "make the veth pair %s and %s", c->link, c->peer_name);
+    else snprintf(what, sizeof(what), "make the %s link %s", kind_names[c->kind], c->link);
+    plan(S, nl, c, RTM_NEWLINK, NL_CREATE | NL_EXCL, 0, body, used, what, line);
+    c->create[c->ncreate++] = c->link;
+    if (c->peer_name) c->create[c->ncreate++] = c->peer_name;
+    if (is_bond(m) && c->up == 0) {  // by name: its index isn't known yet
+        snprintf(what, sizeof(what), "take %s down", c->link);
+        plan(S, nl, c, RTM_NEWLINK, 0, 0, body, link_body(body, 0, 0, IFF_UP_, IFLA_IFNAME, c->link, strlen(c->link) + 1),
+             what, line);
+    }
+}
+
+static bool has_index(const int *list, int n, int index) {
+    for (int i = 0; i < n; ++i)
+        if (list[i] == index) return true;
+    return false;
+}
+
+// The kernel deletes these with the link they're on
+static bool goes_with_parent(const Link *l) {
+    static const char *const kinds[] = {"vlan", "macvlan", "macvtap", "ipvlan", "ipvtap"};
+    return l->parent && name_in(l->kind, kinds, COUNT(kinds)) >= 0;
+}
+
+// Whether a rollback could make the link again: one of our kinds, with its parent or peer here
+static bool can_make_again(const Link *l) {
+    int kind = kind_of(l->kind);
+    return kind >= 0 && (l->parent || (kind != K_VLAN && kind != K_MACVLAN && kind != K_VETH));
+}
+
+static void plan_link_del(SabfState *S, Nl *nl, Change *c, int line) {
+    const Link *l = find_link(nl, c->link);
+    if (!l) return;
+    int gone[TOUCH_MAX], n = 0;  // what goes with it
+    gone[n++] = l->index;
+    if (strcmp(l->kind, "veth") == 0 && link_at(nl, l->parent)) gone[n++] = l->parent;
+    for (bool more = true; more;) {
+        more = false;
+        for (size_t i = 0; i < nl->nlinks; ++i) {
+            const Link *d = &nl->links[i];
+            if (!goes_with_parent(d) || has_index(gone, n, d->index) || !has_index(gone, n, d->parent)) continue;
+            if (n == TOUCH_MAX)
+                sabf_raise(S, ERR_VALUE, line, "%s(): one change can touch at most %d links", c->fname, TOUCH_MAX);
+            gone[n++] = d->index;
+            more = true;
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        const Link *g = link_at(nl, gone[i]);
+        touch(S, c, g->index, line);
+        if (g->master) touch(S, c, g->master, line);
+        if (!c->lost[0] && !can_make_again(g)) snprintf(c->lost, sizeof(c->lost), "%s", g->name);
+    }
+    for (size_t i = 0; i < nl->nlinks; ++i)  // its ports
+        if (nl->links[i].master && has_index(gone, n, nl->links[i].master)) touch(S, c, nl->links[i].index, line);
+    uint8_t body[16];
+    char what[96];
+    snprintf(what, sizeof(what), "delete %s", l->name);
+    plan(S, nl, c, RTM_DELLINK, 0, ENODEV, body, link_body(body, l->index, 0, 0, 0, NULL, 0), what, line);
+}
+
+typedef struct {
+    const Change *c;
+    bool          found, same;
+} NeighPlan;
+
+static void on_neigh_plan(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    (void)S, (void)nl, (void)line;
+    NeighPlan *p = ctx;
+    const Change *c = p->c;
+    uint16_t state;
+    if (len < 12 || m[0] != c->family || (int)u32_at(m + 4) != c->index || (memcpy(&state, m + 8, 2), state == 0))
+        return;
+    const uint8_t *at[NDA_MAX_ + 1];
+    size_t al[NDA_MAX_ + 1], n = addr_len(c->family);
+    nl_attrs(m + 12, len - 12, at, al, NDA_MAX_);
+    if (!at[NDA_DST] || al[NDA_DST] != n || memcmp(at[NDA_DST], c->ip, n) != 0) return;
+    p->found = true;
+    p->same = (state & NUD_PERMANENT_) && at[NDA_LLADDR] && al[NDA_LLADDR] == c->mac_len &&
+              memcmp(at[NDA_LLADDR], c->mac, c->mac_len) == 0;
+}
+
+static void plan_neigh(SabfState *S, Nl *nl, Change *c, int line) {
+    const Link *l = need_link(S, nl, c, c->link, line);
+    touch(S, c, l->index, line);
+    if (c->op == NEIGH_ADD && c->mac_len != l->mac_len)
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s has %d-byte addresses, not %d", c->fname, l->name, (int)l->mac_len,
+                   (int)c->mac_len);
+    NeighPlan p = {c, false, false};
+    uint8_t body[12 + 20 + 36] = {0};
+    body[0] = (uint8_t)c->family;
+    int err = nl_request(S, nl, &p, RTM_GETNEIGH, NL_DUMP, body, 12, RTM_NEWNEIGH, on_neigh_plan, line);
+    if (err) nl_fail(S, c->fname, err, line);
+    if (c->op == NEIGH_ADD ? p.same : !p.found) return;
+    int32_t index = l->index;
+    uint16_t state = NUD_PERMANENT_;
+    memcpy(body + 4, &index, 4);
+    memcpy(body + 8, &state, 2);
+    size_t used = 12;
+    put_attr(body, &used, NDA_DST, c->ip, addr_len(c->family));
+    char ip[46], what[96];
+    ip_text(c->family, c->ip, ip);
+    if (c->op == NEIGH_ADD) {
+        put_attr(body, &used, NDA_LLADDR, c->mac, c->mac_len);
+        snprintf(what, sizeof(what), "add the neighbor %s on %s", ip, l->name);
+        plan(S, nl, c, RTM_NEWNEIGH, NL_CREATE | NL_REPLACE, 0, body, used, what, line);
+    } else {
+        snprintf(what, sizeof(what), "delete the neighbor %s on %s", ip, l->name);
+        plan(S, nl, c, RTM_DELNEIGH, 0, ENOENT, body, used, what, line);
     }
 }
 
@@ -689,6 +1064,11 @@ typedef struct {
     Nl        *nl;      // open during a command
     size_t     newfrom; // while saving: links[newfrom..] are new
     bool       newnoif;
+    uint8_t   *neighs;  // permanent neighbor entries
+    size_t     nlen, ncap;
+    char       created[TOUCH_MAX][16];  // links the change made, which a rollback deletes
+    int        created_index[TOUCH_MAX];  // 0 until it's there
+    int        ncreated;  // links and created share TOUCH_MAX
     char       what[600];  // the link names, and * for routes without a link
 } Watch;
 
@@ -731,6 +1111,55 @@ static int touched_at(const Watch *w, int index) {  // its place in w->links, or
     for (size_t i = 0; i < w->nlinks; ++i)
         if (w->links[i].index == index) return (int)i;
     return -1;
+}
+
+static int created_at(const Watch *w, int index, const char *name) {  // by index, or by name if not NULL
+    for (int i = 0; i < w->ncreated; ++i)
+        if (name ? strcmp(w->created[i], name) == 0 : w->created_index[i] == index) return i;
+    return -1;
+}
+
+// A permanent neighbor entry as a message that would add it back; 0 if it isn't one
+static size_t canon_neigh(const uint8_t *m, size_t len, uint8_t *out) {
+    uint16_t state;
+    if (len < 12 || (m[0] != 2 && m[0] != 10) || (memcpy(&state, m + 8, 2), !(state & NUD_PERMANENT_))) return 0;
+    const uint8_t *at[NDA_MAX_ + 1];
+    size_t al[NDA_MAX_ + 1];
+    nl_attrs(m + 12, len - 12, at, al, NDA_MAX_);
+    if (!at[NDA_DST] || al[NDA_DST] != addr_len(m[0]) || !at[NDA_LLADDR] || al[NDA_LLADDR] > 32) return 0;
+    memset(out, 0, 12);
+    out[0] = m[0];
+    memcpy(out + 4, m + 4, 4);
+    memcpy(out + 8, &state, 2);
+    out[8] = NUD_PERMANENT_;
+    out[9] = 0;
+    out[10] = m[10] & NTF_ROUTER_;
+    size_t used = 12;
+    put_attr(out, &used, NDA_DST, at[NDA_DST], al[NDA_DST]);
+    put_attr(out, &used, NDA_LLADDR, at[NDA_LLADDR], al[NDA_LLADDR]);
+    return used;
+}
+
+// Two canonical entries for the same address on the same link (full: and the same in every way)
+static bool same_neigh(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen, bool full) {
+    if (full) return alen == blen && memcmp(a, b, alen) == 0;
+    size_t n = addr_len(a[0]);
+    return alen >= 16 + n && blen >= 16 + n && a[0] == b[0] && memcmp(a + 4, b + 4, 4) == 0 &&
+           memcmp(a + 16, b + 16, n) == 0;
+}
+
+static bool saved_neigh(const uint8_t *buf, size_t blen, const uint8_t *n, size_t nlen, bool full) {
+    EACH_SAVED(buf, blen, m, mlen)
+    if (same_neigh(m, mlen, n, nlen, full)) return true;
+    return false;
+}
+
+static void on_save_neigh(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    (void)nl;
+    Watch *w = ctx;
+    uint8_t out[80];
+    size_t n = canon_neigh(m, len, out);
+    if (n && touched_at(w, (int)u32_at(out + 4)) >= (int)w->newfrom) save(S, &w->neighs, &w->nlen, &w->ncap, out, n, line);
 }
 
 // An address message as one that would add it back; 0 if it's too big
@@ -827,6 +1256,8 @@ typedef struct {
     int  index[TOUCH_MAX];
     int  n;
     bool noif;
+    char create[2][16];  // links the change will make
+    int  ncreate;
 } Touch;
 
 static void do_touch(Watch *w, void *arg) {
@@ -835,9 +1266,25 @@ static void do_touch(Watch *w, void *arg) {
     Nl *nl = w->nl;
     int line = w->line;
     load_links(S, nl, "net.rollback", line);
+    for (int i = 0; i < w->ncreated; ++i) {  // made by an earlier change, so they're there now
+        const Link *l = w->created_index[i] ? NULL : find_link(nl, w->created[i]);
+        if (l) w->created_index[i] = l->index;
+    }
+    for (int i = 0; i < t->ncreate; ++i) {
+        if (find_link(nl, t->create[i])) continue;  // the change will fail
+        int at = created_at(w, 0, t->create[i]);
+        if (at >= 0) {  // made, deleted, and made again
+            w->created_index[at] = 0;
+            continue;
+        }
+        if (w->nlinks + (size_t)w->ncreated == TOUCH_MAX)
+            sabf_raise(S, ERR_VALUE, line, "a waiting network change can touch at most %d links", TOUCH_MAX);
+        snprintf(w->created[w->ncreated], sizeof(w->created[0]), "%s", t->create[i]);
+        w->created_index[w->ncreated++] = 0;
+    }
     for (int i = 0; i < t->n; ++i) {
-        if (touched_at(w, t->index[i]) >= 0) continue;
-        if (w->nlinks == TOUCH_MAX)
+        if (touched_at(w, t->index[i]) >= 0 || created_at(w, t->index[i], NULL) >= 0) continue;
+        if (w->nlinks + (size_t)w->ncreated == TOUCH_MAX)
             sabf_raise(S, ERR_VALUE, line, "a waiting network change can touch at most %d links", TOUCH_MAX);
         const char *name = link_name(nl, t->index[i]);
         if (!name) sabf_raise(S, ERR_VALUE, line, "link %d is gone", t->index[i]);
@@ -848,6 +1295,9 @@ static void do_touch(Watch *w, void *arg) {
     if (w->nlinks > w->newfrom) {
         uint8_t ifa[8] = {0};
         int err = nl_request(S, nl, w, RTM_GETADDR, NL_DUMP, ifa, sizeof(ifa), RTM_NEWADDR, on_save_addr, line);
+        if (err) nl_fail(S, "net.rollback", err, line);
+        uint8_t ndm[12] = {0};
+        err = nl_request(S, nl, w, RTM_GETNEIGH, NL_DUMP, ndm, sizeof(ndm), RTM_NEWNEIGH, on_save_neigh, line);
         if (err) nl_fail(S, "net.rollback", err, line);
     }
     if (w->nlinks > w->newfrom || w->newnoif) {
@@ -865,16 +1315,22 @@ static void watch_touch(Watch *w, const char *args, char *reply, size_t size) {
     for (const char *p = args; *p;) {
         while (*p == ' ' || *p == '\n') ++p;
         if (!*p) break;
+        size_t n = strcspn(p, " \n");
         if (*p == '*') t.noif = true;
-        else if (t.n < TOUCH_MAX) t.index[t.n++] = atoi(p);
+        else if (*p == '+' && t.ncreate < 2 && n - 1 < sizeof(t.create[0]))
+            snprintf(t.create[t.ncreate++], sizeof(t.create[0]), "%.*s", (int)n - 1, p + 1);
+        else if (*p != '+' && t.n < TOUCH_MAX) t.index[t.n++] = atoi(p);
         while (*p && *p != ' ' && *p != '\n') ++p;
     }
-    size_t nlinks = w->nlinks, alen = w->alen, rlen = w->rlen;
+    size_t nlinks = w->nlinks, alen = w->alen, rlen = w->rlen, nlen = w->nlen;
+    int ncreated = w->ncreated;
     w->newfrom = nlinks;
     if (!guarded(w, do_touch, &t)) {
         w->nlinks = nlinks;
         w->alen = alen;
         w->rlen = rlen;
+        w->nlen = nlen;
+        w->ncreated = ncreated;
         snprintf(reply, size, "error %s\n", w->S->err_message);
         return;
     }
@@ -882,6 +1338,12 @@ static void watch_touch(Watch *w, const char *args, char *reply, size_t size) {
     w->what[0] = '\0';
     for (size_t i = 0; i < w->nlinks; ++i)
         used += (size_t)snprintf(w->what + used, sizeof(w->what) - used, "%s%s", used ? " " : "", w->links[i].name);
+    for (int i = 0; i < w->ncreated; ++i) {
+        bool listed = false;
+        for (size_t j = 0; j < w->nlinks; ++j) listed = listed || strcmp(w->links[j].name, w->created[i]) == 0;
+        if (!listed)
+            used += (size_t)snprintf(w->what + used, sizeof(w->what) - used, "%s%s", used ? " " : "", w->created[i]);
+    }
     if (w->noif) snprintf(w->what + used, sizeof(w->what) - used, "%s*", used ? " " : "");
     snprintf(reply, size, "ok\n");
 }
@@ -909,23 +1371,31 @@ static const char *watch_what(void *ctx) {
 static void undo(Watch *w, int type, int flags, const uint8_t *body, size_t len, bool best_effort, const char *what,
                  char *problem, size_t size) {
     int err = nl_request(w->S, w->nl, NULL, type, flags | NL_ACK, body, len, -1, NULL, w->line);
-    if (!err || best_effort || err == EEXIST || err == ESRCH || err == ENOENT || err == EADDRNOTAVAIL) return;
+    if (!err || best_effort || err == EEXIST || err == ESRCH || err == ENOENT || err == EADDRNOTAVAIL || err == ENODEV)
+        return;
     if (!problem[0]) snprintf(problem, size, "can't %s: %s", what, strerror(err));
 }
 
 static void restore_link(Watch *w, const Link *was, char *problem, size_t size) {
-    const Link *now = NULL;
-    for (size_t i = 0; i < w->nl->nlinks; ++i)
-        if (w->nl->links[i].index == was->index) now = &w->nl->links[i];
+    const Link *now = link_at(w->nl, was->index);
     char what[96];
     if (!now) {
         if (!problem[0]) snprintf(problem, size, "link %s is gone", was->name);
         return;
     }
-    uint8_t body[16 + 4 + 32];
+    uint8_t body[LINK_BODY_MAX];
+    const Link *master = link_at(w->nl, was->master);
+    int kind = strcmp(was->kind, now->kind) == 0 ? kind_of(was->kind) : -1;
+    KindInfo k = {kind, -1, -1, -1, -1, -1, NULL, 0};
+    if ((kind == K_BOND || kind == K_MACVLAN) && was->mode >= 0 && was->mode != now->mode) k.mode = was->mode;
+    if (kind == K_BOND && was->miimon >= 0 && was->miimon != now->miimon) k.miimon = was->miimon;
+    if (kind == K_BRIDGE && was->stp >= 0 && was->stp != now->stp) k.stp = was->stp;
     bool up = (now->flags & IFF_UP_) != 0, rename = strcmp(now->name, was->name) != 0;
-    bool mac = was->mac_len && was->mac_len == now->mac_len && memcmp(was->mac, now->mac, was->mac_len) != 0;
-    if ((rename || mac) && up) {
+    bool to_bond = was->master != now->master && is_bond(master);
+    bool from_bond = was->master != now->master && is_bond(link_at(w->nl, now->master));
+    bool mac = !is_bond(master) && was->mac_len && was->mac_len == now->mac_len &&  // a bond sets its ports' addresses
+               memcmp(was->mac, now->mac, was->mac_len) != 0;
+    if ((rename || mac || to_bond || (kind == K_BOND && k.mode >= 0)) && up) {
         snprintf(what, sizeof(what), "take %s down", now->name);
         undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, IFF_UP_, 0, NULL, 0), false, what, problem, size);
         up = false;
@@ -945,17 +1415,143 @@ static void restore_link(Watch *w, const Link *was, char *problem, size_t size) 
         snprintf(what, sizeof(what), "set the mtu of %s back to %u", was->name, mtu);
         undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MTU, &mtu, 4), false, what, problem, size);
     }
+    if (k.mode >= 0 || k.miimon >= 0 || k.stp >= 0) {
+        size_t used = link_body(body, was->index, 0, 0, 0, NULL, 0);
+        put_linkinfo(body, &used, &k);
+        snprintf(what, sizeof(what), "set the %s settings of %s back", was->kind, was->name);
+        undo(w, RTM_NEWLINK, 0, body, used, false, what, problem, size);
+    }
     if (was->master != now->master) {
-        uint32_t master = (uint32_t)was->master;
+        uint32_t index = (uint32_t)was->master;
         snprintf(what, sizeof(what), "set the master of %s back", was->name);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MASTER, &master, 4), false, what, problem,
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MASTER, &index, 4), false, what, problem,
              size);
+        if (to_bond) up = true;  // a bond brings its ports up, and takes the ones it lets go down
+        else if (from_bond) up = false;
     }
     if (((was->flags & IFF_UP_) != 0) != up) {
         snprintf(what, sizeof(what), "bring %s %s", was->name, was->flags & IFF_UP_ ? "up" : "down");
         undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, was->flags & IFF_UP_, IFF_UP_, 0, NULL, 0), false, what,
              problem, size);
     }
+}
+
+// Links this change made go first (with what's on them)
+static void delete_created(Watch *w, char *problem, size_t size) {
+    uint8_t body[16];
+    char what[96];
+    for (int i = 0; i < w->ncreated; ++i) {
+        const Link *l = w->created_index[i] ? link_at(w->nl, w->created_index[i]) : find_link(w->nl, w->created[i]);
+        if (!l) continue;
+        snprintf(what, sizeof(what), "delete %s", l->name);
+        undo(w, RTM_DELLINK, 0, body, link_body(body, l->index, 0, 0, 0, NULL, 0), false, what, problem, size);
+    }
+}
+
+static void renumber_route(uint8_t *m, size_t len, uint32_t from, uint32_t to) {
+    for (size_t off = 12; off + 4 <= len;) {
+        uint16_t alen, type;
+        memcpy(&alen, m + off, 2);
+        memcpy(&type, m + off + 2, 2);
+        if (alen < 4 || off + alen > len) break;
+        type &= 0x3fff;
+        if (type == RTA_OIF && alen >= 8 && u32_at(m + off + 4) == from) memcpy(m + off + 4, &to, 4);
+        for (size_t h = 4; type == RTA_MULTIPATH && h + 8 <= alen;) {  // rtnexthop: len, flags, hops, ifindex
+            uint16_t hl;
+            memcpy(&hl, m + off + h, 2);
+            if (hl < 8 || h + hl > alen) break;
+            if (u32_at(m + off + h + 4) == from) memcpy(m + off + h + 4, &to, 4);
+            h += pad4(hl);
+        }
+        off += pad4(alen);
+    }
+}
+
+// A link made again has another index: what was saved with the old one gets the new one
+static void renumber(Watch *w, const char *name) {
+    const Link *now = find_link(w->nl, name);
+    int at = -1;
+    for (size_t i = 0; i < w->nlinks; ++i)
+        if (strcmp(w->links[i].name, name) == 0 && !link_at(w->nl, w->links[i].index)) at = (int)i;
+    if (!now || at < 0) return;
+    int from = w->links[at].index, to = now->index;
+    for (size_t i = 0; i < w->nlinks; ++i) {
+        Link *l = &w->links[i];
+        if (l->index == from) l->index = to;
+        if (l->master == from) l->master = to;
+        if (l->parent == from) l->parent = to;
+    }
+    EACH_SAVED(w->addrs, w->alen, m, mlen)
+    if (mlen >= 8 && (int)u32_at(m + 4) == from) memcpy((uint8_t *)m + 4, &to, 4);
+    EACH_SAVED(w->neighs, w->nlen, m, mlen)
+    if (mlen >= 8 && (int)u32_at(m + 4) == from) memcpy((uint8_t *)m + 4, &to, 4);
+    EACH_SAVED(w->routes, w->rlen, m, mlen)
+    renumber_route((uint8_t *)m, mlen, (uint32_t)from, (uint32_t)to);
+}
+
+// Makes a deleted link again as the kind of link it was, at its old index if that's free (restore_link
+// puts back the rest); 0 or the errno
+static int make_again(Watch *w, const Link *was, const Link *peer) {
+    KindInfo k = {kind_of(was->kind), was->vlan_id, was->vlan_proto, was->mode, was->miimon, was->stp,
+                  peer ? peer->name : NULL, peer ? peer->index : 0};
+    uint8_t body[LINK_BODY_MAX];
+    int err = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {  // EEXIST: the index is taken (the name isn't)
+        size_t used = link_body(body, attempt ? 0 : was->index, 0, 0, IFLA_IFNAME, was->name, strlen(was->name) + 1);
+        uint32_t parent = (uint32_t)was->parent;
+        if (was->parent && k.kind != K_VETH) put_attr(body, &used, IFLA_LINK, &parent, 4);
+        if (attempt) k.peer_index = 0;
+        put_linkinfo(body, &used, &k);
+        err = nl_request(w->S, w->nl, NULL, RTM_NEWLINK, NL_CREATE | NL_EXCL | NL_ACK, body, used, -1, NULL, w->line);
+        if (err != EEXIST && err != EBUSY) break;
+    }
+    return err;
+}
+
+// Deleted links come back in rounds: a vlan after the link it's on
+static void make_links_again(Watch *w, char *problem, size_t size) {
+    SabfState *S = w->S;
+    Nl *nl = w->nl;
+    for (int round = 0; round < 8; ++round) {
+        bool made = false;
+        load_links(S, nl, "net.rollback", w->line);
+        for (size_t i = 0; i < w->nlinks; ++i) {
+            const Link *was = &w->links[i], *peer = NULL;
+            if (link_at(nl, was->index) || !can_make_again(was)) continue;
+            if (kind_of(was->kind) == K_VETH) {
+                int at = touched_at(w, was->parent);
+                if (at < 0 || link_at(nl, w->links[at].index)) continue;
+                peer = &w->links[at];
+            } else if (was->parent && !link_at(nl, was->parent)) {
+                continue;  // its parent comes back first
+            }
+            const char *taken = find_link(nl, was->name) ? was->name : peer && find_link(nl, peer->name) ? peer->name : NULL;
+            if (taken) {
+                if (!problem[0]) snprintf(problem, size, "can't make %s again: there is another link named %s", was->name, taken);
+                continue;
+            }
+            int err = make_again(w, was, peer);
+            if (err) {
+                if (!problem[0]) snprintf(problem, size, "can't make %s again: %s", was->name, strerror(err));
+                continue;
+            }
+            made = true;
+            char name[16], other[16] = "";
+            snprintf(name, sizeof(name), "%s", was->name);
+            if (peer) snprintf(other, sizeof(other), "%s", peer->name);
+            load_links(S, nl, "net.rollback", w->line);
+            renumber(w, name);
+            if (other[0]) renumber(w, other);
+        }
+        if (!made) break;
+    }
+}
+
+static void on_current_neigh(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
+    Watch *w = ctx;
+    uint8_t out[80];
+    size_t n = canon_neigh(m, len, out);
+    if (n && touched_at(w, (int)u32_at(out + 4)) >= 0) save(S, &nl->data, &nl->dlen, &nl->dcap, out, n, line);
 }
 
 static void on_current_addr(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t len, int line) {
@@ -978,8 +1574,8 @@ static void on_current_route(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, 
 static void read_current(Watch *w, int type, OnMsg fn) {
     w->nl->dlen = 0;
     uint8_t body[12] = {0};
-    int err = nl_request(w->S, w->nl, w, type, NL_DUMP, body, type == RTM_GETADDR ? 8 : 12,
-                         type == RTM_GETADDR ? RTM_NEWADDR : RTM_NEWROUTE, fn, w->line);
+    int reply = type == RTM_GETADDR ? RTM_NEWADDR : type == RTM_GETNEIGH ? RTM_NEWNEIGH : RTM_NEWROUTE;
+    int err = nl_request(w->S, w->nl, w, type, NL_DUMP, body, type == RTM_GETADDR ? 8 : 12, reply, fn, w->line);
     if (err) nl_fail(w->S, "net.rollback", err, w->line);
 }
 
@@ -1018,14 +1614,18 @@ static void restore_v4_order(Watch *w, int index, char *problem, size_t size) {
     }
 }
 
-// Puts the touched links back as saved: their settings, then their addresses, then the routes through
-// them (deleting what wasn't there first). Routes the kernel makes itself (proto kernel) come and go with
-// the addresses and the links' state, so they're never deleted, and adding one back is best effort.
+// Deletes the links the change made, makes the deleted ones again, then puts the touched links back as
+// saved: their settings, addresses, permanent neighbors and the routes through them (deleting what wasn't
+// there first). Routes the kernel makes itself (proto kernel) come and go with the addresses and the
+// links' state, so they're never deleted, and adding one back is best effort.
 static void do_rollback(Watch *w, void *arg) {
     (void)arg;
     SabfState *S = w->S;
     Nl *nl = w->nl;
     char problem[300] = "";
+    load_links(S, nl, "net.rollback", w->line);
+    delete_created(w, problem, sizeof(problem));
+    make_links_again(w, problem, sizeof(problem));
     load_links(S, nl, "net.rollback", w->line);
     for (size_t i = 0; i < w->nlinks; ++i) restore_link(w, &w->links[i], problem, sizeof(problem));
 
@@ -1043,6 +1643,14 @@ static void do_rollback(Watch *w, void *arg) {
     }
     read_current(w, RTM_GETADDR, on_current_addr);
     for (size_t i = 0; i < w->nlinks; ++i) restore_v4_order(w, w->links[i].index, problem, sizeof(problem));
+
+    read_current(w, RTM_GETNEIGH, on_current_neigh);
+    EACH_SAVED(nl->data, nl->dlen, m, mlen)
+    if (!saved_neigh(w->neighs, w->nlen, m, mlen, false))
+        undo(w, RTM_DELNEIGH, 0, m, mlen, false, "delete a neighbor", problem, sizeof(problem));
+    EACH_SAVED(w->neighs, w->nlen, m, mlen)
+    if (!saved_neigh(nl->data, nl->dlen, m, mlen, true))
+        undo(w, RTM_NEWNEIGH, NL_CREATE | NL_REPLACE, m, mlen, false, "add a neighbor back", problem, sizeof(problem));
 
     read_current(w, RTM_GETROUTE, on_current_route);
     EACH_SAVED(nl->data, nl->dlen, m, mlen) {
@@ -1150,9 +1758,10 @@ static bool watch_change(SabfState *S, const Change *c, Confirm *P, int line) {
         S->net_watch_line = line;
         S->net_watch_seconds = c->confirm;
     }
-    char cmd[16 + TOUCH_MAX * 12];
+    char cmd[16 + TOUCH_MAX * 12 + 40];
     size_t used = (size_t)snprintf(cmd, sizeof(cmd), "touch");
     for (int i = 0; i < c->ntouched; ++i) used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, " %d", c->touched[i]);
+    for (int i = 0; i < c->ncreate; ++i) used += (size_t)snprintf(cmd + used, sizeof(cmd) - used, " +%s", c->create[i]);
     snprintf(cmd + used, sizeof(cmd) - used, "%s\n", c->noif ? " *" : "");
     int r = confirm_ask(P, cmd, answer, sizeof(answer), false);
     if (r > 0 && strcmp(answer, "ok") == 0 && !fresh && c->confirm > 0) {
@@ -1183,19 +1792,45 @@ static void change_error(SabfState *S, const Change *c, const MsgHead *h, int er
     sabf_raise(S, ERR_OS, line, "%s(): can't %s (%s)", c->fname, h->what, strerror(err));
 }
 
+// Whether a change of this run waits for confirmation (later changes join it)
+static bool waiting_here(SabfState *S) {
+    Confirm P;
+    double left = 0;
+    int pid = 0;
+    char what[600];
+    return S->net_watcher && confirm_init(&P, "net", "network", false) &&
+           confirm_status(&P, &left, &pid, what, sizeof(what), true) > 0 && pid == S->net_watcher;
+}
+
 static Value body_change(SabfState *S, Nl *nl, void *ctx, int line) {
     Change *c = ctx;
     load_links(S, nl, c->fname, line);
-    if (c->link) c->index = need_link(S, nl, c, c->link, line)->index;
+    if (c->link && c->op != LINK_ADD && c->op != LINK_DEL) c->index = need_link(S, nl, c, c->link, line)->index;
     if (c->is_default && !c->family) c->family = 2;
-    if (c->op == LINK_SET) plan_link_set(S, nl, c, line);
-    else if (c->op == ADDR_ADD || c->op == ADDR_DEL) plan_addr(S, nl, c, line);
-    else plan_route(S, nl, c, line);
+    switch (c->op) {
+    case LINK_SET: plan_link_set(S, nl, c, line); break;
+    case LINK_ADD: plan_link_add(S, nl, c, line); break;
+    case LINK_DEL: plan_link_del(S, nl, c, line); break;
+    case NEIGH_ADD:
+    case NEIGH_DEL: plan_neigh(S, nl, c, line); break;
+    case ADDR_ADD:
+    case ADDR_DEL: plan_addr(S, nl, c, line); break;
+    default: plan_route(S, nl, c, line);
+    }
     for (int i = 0; i < c->ntouched; ++i) {
         const char *name = link_name(nl, c->touched[i]);
         guard_netcfg(S, name ? name : "", line);
     }
     if (c->noif) guard_netcfg(S, NULL, line);
+    if (c->lost[0] && (c->confirm > 0 || waiting_here(S))) {
+        const char *when = c->confirm > 0 ? "with confirm=" : "while a change waits for confirmation";
+        if (strcmp(c->lost, c->link) == 0)
+            sabf_raise(S, ERR_VALUE, line, "%s(): a rollback couldn't make %s again, so it can't be deleted %s (only "
+                       "dummy, bridge, vlan, veth, bond and macvlan links can be)", c->fname, c->lost, when);
+        sabf_raise(S, ERR_VALUE, line, "%s(): %s goes with %s, and a rollback couldn't make it again, so %s can't be "
+                   "deleted %s (only dummy, bridge, vlan, veth, bond and macvlan links can be)", c->fname, c->lost,
+                   c->link, c->link, when);
+    }
     if (c->nmsgs == 0) {
         audit_arg(S, "unchanged", 9);
         if (dry_run_skip(S)) return make_bool(0);
@@ -1228,6 +1863,8 @@ static Value run_change(SabfState *S, Change *c, int line) {
     if (c->link) guard_netcfg(S, c->link, line);
     if (c->rename) guard_netcfg(S, c->rename, line);
     if (c->master) guard_netcfg(S, c->master, line);
+    if (c->parent) guard_netcfg(S, c->parent, line);
+    if (c->peer_name) guard_netcfg(S, c->peer_name, line);
     return nl_with(S, c->fname, NETLINK_ROUTE_, body_change, c, line);
 }
 
@@ -1239,16 +1876,7 @@ Value net_link_set(SabfState *S, int argc, Value *args, int line) {
     Value *kw = args + argc;
     c.link = link_arg(S, &c, "link", args[0], line);
     if (!c.link) sabf_raise(S, ERR_TYPE, line, "net.link_set() takes a link name, not nil");
-    if (kw[0].type != VAL_NIL && kw[0].type != VAL_BOOL)
-        sabf_raise(S, ERR_TYPE, line, "net.link_set(): up takes true or false, not %s", value_type_to_string(kw[0].type));
-    if (kw[0].type == VAL_BOOL) c.up = kw[0].as.i != 0;
-    c.mtu = uint_arg(S, &c, "mtu", kw[1], 1, INT32_MAX, line);
-    mac_arg(S, &c, kw[2], line);
-    if (kw[3].type == VAL_BOOL && !kw[3].as.i) c.nomaster = true;
-    else if (kw[3].type != VAL_NIL && kw[3].type != VAL_STRING)
-        sabf_raise(S, ERR_TYPE, line, "net.link_set(): master takes a link name, or false to take the link out of its "
-                   "master, not %s", kw[3].type == VAL_BOOL ? "true" : value_type_to_string(kw[3].type));
-    else c.master = link_arg(S, &c, "master", kw[3], line);
+    settings_args(S, &c, kw, line);
     rename_arg(S, &c, kw[4], line);
     check_confirm(S, &c, kw[5], line);
     audit_begin(S, c.fname, line);
@@ -1256,6 +1884,124 @@ Value net_link_set(SabfState *S, int argc, Value *args, int line) {
     for (int k = 0; k < 6; ++k)
         if (kw[k].type != VAL_NIL) audit_kv(S, link_set_params[k], kw[k]);
     return run_change(S, &c, line);
+}
+
+// Which of parent id protocol peer mode miimon stp (net.link_add's first keywords) each kind takes
+static const unsigned kind_takes[] = {[K_DUMMY] = 0, [K_BRIDGE] = 1u << 6, [K_VLAN] = 7, [K_VETH] = 1u << 3,
+                                      [K_BOND] = 3u << 4, [K_MACVLAN] = 1u | 1u << 4};
+
+// net.link_add(name, kind, parent=, id=, protocol=, peer=, mode=, miimon=, stp=, up=, mtu=, mac=, master=,
+// confirm=): makes the link if there's none by that name, then sets it up as net.link_set does
+Value net_link_add(SabfState *S, int argc, Value *args, int line) {
+    Change c;
+    init_change(&c, "net.link_add", LINK_ADD);
+    expect_argc(S, c.fname, argc, 2, 2, line);
+    Value *kw = args + argc;
+    c.link = new_name_arg(S, &c, "name", args[0], line);
+    if (!c.link) sabf_raise(S, ERR_TYPE, line, "net.link_add() takes a link name, not nil");
+    if (args[1].type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "net.link_add(): kind takes a name like \"bridge\", not %s",
+                   value_type_to_string(args[1].type));
+    c.kind = kind_of(AS_STRING(args[1])->chars);
+    if (c.kind < 0)
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): kind must be \"dummy\", \"bridge\", \"vlan\", \"veth\", "
+                   "\"bond\" or \"macvlan\", not \"%.40s\"", AS_STRING(args[1])->chars);
+    const char *kind = kind_names[c.kind];
+    for (int k = 0; k < 7; ++k)
+        if (kw[k].type != VAL_NIL && !(kind_takes[c.kind] & 1u << k))
+            sabf_raise(S, ERR_VALUE, line, "net.link_add(): a %s link takes no %s", kind, link_add_params[k]);
+    c.parent = link_arg(S, &c, "parent", kw[0], line);
+    if ((c.kind == K_VLAN || c.kind == K_MACVLAN) && !c.parent)
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): a %s link needs parent=", kind);
+    if (c.parent && strcmp(c.parent, c.link) == 0)
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): a link can't be its own parent");
+    if (c.kind == K_VLAN) {
+        if (kw[1].type == VAL_NIL) sabf_raise(S, ERR_VALUE, line, "net.link_add(): a vlan link needs id=");
+        c.vlan_id = (int)uint_arg(S, &c, "id", kw[1], 0, 4094, line);
+        c.vlan_proto = VLAN_8021Q;
+        if (kw[2].type != VAL_NIL && kw[2].type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "net.link_add(): protocol takes \"802.1Q\" or \"802.1ad\", not %s",
+                       value_type_to_string(kw[2].type));
+        if (kw[2].type == VAL_STRING) {
+            const char *proto = AS_STRING(kw[2])->chars;
+            if (strcasecmp(proto, "802.1ad") == 0) c.vlan_proto = VLAN_8021AD;
+            else if (strcasecmp(proto, "802.1Q") != 0)
+                sabf_raise(S, ERR_VALUE, line, "net.link_add(): protocol must be \"802.1Q\" or \"802.1ad\", not \"%.40s\"",
+                           proto);
+        }
+    }
+    c.peer_name = new_name_arg(S, &c, "peer", kw[3], line);
+    if (c.kind == K_VETH && !c.peer_name) sabf_raise(S, ERR_VALUE, line, "net.link_add(): a veth link needs peer=");
+    if (c.peer_name && strcmp(c.peer_name, c.link) == 0)
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): a veth's peer needs a name of its own");
+    c.mode = mode_arg(S, &c, kw[4], line);
+    if (kw[5].type != VAL_NIL) {
+        if (!is_number(kw[5]) || kw[5].type == VAL_BOOL)
+            sabf_raise(S, ERR_TYPE, line, "net.link_add(): miimon takes seconds (miimon=100ms), not %s",
+                       value_type_to_string(kw[5].type));
+        double secs = as_float(kw[5]);
+        if (!(secs >= 0 && secs <= 86400)) sabf_raise(S, ERR_VALUE, line, "net.link_add(): miimon must be from 0 to 1d");
+        c.miimon = (int)(secs * 1000 + 0.5);
+    }
+    if (kw[6].type != VAL_NIL && kw[6].type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "net.link_add(): stp takes true or false, not %s", value_type_to_string(kw[6].type));
+    if (kw[6].type == VAL_BOOL) c.stp = kw[6].as.i != 0;
+    settings_args(S, &c, kw + 7, line);
+    if (c.mac_len && c.mac_len != 6)
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): a %s link has a 6-byte address, not %d", kind, (int)c.mac_len);
+    if (c.master && (strcmp(c.master, c.link) == 0 || (c.peer_name && strcmp(c.master, c.peer_name) == 0)))
+        sabf_raise(S, ERR_VALUE, line, "net.link_add(): a link can't be its own master");
+    check_confirm(S, &c, kw[11], line);
+    audit_begin(S, c.fname, line);
+    audit_arg_value(S, args[0]);
+    audit_arg_value(S, args[1]);
+    for (int k = 0; k < 12; ++k)
+        if (kw[k].type != VAL_NIL) audit_kv(S, link_add_params[k], kw[k]);
+    return run_change(S, &c, line);
+}
+
+// net.link_del(name, confirm=): deletes the link (and what goes with it: a veth's peer, vlans and macvlans on
+// it); false if there's none
+Value net_link_del(SabfState *S, int argc, Value *args, int line) {
+    Change c;
+    init_change(&c, "net.link_del", LINK_DEL);
+    expect_argc(S, c.fname, argc, 1, 1, line);
+    c.link = link_arg(S, &c, "link", args[0], line);
+    if (!c.link) sabf_raise(S, ERR_TYPE, line, "net.link_del() takes a link name, not nil");
+    check_confirm(S, &c, args[argc], line);
+    audit_begin(S, c.fname, line);
+    audit_arg_value(S, args[0]);
+    if (args[argc].type != VAL_NIL) audit_kv(S, "confirm", args[argc]);
+    return run_change(S, &c, line);
+}
+
+static Value neighbor_change(SabfState *S, int argc, Value *args, int line, int op) {
+    Change c;
+    init_change(&c, op == NEIGH_ADD ? "net.neighbor_add" : "net.neighbor_del", op);
+    int n = op == NEIGH_ADD ? 3 : 2;
+    expect_argc(S, c.fname, argc, n, n, line);
+    c.link = link_arg(S, &c, "link", args[0], line);
+    if (!c.link) sabf_raise(S, ERR_TYPE, line, "%s() takes a link name, not nil", c.fname);
+    c.family = ip_arg(S, &c, "ip", args[1], c.ip, line);
+    if (op == NEIGH_ADD) {
+        if (args[2].type == VAL_NIL) sabf_raise(S, ERR_TYPE, line, "net.neighbor_add() takes a mac, not nil");
+        mac_arg(S, &c, args[2], line);
+    }
+    check_confirm(S, &c, args[argc], line);
+    audit_begin(S, c.fname, line);
+    for (int i = 0; i < n; ++i) audit_arg_value(S, args[i]);
+    if (args[argc].type != VAL_NIL) audit_kv(S, "confirm", args[argc]);
+    return run_change(S, &c, line);
+}
+
+// net.neighbor_add(link, ip, mac, confirm=): a permanent entry (one for that ip on the link is replaced)
+Value net_neighbor_add(SabfState *S, int argc, Value *args, int line) {
+    return neighbor_change(S, argc, args, line, NEIGH_ADD);
+}
+
+// net.neighbor_del(link, ip, confirm=): false if there's no entry
+Value net_neighbor_del(SabfState *S, int argc, Value *args, int line) {
+    return neighbor_change(S, argc, args, line, NEIGH_DEL);
 }
 
 static Value addr_change(SabfState *S, int argc, Value *args, int line, int op) {

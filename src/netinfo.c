@@ -23,8 +23,6 @@
 #include "rtnl.h"
 
 // From the kernel's uapi headers (linux/neighbour.h, linux/inet_diag.h), which musl builds lack
-enum { NDA_DST = 1, NDA_LLADDR, NDA_MAX_ = 2 };
-#define NUD_NOARP_    0x40
 #define NTF_ROUTER_   0x80
 #define TCP_STATE_BITS 0xffe  // TCP_ESTABLISHED (1) to TCP_CLOSING (11), without TCP_NEW_SYN_RECV
 
@@ -267,6 +265,7 @@ static void on_link(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t le
     l->index = (int)u32_at(m + 4);
     l->flags = u32_at(m + 8);
     l->operstate = -1;
+    l->vlan_id = l->vlan_proto = l->mode = l->miimon = l->stp = -1;
     const uint8_t *at[IFLA_MAX_ + 1];
     size_t al[IFLA_MAX_ + 1];
     nl_attrs(m + 16, len - 16, at, al, IFLA_MAX_);
@@ -281,14 +280,34 @@ static void on_link(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size_t le
     if (at[IFLA_MTU] && al[IFLA_MTU] >= 4) l->mtu = u32_at(at[IFLA_MTU]);
     if (at[IFLA_MASTER] && al[IFLA_MASTER] >= 4) l->master = (int)u32_at(at[IFLA_MASTER]);
     if (at[IFLA_OPERSTATE] && al[IFLA_OPERSTATE] >= 1) l->operstate = at[IFLA_OPERSTATE][0];
+    if (at[IFLA_LINK] && al[IFLA_LINK] >= 4 && !at[IFLA_LINK_NETNSID]) l->parent = (int)u32_at(at[IFLA_LINK]);
     if (at[IFLA_LINKINFO]) {  // IFLA_INFO_KIND: "veth", "bridge", "vlan", ...
-        const uint8_t *info[2];
-        size_t il[2];
-        nl_attrs(at[IFLA_LINKINFO], al[IFLA_LINKINFO], info, il, 1);
-        if (info[1]) {
-            n = strnlen((const char *)info[1], il[1]);
+        const uint8_t *info[IFLA_INFO_DATA + 1];
+        size_t il[IFLA_INFO_DATA + 1];
+        nl_attrs(at[IFLA_LINKINFO], al[IFLA_LINKINFO], info, il, IFLA_INFO_DATA);
+        if (info[IFLA_INFO_KIND]) {
+            n = strnlen((const char *)info[IFLA_INFO_KIND], il[IFLA_INFO_KIND]);
             if (n >= sizeof(l->kind)) n = sizeof(l->kind) - 1;
-            memcpy(l->kind, info[1], n);
+            memcpy(l->kind, info[IFLA_INFO_KIND], n);
+        }
+        const uint8_t *d[LINK_DATA_MAX_ + 1];
+        size_t dl[LINK_DATA_MAX_ + 1];
+        nl_attrs(info[IFLA_INFO_DATA], info[IFLA_INFO_DATA] ? il[IFLA_INFO_DATA] : 0, d, dl, LINK_DATA_MAX_);
+        if (strcmp(l->kind, "vlan") == 0) {
+            uint16_t v;
+            if (d[IFLA_VLAN_ID] && dl[IFLA_VLAN_ID] >= 2) {
+                memcpy(&v, d[IFLA_VLAN_ID], 2);
+                l->vlan_id = v;
+            }
+            if (d[IFLA_VLAN_PROTOCOL] && dl[IFLA_VLAN_PROTOCOL] >= 2)  // big-endian
+                l->vlan_proto = d[IFLA_VLAN_PROTOCOL][0] << 8 | d[IFLA_VLAN_PROTOCOL][1];
+        } else if (strcmp(l->kind, "macvlan") == 0) {
+            if (d[IFLA_MACVLAN_MODE] && dl[IFLA_MACVLAN_MODE] >= 4) l->mode = (int)u32_at(d[IFLA_MACVLAN_MODE]);
+        } else if (strcmp(l->kind, "bond") == 0) {
+            if (d[IFLA_BOND_MODE] && dl[IFLA_BOND_MODE] >= 1) l->mode = d[IFLA_BOND_MODE][0];
+            if (d[IFLA_BOND_MIIMON] && dl[IFLA_BOND_MIIMON] >= 4) l->miimon = (int)u32_at(d[IFLA_BOND_MIIMON]);
+        } else if (strcmp(l->kind, "bridge") == 0) {
+            if (d[IFLA_BR_STP_STATE] && dl[IFLA_BR_STP_STATE] >= 4) l->stp = u32_at(d[IFLA_BR_STP_STATE]) != 0;
         }
     }
     if (at[IFLA_STATS64] && al[IFLA_STATS64] >= sizeof(l->stats)) {

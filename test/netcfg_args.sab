@@ -1,5 +1,5 @@
-# Arguments of net.link_set, net.addr_add / addr_del and net.route_add / route_del are checked before
-# anything is changed; a link that isn't there is a ValueError
+# Arguments of net.link_set, link_add / link_del, net.addr_add / addr_del, net.route_add / route_del and
+# net.neighbor_add / neighbor_del are checked before anything is changed; a link that isn't there is a ValueError
 def check(f):
     try:
         print(f())
@@ -26,6 +26,43 @@ check(lambda: net.link_set("sabf-nolink", up=true, confirm=0))  # ValueError: mo
 check(lambda: net.link_set("sabf-nolink", up=true, confirm=2d))  # ValueError: at most a day
 check(lambda: net.link_set("sabf-nolink", up=true, confirm="1m"))  # TypeError
 check(lambda: net.link_set("sabf-nolink", speed=100))  # TypeError: no such keyword
+
+# making and deleting links
+check(lambda: net.link_add("sabf-new"))  # TypeError: 2 arguments
+check(lambda: net.link_add("sabf-new", "vxlan"))  # ValueError: dummy, bridge, ...
+check(lambda: net.link_add("sabf-new", 1))  # TypeError
+check(lambda: net.link_add("", "dummy"))  # ValueError: 1 to 15 characters
+check(lambda: net.link_add("sabf-new-too-long", "dummy"))  # ValueError: 1 to 15 characters
+check(lambda: net.link_add("sabf-new", "dummy", parent="sabf-nolink"))  # ValueError: a dummy takes no parent
+check(lambda: net.link_add("sabf-new", "bridge", mode="bridge"))  # ValueError: a bridge takes no mode
+check(lambda: net.link_add("sabf-new", "vlan", id=5))  # ValueError: needs parent=
+check(lambda: net.link_add("sabf-new", "vlan", parent="sabf-nolink"))  # ValueError: needs id=
+check(lambda: net.link_add("sabf-new", "vlan", parent="sabf-nolink", id=4095))  # ValueError: 0 to 4094
+check(lambda: net.link_add("sabf-new", "vlan", parent="sabf-new", id=5))  # ValueError: its own parent
+check(lambda: net.link_add("sabf-new", "vlan", parent="sabf-nolink", id=5, protocol="802.1x"))  # ValueError
+check(lambda: net.link_add("sabf-new", "veth"))  # ValueError: needs peer=
+check(lambda: net.link_add("sabf-new", "veth", peer="sabf-new"))  # ValueError: a name of its own
+check(lambda: net.link_add("sabf-new", "veth", peer="a:b"))  # ValueError: without :
+check(lambda: net.link_add("sabf-new", "bond", mode="lacp"))  # ValueError: balance-rr, ...
+check(lambda: net.link_add("sabf-new", "macvlan", parent="sabf-nolink", mode="vepa2"))  # ValueError: private, ...
+check(lambda: net.link_add("sabf-new", "bond", miimon=-1))  # ValueError: from 0
+check(lambda: net.link_add("sabf-new", "bond", miimon=true))  # TypeError: seconds
+check(lambda: net.link_add("sabf-new", "bridge", stp=1))  # TypeError: true or false
+check(lambda: net.link_add("sabf-new", "dummy", mac="02:00:00:00:01"))  # ValueError: 6-byte address
+check(lambda: net.link_add("sabf-new", "dummy", master="sabf-new"))  # ValueError: its own master
+check(lambda: net.link_add("sabf-new", "dummy", rename="x"))  # TypeError: no such keyword
+check(lambda: net.link_add("sabf-new", "vlan", parent="sabf-nolink", id=5))  # ValueError: no link named
+check(lambda: net.link_del())  # TypeError
+check(lambda: net.link_del(nil))  # TypeError
+check(lambda: net.link_del("sabf-nolink", confirm=-1))  # ValueError: more than 0
+
+# neighbors
+check(lambda: net.neighbor_add("sabf-nolink", "10.0.0.2"))  # TypeError: 3 arguments
+check(lambda: net.neighbor_add("sabf-nolink", "10.0.0.2", nil))  # TypeError: a mac
+check(lambda: net.neighbor_add("sabf-nolink", "10.0.0.0/24", "02:00:00:00:00:02"))  # ValueError: not a valid IP address
+check(lambda: net.neighbor_add("sabf-nolink", "10.0.0.2", "02:00"))  # ValueError: no link named (its type decides the length)
+check(lambda: net.neighbor_del("sabf-nolink", "10.0.0.2", "02:00:00:00:00:02"))  # TypeError: 2 arguments
+check(lambda: net.neighbor_del("sabf-nolink", 10))  # TypeError
 
 # addresses
 check(lambda: net.addr_add("sabf-nolink"))  # TypeError: 2 arguments

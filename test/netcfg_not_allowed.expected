@@ -9,4 +9,14 @@ NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
 NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
 NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
 NotAllowedError: Not allowed to change routes without a link (see --allow-netcfg)
+true
+NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
+NotAllowedError: Not allowed to change network link v1 (see --allow-netcfg)
+NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
+true
+NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
+true
+NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
+NotAllowedError: Not allowed to change network link d1 (see --allow-netcfg)
+NotAllowedError: Not allowed to change network link d0.6 (see --allow-netcfg)
 false false
