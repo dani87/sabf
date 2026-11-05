@@ -133,3 +133,16 @@ try:
 except ZeroDivisionError:
     print("error")                           # error
 print(nest.search("zz q7").span(), nest.findall("a1 b2"))  # [3, 5] [["a", "1"], ["b", "2"]]
+
+# Patterns with a literal every match contains: it's looked for first, within pos..endpos
+lit = re.compile("abc")
+print(lit.search("abcxxabc", 1).span())           # [5, 8]
+print(lit.search("xxabc", 0, 4))                  # nil
+print(lit.match("zabc", 1).span())                # [1, 4]
+print(re.search("éa", "aéaéa").span())            # [1, 3]
+print(re.search(r"\bfoo", "xfoo foo").span())     # [5, 8]
+print(re.search(r"(?i)a-b", "xA-B").span())       # [1, 4]
+print(re.search(r"(?i)k", "K") != nil)       # true
+print(re.findall(r"x(\d)y", "x1y x2 x3y"))        # ["1", "3"]
+print(re.search(b"ab+c", b"zzabbbc").span())      # [2, 7]
+print(re.sub(r"(a)(bc)", "<\\2>", "abc-abc"))     # <bc>-<bc>

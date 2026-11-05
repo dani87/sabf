@@ -26,10 +26,14 @@ static inline void *sabf_memmem(const void *haystack, size_t haystacklen, const 
     if (!needlelen) return (void*)haystack; // trivially match empty needle
     if (needlelen > haystacklen) return NULL;
 
-    const char *last = (const char *)haystack + haystacklen - needlelen;
-    for (const char *p = (const char *)haystack; p <= last; ++p) {
-        if (memcmp(p, needle, needlelen) == 0)
-            return (void*)p;
+    // jump between occurrences of the first byte, then compare the rest
+    const unsigned char *p = (const unsigned char *)haystack, *first = (const unsigned char *)needle;
+    const unsigned char *last = p + haystacklen - needlelen;
+    while (p <= last) {
+        p = (const unsigned char *)memchr(p, *first, (size_t)(last - p) + 1);
+        if (!p) return NULL;
+        if (memcmp(p + 1, first + 1, needlelen - 1) == 0) return (void *)p;
+        p++;
     }
     return NULL;
 }

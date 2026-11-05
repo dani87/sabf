@@ -18,6 +18,7 @@
 
 #include "regex.h"
 #include "unicode.h"
+#include "utils.h"
 
 #define MAX_INST     100000    // instructions in a program
 #define MAX_WORK     (1 << 19) // instructions * capture slots, which bounds the VM's memory
@@ -41,6 +42,8 @@ typedef struct {
 typedef struct {
     int32_t first, count;   // ranges[first .. first + count)
     uint8_t negated, builtins, ascii, pad;
+    uint8_t map[16];        // in the compiled program: the answer for each ASCII character, case and
+                            // negation included (a class is used with one fold setting)
 } Class;
 
 struct Regex {
@@ -49,14 +52,18 @@ struct Regex {
     int32_t bytes;
     int32_t use_start;      // matches can only start at a byte in `start`
     int32_t pad;
+    int32_t lit_len;        // every match contains these bytes (literal_of), or 0
+    int32_t lit_prefix;     // ... and starts with them
     uint8_t start[32];      // a bit per byte
-    // followed by Inst[ninst], Class[nclasses], uint32_t[2 * nranges], char names[names_len]
+    // followed by Inst[ninst], Class[nclasses], uint32_t[2 * nranges], char names[names_len],
+    // uint8_t literal[lit_len]
 };
 
 static const Inst *insts_of(const Regex *re) { return (const Inst *)(re + 1); }
 static const Class *classes_of(const Regex *re) { return (const Class *)(insts_of(re) + re->ninst); }
 static const uint32_t *ranges_of(const Regex *re) { return (const uint32_t *)(classes_of(re) + re->nclasses); }
 static const char *names_of(const Regex *re) { return (const char *)(ranges_of(re) + 2 * re->nranges); }
+static const char *literal_of(const Regex *re) { return names_of(re) + re->names_len; }
 
 // ---- characters ----
 
@@ -125,6 +132,8 @@ static bool class_match(const Regex *re, const Class *cl, uint32_t c, int fold) 
 
 enum { N_EMPTY, N_CHAR, N_ANY, N_CLASS, N_CAT, N_ALT, N_REPEAT, N_GROUP, N_ASSERT };
 
+#define MAX_LITERAL 32
+
 typedef struct {
     uint8_t kind;
     uint8_t fold;    // CHAR, CLASS
@@ -151,6 +160,9 @@ typedef struct {
     int         ngroups;
     Inst       *insts;
     int         ninst, cap_insts;
+    unsigned char lit[MAX_LITERAL], run[MAX_LITERAL];  // required_literal(): the longest run, the current one
+    int         lit_len, run_len;
+    bool        lit_prefix, run_prefix, before;  // before: the current run may not start the match
     RegexError *err;
     jmp_buf     fail;
 } Compiler;
@@ -158,9 +170,11 @@ typedef struct {
 #if defined(__GNUC__) || defined(__clang__)
 #define NORETURN __attribute__((noreturn))
 #define PRINTF(a, b) __attribute__((format(printf, a, b)))
+#define NOINLINE __attribute__((noinline))
 #else
 #define NORETURN
 #define PRINTF(a, b)
+#define NOINLINE
 #endif
 
 static void NORETURN fail(Compiler *C, const unsigned char *where, const char *fmt, ...) PRINTF(3, 4);
@@ -646,6 +660,69 @@ static int parse_alt(Compiler *C) {
     return alt;
 }
 
+// ---- the literal every match contains ----
+
+// Searches look for it with memmem first: without it there's no match, and when every match
+// starts with it, a search jumps from one place it occurs to the next. It's the longest run of
+// characters that can only match themselves along what every match goes through: sequences,
+// groups and the first time round a repeat. Assertions consume nothing, so they don't end a run.
+
+static void run_end(Compiler *C) {
+    if (C->run_len > C->lit_len) {
+        memcpy(C->lit, C->run, (size_t)C->run_len);
+        C->lit_len = C->run_len;
+        C->lit_prefix = C->run_prefix;
+    }
+    C->run_len = 0;
+    C->before = true;
+}
+
+static void run_add(Compiler *C, uint32_t c) {
+    char buf[4];
+    int n = 1;
+    if (C->bytes) buf[0] = (char)c;
+    else n = utf8_encode(c, buf);
+    if (C->run_len + n > MAX_LITERAL) run_end(C);
+    if (C->run_len == 0) C->run_prefix = !C->before;
+    memcpy(C->run + C->run_len, buf, (size_t)n);
+    C->run_len += n;
+}
+
+static void literal_walk(Compiler *C, int n) {
+    const Node *node = &C->nodes[n];
+    switch (node->kind) {
+    case N_EMPTY:
+    case N_ASSERT: return;
+    case N_CHAR: {
+        // ignoring case, only ASCII characters other than letters still match just themselves
+        uint32_t c = (uint32_t)node->a, l = c | 32;
+        if (node->fold == FOLD_NONE || (c < 0x80 && !(l >= 'a' && l <= 'z'))) run_add(C, c);
+        else run_end(C);
+        return;
+    }
+    case N_CAT:
+        for (int c = node->child; c >= 0; c = C->nodes[c].next) literal_walk(C, c);
+        return;
+    case N_GROUP: literal_walk(C, node->child); return;
+    case N_REPEAT:
+        if (node->a == 0) {
+            run_end(C);
+            return;
+        }
+        literal_walk(C, node->child);
+        if (node->a != 1 || node->b != 1) run_end(C);
+        return;
+    default: run_end(C); return;  // ANY, CLASS, ALT
+    }
+}
+
+static void required_literal(Compiler *C, int root) {
+    C->lit_len = C->run_len = 0;
+    C->before = false;
+    literal_walk(C, root);
+    run_end(C);
+}
+
 // ---- code generation ----
 
 static int emit(Compiler *C, int op, int x, int y) {
@@ -808,7 +885,21 @@ static bool may_start(const Regex *re, const Inst *in, unsigned b) {
     return fold_char(b, in->fold == FOLD_ASCII || re->bytes ? FOLD_ASCII : FOLD_UNICODE) == (uint32_t)in->x;
 }
 
-static void start_bytes(Regex *re) {
+// Fills each class's map of ASCII answers, so matching an ASCII character is a bit test.
+// Not inlined: regex_compile() calls setjmp, and gcc would then warn about these locals.
+static NOINLINE void ascii_maps(Regex *re) {
+    const Inst *prog = insts_of(re);
+    Class *classes = (Class *)classes_of(re);
+    for (int pc = 0; pc < re->ninst; ++pc) {
+        if (prog[pc].op != OP_CLASS) continue;
+        Class *cl = &classes[prog[pc].x];
+        memset(cl->map, 0, sizeof(cl->map));
+        for (uint32_t c = 0; c < 0x80; ++c)
+            if (class_match(re, cl, c, prog[pc].fold)) cl->map[c >> 3] |= (uint8_t)(1 << (c & 7));
+    }
+}
+
+static NOINLINE void start_bytes(Regex *re) {
     re->first_byte = -1;
     re->use_start = 0;
     re->pad = 0;
@@ -862,6 +953,7 @@ int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex 
         if ((flags & RE_ASCII) && (flags & RE_UNICODE)) fail(&C, NULL, "ASCII and UNICODE flags are incompatible");
         int root = parse_alt(&C);
         if (C.p < C.end) fail(&C, C.p, "unbalanced parenthesis");
+        required_literal(&C, root);
         emit(&C, OP_SAVE, 0, 0);
         emit_node(&C, root);
         emit(&C, OP_SAVE, 1, 0);
@@ -870,7 +962,7 @@ int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex 
             fail(&C, NULL, "pattern is too large (%d instructions with %d groups)", C.ninst, C.ngroups);
         if (!bytes && !(C.flags & RE_ASCII)) C.flags |= RE_UNICODE;
         *size = sizeof(Regex) + sizeof(Inst) * (size_t)C.ninst + sizeof(Class) * (size_t)C.nclasses +
-                sizeof(uint32_t) * 2 * (size_t)C.nranges + (size_t)C.names_len;
+                sizeof(uint32_t) * 2 * (size_t)C.nranges + (size_t)C.names_len + (size_t)C.lit_len;
         if (out) {
             out->flags = C.flags;
             out->ngroups = C.ngroups;
@@ -883,6 +975,10 @@ int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex 
             if (C.nclasses) memcpy((Class *)classes_of(out), C.classes, sizeof(Class) * (size_t)C.nclasses);
             if (C.nranges) memcpy((uint32_t *)ranges_of(out), C.ranges, sizeof(uint32_t) * 2 * (size_t)C.nranges);
             if (C.names_len) memcpy((char *)names_of(out), C.names, (size_t)C.names_len);
+            out->lit_len = C.lit_len;
+            out->lit_prefix = C.lit_prefix;
+            if (C.lit_len) memcpy((char *)literal_of(out), C.lit, (size_t)C.lit_len);
+            ascii_maps(out);
             start_bytes(out);  // needs the program in place
         }
     }
@@ -990,18 +1086,16 @@ static bool assertion(const VM *vm, const Inst *in, size_t pos) {
     }
 }
 
+static inline void copy_caps(size_t *to, const size_t *from, int n) {
+    for (int k = 0; k < n; ++k) to[k] = from[k];  // a few slots: cheaper than calling memcpy
+}
+
 // Adds the thread at pc (with vm->cur as its captures) to the list, following jumps, splits,
 // saves and assertions at position pos, in priority order.
 static void add_thread(VM *vm, List *list, int32_t pc0, size_t pos) {
     int top = 0;
-    vm->stack[top++] = (Entry){pc0, 0, 0};
-    while (top > 0) {
-        Entry e = vm->stack[--top];
-        if (e.pc < 0) {
-            vm->cur[e.slot] = e.old;
-            continue;
-        }
-        int32_t pc = e.pc;
+    int32_t pc = pc0;
+    for (;;) {
         for (;;) {
             int32_t i = list->sparse[pc];
             if (i < list->count && list->dense[i] == pc) break;  // already there, with higher priority
@@ -1022,9 +1116,19 @@ static void add_thread(VM *vm, List *list, int32_t pc0, size_t pos) {
                 if (!assertion(vm, in, pos)) break;
                 pc++;
             } else {
-                memcpy(list->caps + (size_t)i * (size_t)vm->ncap, vm->cur, sizeof(size_t) * (size_t)vm->ncap);
+                copy_caps(list->caps + (size_t)i * (size_t)vm->ncap, vm->cur, vm->ncap);
                 break;
             }
+        }
+        // the next branch to follow, after undoing the saves made since it was put aside
+        for (;;) {
+            if (top == 0) return;
+            Entry e = vm->stack[--top];
+            if (e.pc >= 0) {
+                pc = e.pc;
+                break;
+            }
+            vm->cur[e.slot] = e.old;
         }
     }
 }
@@ -1046,14 +1150,22 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
     }
     VM vm = {re, insts_of(re), (const unsigned char *)s, len, (int)ncap, (Entry *)w, NULL};
     w += ALIGN_UP(sizeof(Entry) * (n + 1));
-    vm.cur = (size_t *)w;
+    size_t *fresh = (size_t *)w;  // the captures of a thread starting a new match
+
+    const char *lit = literal_of(re);
+    size_t lit_len = (size_t)re->lit_len;
+    if (lit_len && (start > len || !sabf_memmem(s + start, len - start, lit, lit_len))) return false;
 
     List *clist = &lists[0], *nlist = &lists[1];
     bool matched = false;
     size_t pos = start;
     for (;;) {
         if (!matched && (mode == RE_SEARCH || pos == start)) {
-            if (clist->count == 0 && mode == RE_SEARCH && re->first_byte >= 0) {
+            if (clist->count == 0 && mode == RE_SEARCH && re->lit_prefix && lit_len > 1) {
+                const char *hit = sabf_memmem(s + pos, len - pos, lit, lit_len);
+                if (!hit) break;
+                pos = (size_t)(hit - s);
+            } else if (clist->count == 0 && mode == RE_SEARCH && re->first_byte >= 0) {
                 const unsigned char *hit = pos < len ? memchr(vm.s + pos, re->first_byte, len - pos) : NULL;
                 if (!hit) break;
                 pos = (size_t)(hit - vm.s);
@@ -1061,17 +1173,15 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
                 while (pos < len && !(re->start[vm.s[pos] >> 3] & (1 << (vm.s[pos] & 7)))) pos++;
                 if (pos >= len) break;  // matches can't be empty, or use_start would be off
             }
-            for (size_t k = 0; k < ncap; ++k) vm.cur[k] = (size_t)-1;
+            vm.cur = fresh;
+            for (size_t k = 0; k < ncap; ++k) fresh[k] = (size_t)-1;
             add_thread(&vm, clist, 0, pos);
         }
         if (clist->count == 0) break;
         size_t next = pos;
-        uint32_t c = 0, folded = 0;
+        uint32_t c = 0, folded = UINT32_MAX;  // c case-folded, made when first needed
         bool have = pos < len;
-        if (have) {
-            c = char_at(&vm, pos, &next);
-            folded = fold_char(c, re->bytes ? FOLD_ASCII : FOLD_UNICODE);
-        }
+        if (have) c = char_at(&vm, pos, &next);
         nlist->count = 0;
         for (int32_t i = 0; i < clist->count; ++i) {
             const Inst *in = &vm.prog[clist->dense[i]];
@@ -1081,22 +1191,30 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
             case OP_MATCH:
                 if (mode == RE_FULLMATCH && pos != len) continue;
                 if (tcaps[0] == pos && pos == not_empty_at) continue;
-                memcpy(caps, tcaps, sizeof(size_t) * ncap);
+                copy_caps(caps, tcaps, (int)ncap);
                 matched = true;
                 i = clist->count;  // threads after this one have lower priority
                 continue;
             case OP_CHAR:
-                ok = have && (in->fold == FOLD_NONE ? c == (uint32_t)in->x
-                                                    : (in->fold == FOLD_ASCII ? fold_char(c, FOLD_ASCII) : folded) ==
-                                                          (uint32_t)in->x);
+                if (!have) ok = false;
+                else if (in->fold == FOLD_NONE) ok = c == (uint32_t)in->x;
+                else if (in->fold == FOLD_ASCII) ok = fold_char(c, FOLD_ASCII) == (uint32_t)in->x;
+                else {
+                    if (folded == UINT32_MAX) folded = fold_char(c, re->bytes ? FOLD_ASCII : FOLD_UNICODE);
+                    ok = folded == (uint32_t)in->x;
+                }
                 break;
             case OP_ANY: ok = have && c != '\n'; break;
             case OP_ANY_NL: ok = have; break;
-            case OP_CLASS: ok = have && class_match(re, &classes_of(re)[in->x], c, in->fold); break;
+            case OP_CLASS: {
+                const Class *cl = &classes_of(re)[in->x];
+                ok = have && (c < 0x80 ? (cl->map[c >> 3] >> (c & 7)) & 1 : class_match(re, cl, c, in->fold));
+                break;
+            }
             default: ok = false; break;
             }
             if (ok) {
-                memcpy(vm.cur, tcaps, sizeof(size_t) * ncap);
+                vm.cur = tcaps;  // saves on the way change it and put it back
                 add_thread(&vm, nlist, in->y, next);
             }
         }
