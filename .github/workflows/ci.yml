@@ -55,7 +55,7 @@ jobs:
         run: apk add --no-cache build-base bash file nftables
       - uses: actions/checkout@v4
       - name: Build & test
-        run: make test CFLAGS="-Wall -Werror -std=c99 -Os" LDFLAGS="-static -s"
+        run: make test CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s"
       - name: Report binary
         run: |
           file sabf

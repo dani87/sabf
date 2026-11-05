@@ -34,7 +34,7 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ## Install
 
-Each release has a static binary for Linux on x86_64 and aarch64 (about 260 and 330 KB, no dependencies), with a `SHA256SUMS` file:
+Each release has a static binary for Linux on x86_64 and aarch64 (about 600 and 660 KB, no dependencies), with a `SHA256SUMS` file:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
