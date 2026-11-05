@@ -65,6 +65,7 @@ static Value compile_text(SabfState *S, Value source, int flags, int line) {
     if (status != 0) sabf_raise(S, ERR_MEMORY, line, "Out of memory compiling a regular expression");
     ObjPattern *p = (ObjPattern *)alloc_obj(S, sizeof(ObjPattern) + size, VAL_PATTERN);
     p->source = source;  // rooted by the caller
+    p->work = make_nil();
     p->given_flags = flags;
     p->size = size;
     if (regex_compile(src->chars, src->len, flags, bytes, (Regex *)(p + 1), &size, &err) != 0) {
@@ -125,9 +126,12 @@ typedef struct {
     size_t      pos, end;   // where the next search starts, and endpos (bytes)
     size_t      not_empty;  // an empty match here is passed over, or (size_t)-1
     void       *work;
+    Value       work_value;  // the bytes holding caps and work (rooted)
     size_t     *caps;
     int         ncap;
 } Scan;
+
+#define WORK_KEEP (64 * 1024)  // work memory up to this size is kept with the pattern for the next scan
 
 // Checks the subject and pushes the engine's work memory (callers restore S->sp).
 static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern, Value subject, Value pos,
@@ -155,9 +159,18 @@ static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern,
     sc->pos = pos.type == VAL_INT ? byte_at(text, pos.as.i) : 0;
     sc->end = endpos.type == VAL_INT ? byte_at(text, endpos.as.i) : text->len;
     sc->not_empty = (size_t)-1;
-    size_t caps = sizeof(size_t) * (size_t)sc->ncap, size = caps + 8 + regex_work_size(sc->re);
-    ObjString *work = new_string(S, VAL_BYTES, size, size);
-    push(S, object_value(&work->obj, VAL_BYTES));
+    // A pattern lends its work memory to one scan at a time (run_op() gives it back); a scan
+    // started meanwhile (from a sub() callback) or after an error makes its own.
+    if (p->work.type == VAL_BYTES) {
+        sc->work_value = p->work;
+        p->work = make_nil();
+    } else {
+        size_t caps = sizeof(size_t) * (size_t)sc->ncap, size = caps + 8 + regex_work_size(sc->re);
+        sc->work_value = object_value(&new_string(S, VAL_BYTES, size, size)->obj, VAL_BYTES);
+    }
+    push(S, sc->work_value);
+    ObjString *work = AS_STRING(sc->work_value);
+    size_t caps = sizeof(size_t) * (size_t)sc->ncap;
     sc->caps = (size_t *)(((uintptr_t)work->chars + 7) & ~(uintptr_t)7);
     sc->work = (char *)sc->caps + caps;
 }
@@ -505,6 +518,7 @@ static Value run_op(SabfState *S, int op, const char *fname, Value pattern, cons
             result = scan_next(&sc, mode) ? new_match(&sc) : make_nil();
         }
     }
+    if (AS_STRING(sc.work_value)->len <= WORK_KEEP) AS_PATTERN(pattern)->work = sc.work_value;
     S->sp = base;
     return result;
 }

@@ -8,12 +8,183 @@
 // it. Build with -DSABF_GC_STRESS to collect on every allocation, which turns such mistakes into
 // immediate use-after-free errors under AddressSanitizer.
 
+#define _POSIX_C_SOURCE 200809L  // posix_memalign
+
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "lang.h"
 
 #define GC_MIN_THRESHOLD (4 * 1024 * 1024)
 #define ARENA_BLOCK_SIZE (16 * 1024)
+
+// Small blocks (up to POOL_MAX bytes) come from 64 KB pages, each serving one size class in
+// POOL_STEP steps, much like Python's pymalloc: no per-block header, freeing is a push onto the
+// page's free list. A page whose blocks are all free is kept for reuse by any class while the
+// empty pages fit in what may be allocated before the next collection, and goes back to malloc
+// otherwise (pool_trim() after each collection), so memory shrinks again after a peak without
+// mapping and unmapping pages on every cycle.
+// The memory limit counts the sizes asked for, as before. Sanitizer builds pass everything to
+// malloc instead, so AddressSanitizer still sees each use after free (the GC-stress job needs that).
+#define POOL_PAGE (64 * 1024)
+#define POOL_STEP 16
+#define POOL_MAX  (POOL_CLASSES * POOL_STEP)
+
+#if defined(__SANITIZE_ADDRESS__)
+#define SABF_NO_POOL
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SABF_NO_POOL
+#endif
+#endif
+
+struct PoolPage {
+    PoolPage *next, *prev;          // in S->pool_avail[cls] while it has a free block
+    PoolPage *all_next, *all_prev;  // in S->pool_pages while in use; all_next links S->pool_empty
+    void     *free;                 // blocks freed since, each holding the next one's address
+    char     *bump, *end;           // blocks never handed out yet
+    int       used;                 // blocks handed out
+    int       cls;
+    bool      avail;
+};
+
+#define POOL_HEADER ((sizeof(PoolPage) + POOL_STEP - 1) / POOL_STEP * POOL_STEP)
+
+#ifndef SABF_NO_POOL
+static void avail_unlink(SabfState *S, PoolPage *p) {
+    if (p->prev) p->prev->next = p->next;
+    else S->pool_avail[p->cls] = p->next;
+    if (p->next) p->next->prev = p->prev;
+    p->avail = false;
+}
+
+static void avail_push(SabfState *S, PoolPage *p) {
+    p->prev = NULL;
+    p->next = S->pool_avail[p->cls];
+    if (p->next) p->next->prev = p;
+    S->pool_avail[p->cls] = p;
+    p->avail = true;
+}
+
+static void *pool_alloc(SabfState *S, size_t size) {
+    int cls = (int)((size - 1) / POOL_STEP);
+    size_t block = (size_t)(cls + 1) * POOL_STEP;
+    PoolPage *p = S->pool_avail[cls];
+    if (!p) {
+        if (S->pool_empty) {
+            p = S->pool_empty;
+            S->pool_empty = p->all_next;
+            S->pool_empty_count--;
+        } else {
+            void *mem;
+            if (posix_memalign(&mem, POOL_PAGE, POOL_PAGE) != 0) return NULL;
+            p = mem;
+        }
+        p->free = NULL;
+        p->bump = (char *)p + POOL_HEADER;
+        p->end = (char *)p + POOL_PAGE;
+        p->used = 0;
+        p->cls = cls;
+        p->all_prev = NULL;
+        p->all_next = S->pool_pages;
+        if (p->all_next) p->all_next->all_prev = p;
+        S->pool_pages = p;
+        avail_push(S, p);
+    }
+    void *result;
+    if (p->free) {
+        result = p->free;
+        p->free = *(void **)result;
+    } else {
+        result = p->bump;
+        p->bump += block;
+    }
+    p->used++;
+    if (!p->free && (size_t)(p->end - p->bump) < block) avail_unlink(S, p);
+    return result;
+}
+
+static void pool_free(SabfState *S, void *ptr) {
+    PoolPage *p = (PoolPage *)((uintptr_t)ptr & ~(uintptr_t)(POOL_PAGE - 1));
+    *(void **)ptr = p->free;
+    p->free = ptr;
+    p->used--;
+    if (!p->avail) avail_push(S, p);
+    if (p->used > 0) return;
+    avail_unlink(S, p);
+    if (p->all_prev) p->all_prev->all_next = p->all_next;
+    else S->pool_pages = p->all_next;
+    if (p->all_next) p->all_next->all_prev = p->all_prev;
+    p->all_next = S->pool_empty;
+    S->pool_empty = p;
+    S->pool_empty_count++;
+}
+
+#endif
+
+// Gives back the empty pages that don't fit in the room left before the next collection.
+static void pool_trim(SabfState *S) {
+    size_t room = S->next_gc > S->bytes_allocated ? S->next_gc - S->bytes_allocated : 0;
+    while (S->pool_empty && (size_t)S->pool_empty_count * POOL_PAGE > room) {
+        PoolPage *p = S->pool_empty;
+        S->pool_empty = p->all_next;
+        S->pool_empty_count--;
+        free(p);
+    }
+}
+
+static void *block_alloc(SabfState *S, size_t size) {
+#ifndef SABF_NO_POOL
+    if (size <= POOL_MAX) return pool_alloc(S, size);
+#endif
+    (void)S;
+    return malloc(size);
+}
+
+static void block_free(SabfState *S, void *ptr, size_t size) {
+    if (!ptr) return;
+#ifndef SABF_NO_POOL
+    if (size <= POOL_MAX) {
+        pool_free(S, ptr);
+        return;
+    }
+#endif
+    (void)S;
+    (void)size;
+    free(ptr);
+}
+
+// realloc() for blocks that may be pooled: ptr is NULL or a block of old_size bytes, new_size > 0.
+static void *block_resize(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
+    if (!ptr) return block_alloc(S, new_size);
+#ifndef SABF_NO_POOL
+    if (old_size <= POOL_MAX || new_size <= POOL_MAX) {
+        if (old_size <= POOL_MAX && new_size <= POOL_MAX && (old_size - 1) / POOL_STEP == (new_size - 1) / POOL_STEP)
+            return ptr;  // the same size class
+        void *result = block_alloc(S, new_size);
+        if (!result) return NULL;
+        memcpy(result, ptr, old_size < new_size ? old_size : new_size);
+        block_free(S, ptr, old_size);
+        return result;
+    }
+#endif
+    (void)old_size;
+    return realloc(ptr, new_size);
+}
+
+void pool_destroy(SabfState *S) {
+    S->next_gc = 0;
+    pool_trim(S);
+    PoolPage *p = S->pool_pages;
+    while (p) {
+        PoolPage *next = p->all_next;
+        free(p);
+        p = next;
+    }
+    S->pool_pages = NULL;
+    for (int i = 0; i < POOL_CLASSES; ++i) S->pool_avail[i] = NULL;
+}
 
 struct ArenaBlock {
     ArenaBlock *next;
@@ -39,12 +210,12 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
     }
 
     if (new_size == 0) {
-        free(ptr);
+        block_free(S, ptr, old_size);
         S->bytes_allocated -= old_size;
         return NULL;
     }
 
-    void *result = realloc(ptr, new_size);
+    void *result = block_resize(S, ptr, old_size, new_size);
     if (!result) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
     S->bytes_allocated = S->bytes_allocated - old_size + new_size;
     return result;
@@ -202,6 +373,7 @@ void sabf_collect(SabfState *S) {
             }
         } else if (obj->type == VAL_PATTERN) {
             mark_value(S, ((ObjPattern *)obj)->source);
+            mark_value(S, ((ObjPattern *)obj)->work);
         } else if (obj->type == VAL_FILE) {
             mark_value(S, ((ObjFile *)obj)->path);
         } else if (obj->type == VAL_WINDOW) {
@@ -234,6 +406,7 @@ void sabf_collect(SabfState *S) {
 
     S->next_gc = S->bytes_allocated * 2;
     if (S->next_gc < GC_MIN_THRESHOLD) S->next_gc = GC_MIN_THRESHOLD;
+    pool_trim(S);
 }
 
 void free_objects(SabfState *S) {

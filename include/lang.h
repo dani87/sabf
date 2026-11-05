@@ -156,6 +156,7 @@ typedef struct {
 typedef struct {
     Obj    obj;
     Value  source;        // the pattern's text: string or bytes
+    Value  work;          // re.c: the engine's work memory between searches (bytes), or nil
     int    given_flags;   // the flags it was compiled with, for the cache
     size_t size;          // bytes of program after the struct
 } ObjPattern;
@@ -259,6 +260,8 @@ struct ObjStream {
 #define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
 
 typedef struct ArenaBlock ArenaBlock;
+typedef struct PoolPage PoolPage;
+#define POOL_CLASSES 32  // small-block size classes (memory.c), 16 bytes apart
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
 enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_KINDS };
@@ -334,6 +337,10 @@ struct SabfState {
     bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
     struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
+    struct PoolPage *pool_avail[POOL_CLASSES];  // memory.c: pages of each size class with a free block
+    struct PoolPage *pool_pages;                // pool pages in use
+    struct PoolPage *pool_empty;                // empty pages kept for reuse
+    int      pool_empty_count;
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
@@ -355,6 +362,7 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size);
 Obj  *alloc_obj(SabfState *S, size_t size, ValueType type);
 void  sabf_collect(SabfState *S);
 void  free_objects(SabfState *S);
+void  pool_destroy(SabfState *S);
 void *arena_alloc(SabfState *S, size_t size);
 void  arena_free(SabfState *S);
 void  push(SabfState *S, Value v);
