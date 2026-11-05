@@ -1,0 +1,32 @@
+# flags: --dry-run
+# needs: systemd
+# Under --dry-run, changes read the unit's state, then record what they would do and return whether they
+# would change anything; nothing changes. (The unit file is written by a command run with readonly=true,
+# since fs.write is skipped too.)
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def state(name):
+    u = systemd.unit(name)
+    return [u["active"], u["sub"], u["enabled"]]
+
+run("sh", "-c", "printf '[Service]\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' " +
+    "> /etc/systemd/system/sabf-dry.service && systemctl daemon-reload", readonly=true)
+print(state("sabf-dry"))  # inactive dead disabled
+check(lambda: systemd.start("sabf-dry"))  # true
+check(lambda: systemd.stop("sabf-dry"))  # false
+check(lambda: systemd.try_restart("sabf-dry"))  # false
+check(lambda: systemd.restart("sabf-dry", user=false))  # true
+check(lambda: systemd.enable("sabf-dry", now=true))  # true
+check(lambda: systemd.disable("sabf-dry"))  # false
+check(lambda: systemd.mask("sabf-dry"))  # true
+check(lambda: systemd.unmask("sabf-dry"))  # false
+check(lambda: systemd.daemon_reload())  # nil
+print(state("sabf-dry"))  # inactive dead disabled: as it was
+check(lambda: systemd.start("systemd-journald"))  # false: running
+check(lambda: systemd.enable("systemd-journald"))  # ValueError: static
+check(lambda: systemd.start("nope"))  # CommandError
+run("rm", "/etc/systemd/system/sabf-dry.service", readonly=true)

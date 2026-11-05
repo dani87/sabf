@@ -264,7 +264,7 @@ typedef struct PoolPage PoolPage;
 #define POOL_CLASSES 32  // small-block size classes (memory.c), 16 bytes apart
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
-enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_NETCFG, GUARD_KINDS };
+enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_NETCFG, GUARD_SYSTEMD, GUARD_KINDS };
 typedef struct {
     bool    restricted;           // only what's allowed below is permitted
     bool    all[GUARD_KINDS];     // allowed without a list
@@ -384,6 +384,9 @@ void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
 void define_args(SabfState *S);     // args.c: the args namespace
 void define_fw(SabfState *S);       // fw.c: the fw namespace
+void define_systemd(SabfState *S);  // systemd.c: the systemd namespace
+// systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
+const char *systemd_unit_name(const char *name, bool glob, char *out);
 void fw_free(SabfState *S);
 // ip.c: IP addresses and networks
 Value   native_net_ip(SabfState *S, int argc, Value *args, int line);
@@ -446,6 +449,7 @@ void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group
 void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries
 void guard_sys(SabfState *S, const char *item, const char *what, int line);  // --allow-sys=item
 void guard_netcfg(SabfState *S, const char *link, int line);  // --allow-netcfg=link (NULL: needs all)
+void guard_systemd(SabfState *S, const char *unit, int line);  // --allow-systemd=unit (NULL: needs all)
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);

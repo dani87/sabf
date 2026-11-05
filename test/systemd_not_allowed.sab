@@ -1,0 +1,17 @@
+# flags: --allow-systemd=sabf-ok,app@1.service,backup.timer --allow-sys=net
+# In allow-list mode, reading units needs --allow-sys=systemd and changing one --allow-systemd=unit (names
+# are taken as systemd takes them, so sabf-ok is sabf-ok.service); daemon_reload needs --allow-systemd
+# without a list. All of this is checked before systemd is asked anything.
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: systemd.unit("sabf-ok"))  # NotAllowedError: reading
+check(lambda: systemd.units())  # NotAllowedError
+check(lambda: systemd.start("sshd"))  # NotAllowedError
+check(lambda: systemd.enable("app@2", now=true))  # NotAllowedError
+check(lambda: systemd.stop("backup"))  # NotAllowedError: backup.service isn't backup.timer
+check(lambda: systemd.daemon_reload())  # NotAllowedError
+check(lambda: systemd.mask("nope", user=true))  # NotAllowedError

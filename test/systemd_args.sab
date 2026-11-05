@@ -1,0 +1,26 @@
+# systemd.* check their arguments before talking to systemd (so this runs anywhere)
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: systemd.unit(42))  # TypeError
+check(lambda: systemd.unit(""))  # ValueError
+check(lambda: systemd.unit("nginx service"))  # ValueError
+check(lambda: systemd.unit(".service"))  # ValueError
+check(lambda: systemd.unit("@x.service"))  # ValueError
+check(lambda: systemd.unit("a" * 248))  # ValueError: with .service it's too long
+check(lambda: systemd.unit("x", user=1))  # TypeError
+check(lambda: systemd.unit())  # TypeError
+check(lambda: systemd.unit("x", "y"))  # TypeError
+check(lambda: systemd.units(42))  # TypeError
+check(lambda: systemd.units(["ok", 1]))  # TypeError
+check(lambda: systemd.units("bad name"))  # ValueError
+check(lambda: systemd.units(state="Running"))  # ValueError
+check(lambda: systemd.units(state=["x"] * 33))  # ValueError
+check(lambda: systemd.start("x*"))  # ValueError: patterns only in units()
+check(lambda: systemd.start("x", now=true))  # TypeError
+check(lambda: systemd.enable("x", now="yes"))  # TypeError
+check(lambda: systemd.stop(nil))  # TypeError
+check(lambda: systemd.daemon_reload("x"))  # TypeError

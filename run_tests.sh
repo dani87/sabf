@@ -6,7 +6,10 @@
 # that change from run to run (time, pid, uid, ms) are replaced with fixed values. Tests run with
 # TZ=Europe/Berlin and the zone files in test/zoneinfo. A test with a line "# needs: netns" runs in a
 # new network namespace (unshare -rn, or sudo -n unshare -n) with nft on the PATH, and is skipped
-# where that isn't possible.
+# where that isn't possible. A test with "# needs: systemd" changes systemd units and unit files, so it
+# only runs with SABF_TEST_SYSTEMD=1, as root in a throwaway container that runs systemd:
+#   podman run -d --name sd --systemd=always -v "$PWD":/src:ro,Z <image with systemd and a compiler>
+#   podman exec sd sh -c 'cp -r /src /w && cd /w && make && SABF_TEST_SYSTEMD=1 ./run_tests.sh'
 #
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
@@ -57,6 +60,10 @@ for file in test/*.sab; do
     skip=$((skip + 1))
     continue
   fi
+  if [ "$SABF_TEST_SYSTEMD" != 1 ] && grep -q '^# needs: systemd' "$file"; then
+    skip=$((skip + 1))
+    continue
+  fi
   expected="${file%.sab}.expected"
 
   if [ $update -eq 1 ]; then
@@ -82,6 +89,6 @@ if [ $update -eq 1 ]; then
 fi
 
 summary="$pass passed, $fail failed"
-[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft)"
+[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft, or no SABF_TEST_SYSTEMD=1)"
 echo "$summary"
 [ $fail -eq 0 ]
