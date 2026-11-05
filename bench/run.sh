@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Runs the benchmarks: bench/run.sh [name...] (SABF=path picks the binary, ./sabf by default). Each bench/<name>.sab runs 5 times and the best
 # time is shown, next to bench/<name>.py under python3 when it's installed (their output must match).
-# hello is the startup time, the best of 5 rounds of 20 runs. logs reads a generated 200,000-line access
+# hello is the startup time, the best of 5 rounds of 20 runs. logs and grep read a generated 200,000-line access
 # log. Set RUNS to change the number of runs.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 sabf=${SABF:-./sabf}
 names=("$@")
-[ ${#names[@]} -eq 0 ] && names=(hello loop calls data logs)
+[ ${#names[@]} -eq 0 ] && names=(hello loop calls data logs grep)
 runs=${RUNS:-5}
 python=$(command -v python3 || true)
 tmp=$(mktemp -d)
@@ -45,7 +45,7 @@ ms() { awk -v ns="$1" 'BEGIN { v = ns / 1e6; printf(v < 10 ? "%.2f ms" : v < 100
 printf '%-8s %12s %12s %8s\n' bench sabf python3 ratio
 for name in "${names[@]}"; do
   args=()
-  [ "$name" = logs ] && args=("$tmp/access.log")
+  case $name in logs|grep) args=("$tmp/access.log") ;; esac
   reps=1
   [ "$name" = hello ] && reps=20
   s=$(best $reps "$sabf" "bench/$name.sab" "${args[@]}") || exit 1
