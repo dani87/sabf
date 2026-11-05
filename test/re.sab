@@ -122,3 +122,14 @@ try:
     print(re.search("(a)", "a")[2])
 except IndexError as e:
     print(e)                                       # no such group: 2
+
+# A pattern's work memory is reused between scans; a nested scan with the same pattern gets its own
+nest = re.compile(r"(\w)(\d+)")
+def nest_inner(m):
+    return str(len(nest.findall(m[0] + " x1 y22"))) + m[2]
+print(nest.sub(nest_inner, "a1 b22 c333"))  # 31 322 3333
+try:
+    nest.sub(lambda m: 1 / 0, "a1")
+except ZeroDivisionError:
+    print("error")                           # error
+print(nest.search("zz q7").span(), nest.findall("a1 b2"))  # [3, 5] [["a", "1"], ["b", "2"]]

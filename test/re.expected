@@ -65,3 +65,6 @@ re: global flags not at the start of the expression at position 5 in "(?i)a(?m)b
 re.sub: invalid group reference 2 at position 0 in the replacement
 re.search: can't use a string pattern on bytes
 no such group: 2
+31 322 3333
+error
+[3, 5] [["a", "1"], ["b", "2"]]

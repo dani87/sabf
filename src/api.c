@@ -98,7 +98,8 @@ void sabf_free(SabfState *S) {
     for (int i = 0; i < S->global_count; ++i) free(S->global_names[i]);
     free(S->global_names);
     free(S->globals);
-    free(S->scratch);
+    sabf_realloc(S, S->scratch, S->scratch_cap, 0);  // may be a pool block
+    pool_destroy(S);
     guard_free(S);
     fw_free(S);
     free(S);
