@@ -44,7 +44,8 @@ print(net.route_add("10.6.0.0/16", type="unreachable"))  # true: joins, with the
 print(net.route_del("10.7.0.0/16"))  # true
 print(net.route_add("fd09::/64", gateway="fe80::1", link="d2", metric=7))  # true: replaces the one on d0
 print(state() == before)  # false
-sleep(2.5)
+wait_for(lambda: state() == before, timeout=15s, interval=0.25s, what="the rollback")  # after the 1s deadline
+sleep(0.25)  # the watcher writes its outcome once the rollback is done
 print(same(before))  # true
 check(lambda: net.confirm())  # TimeoutError: wasn't confirmed within 1s
 print(net.confirm())  # false

@@ -86,7 +86,8 @@ print(same(before))  # true
 
 # at the deadline
 print(net.link_add("n0", "dummy", up=true, confirm=1s))  # true
-sleep(2.5)
+wait_for(lambda: net.link("n0") == nil, timeout=15s, interval=0.25s, what="the rollback")
+sleep(0.25)  # the watcher writes its outcome once the rollback is done
 print(net.link("n0"))  # nil
 try:
     net.confirm()
