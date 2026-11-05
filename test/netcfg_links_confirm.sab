@@ -4,7 +4,10 @@
 # back the touched links' settings, ports, addresses, permanent neighbors and routes.
 run("ip", "link", "set", "lo", "up")
 
-# what `ip` shows, without what the kernel makes up (queues) or counts down (lifetimes), in a fixed order
+# what `ip` shows, without what the kernel makes up (queues) or counts down (lifetimes), in a fixed order, and
+# without what it adds by itself once a link or address is ready, at a moment of its own: IPv6 link-local
+# addresses and their routes, local routes, "tentative" while duplicate detection runs
+kernel_routes = r"^(local [0-9a-f]*:[0-9a-f:]* |fe80::/64 |multicast ff00::/8 )"
 def state():
     out = []
     for l in json.parse(run("ip", "-d", "-j", "link", "show").out):
@@ -13,8 +16,9 @@ def state():
         keep = {k: data[k] for k in ["protocol", "id", "mode", "miimon", "stp_state"] if k in data}
         out.append([l["ifindex"], l["ifname"], l.get("link"), l["flags"], l["mtu"], l["address"], l.get("master"),
                     info.get("info_kind"), keep])
-    addrs = [re.sub(r"^\d+: ", "", re.sub(r"\s+valid_lft.*", "", a)) for a in run("ip", "-o", "addr").out.splitlines()]
-    routes = run("ip", "route", "show", "table", "all").out.splitlines()
+    addrs = [re.sub(r"^\d+: ", "", re.sub(r"\s+valid_lft.*", "", a)).replace(" tentative", "")
+             for a in run("ip", "-o", "addr").out.splitlines() if "kernel_ll" not in a]
+    routes = [r for r in run("ip", "route", "show", "table", "all").out.splitlines() if not re.match(kernel_routes, r)]
     neighbors = [[n["link"], str(n["ip"]), n["mac"]] for n in net.neighbors() if n["state"] == "permanent"]
     return [sorted(out), sorted(addrs), sorted(routes), sorted(neighbors)]
 
