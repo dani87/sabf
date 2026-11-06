@@ -179,9 +179,9 @@ static bool normalize_host(const char *host, size_t len, char *out) {
     return true;
 }
 
-void guard_net(SabfState *S, const char *host, int port, int line) {
+static bool net_allowed(SabfState *S, const char *host, int port) {
     Guard *G = &S->guard;
-    if (!G->restricted || G->all[GUARD_NET]) return;
+    if (!G->restricted || G->all[GUARD_NET]) return true;
     char name[256];
     if (normalize_host(host, strlen(host), name)) {
         for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
@@ -189,24 +189,42 @@ void guard_net(SabfState *S, const char *host, int port, int line) {
             if (item[0] == '/') continue;  // a unix socket
             char *rest;
             long allowed = strtol(item, &rest, 10);
-            if (strcmp(rest + 1, name) == 0 && (port == 0 || allowed == 0 || allowed == port)) return;
+            if (strcmp(rest + 1, name) == 0 && (port == 0 || allowed == 0 || allowed == port)) return true;
         }
     }
-    if (port) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s:%d (see --allow-net)", host, port);
-    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to look up %.300s (see --allow-net)", host);
+    return false;
 }
 
-// A unix socket (http's unix=): --allow-net=/path, the socket or a directory it's in (both resolved)
-void guard_net_unix(SabfState *S, const char *path, int line) {
+// A unix socket: --allow-net=/path, the socket or a directory it's in (both resolved)
+static bool unix_allowed(SabfState *S, const char *path) {
     Guard *G = &S->guard;
-    if (!G->restricted || G->all[GUARD_NET]) return;
+    if (!G->restricted || G->all[GUARD_NET]) return true;
     char real[PATH_MAX];
     if (resolve(path, true, real)) {
         for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
              item += strlen(item) + 1)
-            if (item[0] == '/' && inside(real, item)) return;
+            if (item[0] == '/' && inside(real, item)) return true;
     }
+    return false;
+}
+
+void guard_net(SabfState *S, const char *host, int port, int line) {
+    if (net_allowed(S, host, port)) return;
+    if (port) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s:%d (see --allow-net)", host, port);
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to look up %.300s (see --allow-net)", host);
+}
+
+// http's unix=
+void guard_net_unix(SabfState *S, const char *path, int line) {
+    if (unix_allowed(S, path)) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s (see --allow-net)", path);
+}
+
+// serve.auth(listen=): host and port, or path for a unix socket; the same --allow-net items
+void guard_listen(SabfState *S, const char *host, int port, const char *path, int line) {
+    if (path ? unix_allowed(S, path) : net_allowed(S, host, port)) return;
+    if (path) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to listen on %.300s (see --allow-net)", path);
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to listen on %.300s:%d (see --allow-net)", host, port);
 }
 
 void guard_fw(SabfState *S, const char *family, const char *name, int line) {

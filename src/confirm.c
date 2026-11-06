@@ -224,6 +224,9 @@ int confirm_start(Confirm *c, double seconds, const WatchOps *ops) {
     fflush(stderr);
     pid_t child = fork();
     if (child == 0) {
+        sigset_t none;  // a detached daemon: no signals blocked (serve.auth() blocks some while it runs)
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
         close(pfd[0]);
         setsid();
         pid_t w = fork();

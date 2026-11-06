@@ -345,6 +345,10 @@ struct SabfState {
     struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
     struct HttpCa *http_ca;   // http.c: CA certificates loaded so far, NULL until used
     bool     worker;          // this process is a parallel() worker (parallel.c)
+    double   deadline;        // serve.c: when the running hook must end (monotonic; 0 = none, -1 = past it)
+    double   deadline_limit;  // the hook's time limit, for the error
+    unsigned deadline_ticks;  // statements and loop steps since the clock was last read
+    struct Serve *serve;      // serve.c: the server while serve.auth() runs, NULL otherwise
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
     double   net_watch_seconds;
@@ -407,6 +411,17 @@ void unified_diff(SabfState *S, const char *from, const char *to, const char *a,
 void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, int.from_bytes, bytes.fromhex, struct
 Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                       const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
+void define_serve(SabfState *S);     // serve.c: the serve namespace (serve.auth)
+void deadline_check(SabfState *S, int line);  // serve.c: TimeoutError once a hook is past its time limit
+double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
+double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
+void serve_child(SabfState *S);      // serve.c: in a forked child, the signal mask from before serve.auth()
+Value ip_from_text(SabfState *S, const char *s, size_t len);  // ip.c: an address, or nil if s isn't one
+// Between statements and loop steps: a hook past its time limit stops (cheap while no hook runs)
+#define DEADLINE_TICK(S, line) \
+    do { \
+        if ((S)->deadline != 0 && ++(S)->deadline_ticks >= 64) deadline_check(S, line); \
+    } while (0)
 void define_template(SabfState *S); // template.c: the template namespace (after the built-ins it shows)
 Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
@@ -476,6 +491,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // to the program, which the child then runs (so changing PATH can't swap it for another).
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
 void guard_net_unix(SabfState *S, const char *path, int line);  // a unix socket: --allow-net=/path
+void guard_listen(SabfState *S, const char *host, int port, const char *path, int line);  // serve.auth()
 void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
 void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
 void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries

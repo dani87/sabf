@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK /first [nil, nil]
+HTTP/1.1 200 OK /second [nil, nil]
+stopped; LISTEN_FDS in the environment of commands: unset
+sabf exited with 0 and the socket is still there: True

@@ -1,0 +1,9 @@
+# needs: python3
+# serve.auth() with systemd socket activation (test/serve/activate.py plays systemd): the listening socket
+# comes as fd 3, and LISTEN_* are removed from env so commands don't take the socket for theirs
+sock = fs.join(env["SABF_RUNTIME_DIR"], "activate.sock")
+print(run("python3", "-I", "test/serve/activate.py", sock, "test/serve/activated.sab").out, end="")
+# HTTP/1.1 200 OK /first [nil, nil]
+# HTTP/1.1 200 OK /second [nil, nil]
+# stopped; LISTEN_FDS in the environment of commands: unset
+# sabf exited with 0 and the socket is still there: True

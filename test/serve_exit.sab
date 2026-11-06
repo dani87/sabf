@@ -1,0 +1,10 @@
+# sys.exit() in a serve.auth() hook ends the script, as anywhere else (finally blocks run)
+sock = fs.join(env["SABF_RUNTIME_DIR"], "exit.sock")
+run("sh", "-c", "(./sabf test/serve/get.sab \"$0\" >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &", sock)
+def hook(r):
+    print(r.path)  # /bye
+    sys.exit("stopped by " + r.path)
+try:
+    serve.auth(hook, listen=sock)
+finally:
+    print("finally, socket removed:", not fs.exists(sock))  # finally, socket removed: true

@@ -1,0 +1,24 @@
+TypeError: serve.auth() takes 1 to 5 arguments, got 0
+TypeError: serve.auth() needs a function, not string
+TypeError: serve.auth() listen must be a string or a list of them, not int
+ValueError: serve.auth() listen is an empty list
+TypeError: serve.auth() listen must be a string or a list of them, not a list holding int
+ValueError: serve.auth() listen is empty or holds a NUL character
+ValueError: serve.auth() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "localhost"
+ValueError: serve.auth() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "localhost:http"
+ValueError: serve.auth() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "127.0.0.1:0"
+ValueError: serve.auth() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "127.0.0.1:65536"
+ValueError: serve.auth() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "::1:8080"
+ValueError: serve.auth(): the socket path is too long (at most 107 bytes)
+ValueError: serve.auth() timeout must be more than 0 and at most 1h
+ValueError: serve.auth() timeout must be more than 0 and at most 1h
+TypeError: serve.auth() timeout must be a number of seconds, not string
+ValueError: serve.auth() on_error must be "deny" or "allow", not "maybe"
+TypeError: serve.auth() on_error must be "deny" or "allow", not bool
+ValueError: serve.auth() mode is for a unix socket (listen="/path")
+ValueError: serve.auth() mode must be 0 to 0o777
+TypeError: serve.auth() mode must be an int (0o660), not string
+ValueError: serve.auth() needs listen= (or sockets from systemd socket activation)
+FileExistsError: serve.auth(): DIR/args.sock isn't a socket: File exists
+OSError true
+not a socket
