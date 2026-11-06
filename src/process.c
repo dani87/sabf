@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -293,9 +294,11 @@ static void last_line(const char *s, size_t len, char *out, size_t size) {
 enum { STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
 
 // In the child after fork(): only async-signal-safe calls from here to exec.
+// parent: a parallel() worker's pid (0 otherwise), so the command is killed if the worker is.
 static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bool stream, const char *cwd,
-                                      const char *program, char **argv, char **envp) {
+                                      const char *program, char **argv, char **envp, pid_t parent) {
     int report[2] = {STAGE_STDIN, 0};
+    if (parent && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent)) _exit(127);
     if (!stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
     struct sigaction dfl;
     memset(&dfl, 0, sizeof(dfl));
@@ -341,8 +344,9 @@ int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *
     if (make_pipe(report) && make_pipe(o) && make_pipe(r)) {
         fflush(stdout);
         fflush(stderr);
+        pid_t worker = S->worker ? getpid() : 0;
         pid = fork();
-        if (pid == 0) start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp);
+        if (pid == 0) start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp, worker);
         if (pid > 0) setpgid(pid, pid);  // the child does it too; whichever comes first
     }
     int saved = errno;
@@ -509,11 +513,12 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     bool ok = make_pipe(report) && (!feed || make_pipe(in)) && (stream || (make_pipe(out) && make_pipe(err)));
     fflush(stdout);
     fflush(stderr);
+    pid_t worker = S->worker ? getpid() : 0;
     if (ok) c.pid = fork();
     c.group = !stream;
     if (c.pid > 0 && c.group) setpgid(c.pid, c.pid);  // the child does it too; whichever comes first
     if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream, cwd_text,
-                                      allowed > 0 ? program : NULL, argv, envp);
+                                      allowed > 0 ? program : NULL, argv, envp, worker);
     int saved = errno;
     close_fd(&report[1]);
     close_fd(&in[0]);

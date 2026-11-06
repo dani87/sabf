@@ -1,0 +1,102 @@
+# parallel(fn, items, workers=8, timeout=nil, errors="raise"): fn(item) for each item in a forked worker, results
+# in item order
+print(parallel(lambda x: x * x, range(10)))  # [0, 1, 4, 9, 16, 25, 36, 49, 64, 81]
+print(parallel(lambda x: x * 2, [3, 1, 2], 1))  # [6, 2, 4]: workers given by position
+print(parallel(len, {"a": [1], "bb": [1, 2]}))  # [1, 2]: any iterable, here a dict's keys
+print(parallel(lambda x: x, []))  # []
+print(len(parallel(lambda x: x, range(100), workers=30)))  # 100
+
+# results travel back as copies: every kind of value that can be sent comes back equal (errors are equal only to
+# themselves, so they're compared by their parts)
+def build(i):
+    return {"int": i, "float": 1.5, "bool": true, "nil": nil, "str": "µ€ " + str(i), "bytes": b"\x00\xff",
+            "list": [1, [2, [3]]], 1: "int key", "time": time.at(2024, 3, 31, 2, 30, zone="Europe/Berlin"),
+            "utc": time.unix(0, zone="UTC"), "ip": net.ip("2001:db8::1"), "net": net.cidr("10.0.0.0/8"),
+            "range": range(1, 10, 3), "kind": ValueError, "error": KeyError("k")}
+got = parallel(build, [1, 2])
+err = got[1]["error"]
+del got[1]["error"]
+want = build(2)
+del want["error"]
+print(got[1] == want, got[1]["time"], got[1]["time"].zone, err.kind.name, err.message)  # true 2024-03-31T03:30:00+02:00 Europe/Berlin KeyError k
+r = parallel(lambda w: run("sh", "-c", "echo hi " + w), ["a", "b"])[1]
+print(repr(r.out), r.code, r.ok, r.cmd)  # 'hi b\n' 0 true ["sh", "-c", "echo hi b"]
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+check(lambda: parallel(lambda x: print, [1]))  # TypeError: a function can't leave its worker
+check(lambda: parallel(lambda x: fs.open("test/parallel.sab"), [1]))  # TypeError
+check(lambda: parallel(1, [1]))  # TypeError
+check(lambda: parallel(len, 5))  # TypeError
+check(lambda: parallel(len, [], workers=0))  # ValueError
+check(lambda: parallel(len, [], workers=1.5))  # TypeError
+check(lambda: parallel(len, [], timeout=0))  # ValueError
+check(lambda: parallel(len, [], errors="ignore"))  # ValueError
+check(lambda: parallel(lambda x: parallel(len, [[1]]), [1]))  # ValueError: not inside a worker
+check(lambda: parallel(lambda x: net.link_set("lo", mtu=65536, confirm=1m), [1]))  # ValueError: confirm=
+check(lambda: parallel(lambda x: fw.apply([], confirm=1m), [1]))  # ValueError: confirm=
+deep = []
+deep.append(deep)
+check(lambda: parallel(lambda x: deep, [1]))  # ValueError: contains itself
+
+# a worker is a copy: what it changes in its globals stays there
+count = 0
+def bump(x):
+    global count
+    count += x
+    return count
+print(parallel(bump, [10, 20]), count)  # [10, 20] 0
+
+# errors="collect": the error value in its item's place, with e.item and e.index
+res = parallel(lambda x: 10 // x, [5, 0, 2], errors="collect")
+print(res[0], res[2], res[1].kind.name, res[1].item, res[1].index)  # 2 5 ZeroDivisionError 0 1
+
+# by default the lowest failing item raises, after the running ones finish; no new item starts after a failure
+tmp = run("mktemp", "-d").out.strip()
+def mark(x):
+    fs.write(fs.join(tmp, str(x)), "")
+    return 10 // x
+try:
+    parallel(mark, [1, 0, 2, 0], workers=1)
+except ZeroDivisionError as e:
+    print(e, e.item, e.index, e.line, fs.listdir(tmp))  # Floor division by zero 0 1 61 ["0", "1"]
+try:
+    parallel(lambda x: run("sh", "-c", "echo oops >&2; exit " + str(x)), [0, 3, 4])
+except CommandError as e:
+    print(e.code, repr(e.err), e.index, e.item)  # 3 "oops\n" 1 3: its own details are kept
+
+# timeout= per item: the worker is killed, and the command it runs with it
+try:
+    parallel(lambda x: run("sh", "-c", "echo $$ > " + fs.join(tmp, "pid") + "; exec sleep 30"), [1], timeout=1s)
+except TimeoutError as e:
+    print(e, e.index)  # parallel(): item 0 timed out after 1s 0
+pid = fs.read(fs.join(tmp, "pid")).strip()
+wait_for(lambda: not fs.exists("/proc/" + pid), timeout=10s, interval=0.05, what="the command to go")
+print("command gone")
+check(lambda: parallel(lambda x: run("kill", "-9", fs.read("/proc/self/stat").split(" ")[0]), [1]))  # RuntimeError
+fs.rm(tmp, recursive=true)
+
+# each worker's output is printed as one block when its item ends, so items never interleave
+script = run("mktemp").out.strip()
+fs.write(script, '''
+def chatty(i):
+    for k in range(3000):
+        print(i, k)
+    run("sh", "-c", "echo shell " + str(i), stream=true)
+    return i
+print(parallel(chatty, [1, 2, 3]))
+''')
+lines = run("./sabf", script).out.splitlines()
+blocks = []
+for l in lines[:-1]:
+    i = l.split(" ")[0] if not l.startswith("shell") else l.split(" ")[1]
+    if not blocks or blocks[-1] != i: blocks.append(i)
+print(len(lines), sorted(blocks), lines[-1])  # 9004 ["1", "2", "3"] [1, 2, 3]
+fs.rm(script)
+
+# sys.exit() in a worker ends the script, once the running items have finished
+parallel(lambda x: sys.exit(3) if x == 2 else x, [1, 2])
+print("not reached")

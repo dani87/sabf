@@ -170,6 +170,8 @@ static void check_confirm(SabfState *S, Change *c, Value v, int line) {
     double secs = as_float(v);
     if (!(secs > 0 && secs <= CONFIRM_MAX))
         sabf_raise(S, ERR_VALUE, line, "%s(): confirm must be more than 0 and at most 1d", c->fname);
+    if (S->worker)  // the change would wait for a process that's about to end
+        sabf_raise(S, ERR_VALUE, line, "%s(): confirm= can't be used in a parallel() worker", c->fname);
     c->confirm = secs;
 }
 

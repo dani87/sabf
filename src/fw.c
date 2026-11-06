@@ -3750,6 +3750,7 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
             fail(&C, ERR_TYPE, "confirm takes seconds (confirm=60s), not %s", value_type_to_string(args[4].type));
         confirm = as_float(args[4]);
         if (!(confirm > 0 && confirm <= CONFIRM_MAX)) fail(&C, ERR_VALUE, "confirm must be more than 0 and at most 1d");
+        if (S->worker) fail(&C, ERR_VALUE, "confirm= can't be used in a parallel() worker");
     }
     compile_tables(&C, args[0]);
     Fw *F = C.F;
