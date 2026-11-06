@@ -10,11 +10,17 @@
 // raises HTTPError (unless check=false) with the response's members as the error's; a failed connection or
 // TLS handshake is an OSError, running out of time a TimeoutError. timeout= covers everything but the DNS
 // lookups. http.check(url, status=200, timeout=5s, ...) is a health check: true if the final status is one
-// of status, false if it isn't or the request failed.
+// of status, false if it isn't or the request failed. http.download(url, path, ...) streams a GET's body
+// into a temporary file next to path, renamed over it once complete (and checked against sha256=); its
+// timeout= is the longest wait for the connection or for more data, not a total.
+//
+// unix= sends the request over a unix socket instead (the URL still gives the Host header and the path),
+// cert= and key= give a client certificate (PEM) for servers that ask for one.
 //
 // Every host connected to (each redirect, the proxy) is checked against --allow-net. Methods other than
 // GET, HEAD and OPTIONS change something: they're audited and skipped under --dry-run (a 200 with an empty
-// body) unless readonly=true. Proxies come from proxy= or from env's https_proxy / http_proxy (either case)
+// body) unless readonly=true; so is http.download, which needs --allow-write for its file. A unix socket
+// needs --allow-net=/its/path. Proxies come from proxy= or from env's https_proxy / http_proxy (either case)
 // and no_proxy; https goes through CONNECT. CA certificates: ca=, else env's SSL_CERT_FILE / SSL_CERT_DIR,
 // else the distribution's bundle; loaded once per state. Randomness for TLS comes straight from getrandom(),
 // so a forked parallel() worker shares no generator state with its parent.
@@ -24,6 +30,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <netdb.h>
@@ -37,8 +44,12 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include "mbedtls/base64.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/platform_util.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
@@ -87,7 +98,25 @@ typedef struct {
     bool        same_origin;    // no redirect has left the first URL's scheme, host and port
     int         proxy_mode;
     bool        via_proxy;      // this hop goes through r->proxy
+    const char *unix_path;      // unix= (rooted), or NULL
+    bool        idle;           // timeout= is the longest wait for anything, not the total (http.download)
     Url         url, proxy, next;
+    // the client certificate
+    const char *cert, *key;     // cert= key= (rooted), or NULL
+    bool        cert_ready;     // own_cert and own_key are initialized
+    mbedtls_x509_crt   own_cert;
+    mbedtls_pk_context own_key;
+    // http.download
+    bool        download;
+    const char *path;           // the file (rooted)
+    int         mode;           // mode=, or -1
+    uint64_t    max_size;       // 0: none
+    uint64_t    written;
+    bool        hashing;        // sha is initialized
+    bool        sha_given;      // sha256= was given: want_sha
+    unsigned char want_sha[32];
+    mbedtls_sha256_context sha;
+    FsAtomic    file;           // file.fd >= 0 while the body is being written
     // the connection
     int         fd;
     bool        tls;            // TLS is up on fd
@@ -104,7 +133,7 @@ typedef struct {
     int         nheaders;
     char       *names[HEADERS_MAX], *values[HEADERS_MAX];
     Buf         head;           // the response head, cut into NUL-terminated pieces
-    Buf         chunks;         // a chunked body, decoded
+    Buf         content;        // the response body, decoded (not for http.download's file)
     const char *resp;
     size_t      resp_len;
     char        tmp[2 * URL_TEXT_MAX];
@@ -208,10 +237,16 @@ static void close_conn(Req *r) {
 
 static void free_req(Req *r) {
     close_conn(r);
+    fs_atomic_abort(&r->file);
+    if (r->hashing) mbedtls_sha256_free(&r->sha);
+    if (r->cert_ready) {
+        mbedtls_x509_crt_free(&r->own_cert);
+        mbedtls_pk_free(&r->own_key);
+    }
     free(r->out.p);
     free(r->rx.p);
     free(r->head.p);
-    free(r->chunks.p);
+    free(r->content.p);
     free(r);
 }
 
@@ -547,6 +582,60 @@ static mbedtls_x509_crt *ca_chain(Req *r) {
     return &ca->chain[slot];
 }
 
+// A PEM file's text, NUL-terminated (Mbed TLS wants the NUL counted), into a malloc'd buffer
+static unsigned char *read_pem(Req *r, const char *what, const char *path, size_t *len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) os_error(r->S, r->line, errno, "%s(): can't read the %s %s", r->fname, what, path);
+    struct stat st;
+    int err = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : 0;
+    if (err) {
+        close(fd);
+        os_error(r->S, r->line, err, "%s(): can't read the %s %s", r->fname, what, path);
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size > 1024 * 1024) {
+        close(fd);
+        fail(r, ERR_VALUE, "the %s %s isn't a PEM file (too big, or not a file)", what, path);
+    }
+    unsigned char *text = malloc((size_t)st.st_size + 1);
+    ssize_t n = text ? read(fd, text, (size_t)st.st_size) : 0;
+    err = errno;
+    close(fd);
+    if (!text) sabf_raise(r->S, ERR_MEMORY, r->line, "Out of memory");
+    if (n < 0) {
+        free(text);
+        os_error(r->S, r->line, err, "%s(): can't read the %s %s", r->fname, what, path);
+    }
+    text[n] = 0;
+    *len = (size_t)n + 1;
+    return text;
+}
+
+// cert= and key=: the client certificate (its chain may follow it) and its private key, which may be in
+// the same file
+static void load_client_cert(Req *r) {
+    if (psa_crypto_init() != PSA_SUCCESS) fail(r, ERR_OS, "TLS can't start (no randomness?)");
+    mbedtls_x509_crt_init(&r->own_cert);
+    mbedtls_pk_init(&r->own_key);
+    r->cert_ready = true;
+    size_t len;
+    unsigned char *text = read_pem(r, "certificate", r->cert, &len);
+    int rc = mbedtls_x509_crt_parse(&r->own_cert, text, len);
+    free(text);
+    if (rc != 0 || !r->own_cert.raw.p) fail(r, ERR_VALUE, "no certificate could be read from %s", r->cert);
+    const char *key = r->key ? r->key : r->cert;
+    text = read_pem(r, "key", key, &len);
+    bool encrypted = strstr((char *)text, "ENCRYPTED") != NULL;
+    rc = encrypted ? -1 : mbedtls_pk_parse_key(&r->own_key, text, len, NULL, 0, ssl_random, NULL);
+    mbedtls_platform_zeroize(text, len);
+    free(text);
+    if (encrypted)
+        fail(r, ERR_VALUE, "the key in %s is encrypted, which isn't supported (openssl pkey -in KEY -out PLAIN "
+             "decrypts it)", key);
+    if (rc != 0) fail(r, ERR_VALUE, "no private key could be read from %s", key);
+    if (mbedtls_pk_check_pair(&r->own_cert.pk, &r->own_key, ssl_random, NULL) != 0)
+        fail(r, ERR_VALUE, "the key in %s doesn't belong to the certificate in %s", key, r->cert);
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Connections
 
@@ -554,11 +643,13 @@ static void SABF_NORETURN timed_out(Req *r) {
     char url[URL_TEXT_MAX], duration[32];
     url_text(&r->url, url, sizeof(url));
     format_duration(duration, sizeof(duration), r->timeout);
+    if (r->idle) fail(r, ERR_TIMEOUT, "%.300s timed out: nothing happened for %s", url, duration);
     fail(r, ERR_TIMEOUT, "%.300s timed out after %s", url, duration);
 }
 
 // Waits until fd is ready for events, or raises TimeoutError at the deadline
 static void wait_io(Req *r, short events) {
+    if (r->idle) r->deadline = monotonic_seconds() + r->timeout;
     for (;;) {
         double left = r->deadline - monotonic_seconds();
         if (left <= 0) timed_out(r);
@@ -622,6 +713,32 @@ static void connect_to(Req *r, const char *host, int port, bool proxy) {
     fail(r, ERR_OS, "can't connect to %s%s port %d: %s", proxy ? "the proxy " : "", host, port, strerror(err));
 }
 
+static void connect_unix(Req *r) {
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, r->unix_path, strlen(r->unix_path));  // its length was checked
+    r->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (r->fd < 0) fail(r, ERR_OS, "%s", strerror(errno));
+    while (connect(r->fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int err = errno;
+        if (err == EINTR) continue;
+        if (err == EAGAIN) {  // the server's backlog is full
+            if (monotonic_seconds() >= r->deadline) timed_out(r);
+            sleep_seconds(0.01);
+            continue;
+        }
+        if (err == EINPROGRESS) {
+            wait_io(r, POLLOUT);
+            socklen_t size = sizeof(err);
+            if (getsockopt(r->fd, SOL_SOCKET, SO_ERROR, &err, &size) != 0) err = errno;
+            if (err == 0) return;
+        }
+        fail(r, err == ENOENT ? ERR_FILE_NOT_FOUND : err == EACCES || err == EPERM ? ERR_PERMISSION : ERR_OS,
+             "can't connect to %s: %s", r->unix_path, strerror(err));
+    }
+}
+
 static int bio_send(void *context, const unsigned char *data, size_t len) {
     Req *r = context;
     ssize_t n = send(r->fd, data, len, MSG_NOSIGNAL);
@@ -654,6 +771,32 @@ static const char *verify_problem(uint32_t flags) {
     return "its certificate couldn't be verified";
 }
 
+// What a fatal alert from the server says (Mbed TLS leaves the record in in_msg)
+static const char *alert_text(Req *r, char *other, size_t size) {
+    const unsigned char *msg = r->ssl.MBEDTLS_PRIVATE(in_msg);
+    int alert = msg ? msg[1] : -1;
+    switch (alert) {
+        case MBEDTLS_SSL_ALERT_MSG_CERT_REQUIRED: return "the server wants a client certificate (see cert=)";
+        case MBEDTLS_SSL_ALERT_MSG_HANDSHAKE_FAILURE:
+            return r->cert ? "the server refused it (a handshake failure)"
+                           : "the server refused it (a handshake failure; does it want a client certificate? see cert=)";
+        case MBEDTLS_SSL_ALERT_MSG_BAD_CERT:
+        case MBEDTLS_SSL_ALERT_MSG_UNSUPPORTED_CERT:
+        case MBEDTLS_SSL_ALERT_MSG_CERT_REVOKED:
+        case MBEDTLS_SSL_ALERT_MSG_CERT_EXPIRED:
+        case MBEDTLS_SSL_ALERT_MSG_CERT_UNKNOWN:
+        case MBEDTLS_SSL_ALERT_MSG_UNKNOWN_CA:
+            if (r->cert) return "the server didn't accept the client certificate";
+            break;
+        case MBEDTLS_SSL_ALERT_MSG_ACCESS_DENIED: return "the server denied access";
+        case MBEDTLS_SSL_ALERT_MSG_UNRECOGNIZED_NAME: return "the server doesn't know this host name";
+        case MBEDTLS_SSL_ALERT_MSG_PROTOCOL_VERSION: return "no TLS version in common with the server";
+        default: break;
+    }
+    snprintf(other, size, "the server refused it (TLS alert %d)", alert);
+    return other;
+}
+
 static void SABF_NORETURN io_failed(Req *r, int code) {
     const char *host = r->url.host;
     if (code == IO_FAILED) fail(r, ERR_OS, "connection to %s failed: %s", host, strerror(r->io_errno));
@@ -663,10 +806,10 @@ static void SABF_NORETURN io_failed(Req *r, int code) {
             fail(r, ERR_OS, "TLS with %s failed: %s", host, verify_problem(flags));
     }
     const char *what;
-    char other[32];
+    char other[48];
     switch (code) {
         case MBEDTLS_ERR_SSL_CONN_EOF: what = "the server closed the connection"; break;
-        case MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE: what = "the server refused it (an alert)"; break;
+        case MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE: what = alert_text(r, other, sizeof(other)); break;
         case MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE: what = "no TLS version or cipher in common with the server"; break;
         case MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION: what = "the server only speaks TLS older than 1.2"; break;
         case MBEDTLS_ERR_SSL_INVALID_RECORD:
@@ -691,6 +834,7 @@ static void start_tls(Req *r) {
     if (rc != 0) io_failed(r, rc);
     mbedtls_ssl_conf_authmode(&r->conf, chain ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
     if (chain) mbedtls_ssl_conf_ca_chain(&r->conf, chain, NULL);
+    if (r->cert_ready && (rc = mbedtls_ssl_conf_own_cert(&r->conf, &r->own_cert, &r->own_key)) != 0) io_failed(r, rc);
     mbedtls_ssl_conf_rng(&r->conf, ssl_random, NULL);
     if ((rc = mbedtls_ssl_setup(&r->ssl, &r->conf)) != 0 || (rc = mbedtls_ssl_set_hostname(&r->ssl, r->url.host)) != 0)
         io_failed(r, rc);
@@ -878,12 +1022,6 @@ static void read_head(Req *r) {
     }
 }
 
-// Waits until rx holds at least n unread bytes
-static void need(Req *r, size_t n, const char *what) {
-    while (r->rx.len - r->rx_pos < n)
-        if (!fill(r)) bad_response(r, what);
-}
-
 // One line of a chunked body, without its end; NULL at the end of the stream
 static char *chunk_line(Req *r) {
     for (;;) {
@@ -900,24 +1038,54 @@ static char *chunk_line(Req *r) {
     }
 }
 
+static void SABF_NORETURN too_big(Req *r) {
+    char url[URL_TEXT_MAX];
+    url_text(&r->url, url, sizeof(url));
+    fail(r, ERR_VALUE, "%.300s is bigger than max_size (%llu bytes)", url, (unsigned long long)r->max_size);
+}
+
+// Body bytes: into r->body, or into http.download's file
+static void body_data(Req *r, const char *data, size_t len) {
+    if (r->file.fd < 0) {
+        buf_add(r, &r->content, data, len);
+        return;
+    }
+    if (r->max_size && len > r->max_size - r->written) too_big(r);
+    int err = fs_atomic_write(&r->file, data, len);
+    if (err) os_error(r->S, r->line, err, "%s(): %s", r->fname, r->path);
+    if (r->hashing) mbedtls_sha256_update(&r->sha, (const unsigned char *)data, len);
+    r->written += len;
+}
+
+// Passes n bytes of the stream to body_data (n UINT64_MAX: up to the end of the stream)
+static void body_take(Req *r, uint64_t n, const char *what) {
+    while (n > 0) {
+        if (r->rx_pos == r->rx.len && !fill(r)) {
+            if (n == UINT64_MAX) return;
+            bad_response(r, what);
+        }
+        size_t k = r->rx.len - r->rx_pos;
+        if (k > n) k = (size_t)n;
+        body_data(r, r->rx.p + r->rx_pos, k);
+        r->rx_pos += k;
+        if (n != UINT64_MAX) n -= k;
+    }
+}
+
 static void read_chunked(Req *r) {
-    r->chunks.len = 0;
-    buf_need(r, &r->chunks, 0);
     for (;;) {
         char *line = chunk_line(r);
         if (!line) bad_response(r, "the connection closed in the middle of the body");
-        size_t size = 0;
+        uint64_t size = 0;
         int digits = 0;
         for (; hex_digit(*line) >= 0; ++line, ++digits) {
             if (digits == 15) bad_response(r, "a chunk is too big");
-            size = size * 16 + (size_t)hex_digit(*line);
+            size = size * 16 + (uint64_t)hex_digit(*line);
         }
         if (digits == 0 || (*line && *line != ';' && *line != ' ' && *line != '\t'))
             bad_response(r, "bad chunked encoding");
         if (size == 0) break;
-        need(r, size, "the connection closed in the middle of the body");
-        buf_add(r, &r->chunks, r->rx.p + r->rx_pos, size);
-        r->rx_pos += size;
+        body_take(r, size, "the connection closed in the middle of the body");
         line = chunk_line(r);
         if (!line || *line) bad_response(r, "bad chunked encoding");
     }
@@ -925,47 +1093,57 @@ static void read_chunked(Req *r) {
         char *line = chunk_line(r);
         if (!line || !*line) break;
     }
-    r->resp = r->chunks.p;
-    r->resp_len = r->chunks.len;
+}
+
+// http.download's file, once the response is known to be one to keep
+static void start_file(Req *r) {
+    fs_atomic_open(r->S, r->path, r->mode, &r->file, r->line);
+    if (!r->sha_given) return;
+    mbedtls_sha256_init(&r->sha);
+    r->hashing = true;
+    mbedtls_sha256_starts(&r->sha, 0);
 }
 
 static void read_body(Req *r) {
-    r->resp = "";
+    r->content.len = 0;
+    buf_need(r, &r->content, 0);
+    r->resp = r->content.p;
     r->resp_len = 0;
-    if (strcmp(r->method, "HEAD") == 0 || r->status == 204 || r->status == 304) return;
-    const char *te = find_header(r, "transfer-encoding");
+    bool keep = r->download && r->status >= 200 && r->status < 300;
+    bool none = strcmp(r->method, "HEAD") == 0 || r->status == 204 || r->status == 304;
+    const char *te = none ? NULL : find_header(r, "transfer-encoding");
+    bool chunked = false;
     if (te) {
         size_t n = strlen(te);
         while (n > 0 && (te[n - 1] == ' ' || te[n - 1] == ',')) n--;
-        if (n >= 7 && strncasecmp(te + n - 7, "chunked", 7) == 0) {
-            read_chunked(r);
-            return;
-        }
+        chunked = n >= 7 && strncasecmp(te + n - 7, "chunked", 7) == 0;
     }
     const char *cl = NULL;
-    for (int i = 0; i < r->nheaders && !te; ++i) {
+    for (int i = 0; i < r->nheaders && !te && !none; ++i) {
         if (strcmp(r->names[i], "content-length") != 0) continue;
         if (cl && strcmp(cl, r->values[i]) != 0) bad_response(r, "two different Content-Length headers");
         cl = r->values[i];
     }
+    uint64_t size = UINT64_MAX;
     if (cl) {
-        uint64_t size = 0;
         const char *c = cl;
-        for (; isdigit((unsigned char)*c) && c - cl < 18; ++c) size = size * 10 + (uint64_t)(*c - '0');
+        for (size = 0; isdigit((unsigned char)*c) && c - cl < 18; ++c) size = size * 10 + (uint64_t)(*c - '0');
         if (*c || c == cl) bad_response(r, "a bad Content-Length");
-        if (size > SIZE_MAX / 2) sabf_raise(r->S, ERR_MEMORY, r->line, "Out of memory");
-        need(r, (size_t)size, "the connection closed before the end of the body");
-        r->resp = r->rx.p + r->rx_pos;
-        r->resp_len = (size_t)size;
-        return;
+        if (keep && r->max_size && size > r->max_size) too_big(r);
+        if (!keep && size > SIZE_MAX / 2) sabf_raise(r->S, ERR_MEMORY, r->line, "Out of memory");
     }
-    while (fill(r)) continue;  // the body ends when the connection does
-    r->resp = r->rx.p ? r->rx.p + r->rx_pos : "";
-    r->resp_len = r->rx.len - r->rx_pos;
+    if (keep) start_file(r);
+    if (none) return;
+    if (chunked) read_chunked(r);
+    else body_take(r, size, "the connection closed before the end of the body");  // to the end without a length
+    r->resp = r->content.p;
+    r->resp_len = r->content.len;
 }
 
 static void open_connection(Req *r) {
-    if (r->via_proxy) connect_to(r, r->proxy.host, r->proxy.port, true);
+    if (r->idle) r->deadline = monotonic_seconds() + r->timeout;
+    if (r->unix_path) connect_unix(r);
+    else if (r->via_proxy) connect_to(r, r->proxy.host, r->proxy.port, true);
     else connect_to(r, r->url.host, r->url.port, false);
     if (!r->url.https) return;
     if (r->via_proxy) {
@@ -980,13 +1158,21 @@ static void open_connection(Req *r) {
     start_tls(r);
 }
 
+// Picks the proxy for r->url and checks that what will be connected to is allowed
+static void guard_hosts(Req *r) {
+    if (r->unix_path) {
+        guard_net_unix(r->S, r->unix_path, r->line);  // every hop goes there
+        return;
+    }
+    choose_proxy(r);
+    guard_net(r->S, r->url.host, r->url.port, r->line);
+    if (r->via_proxy) guard_net(r->S, r->proxy.host, r->proxy.port, r->line);
+}
+
 // Sends the request and reads the response, following redirects
 static void perform(Req *r) {
-    SabfState *S = r->S;
     for (int hops = 0;; ++hops) {
-        choose_proxy(r);
-        guard_net(S, r->url.host, r->url.port, r->line);
-        if (r->via_proxy) guard_net(S, r->proxy.host, r->proxy.port, r->line);
+        guard_hosts(r);
         open_connection(r);
         build_request(r, false);
         send_all(r, r->out.p, r->out.len);
@@ -1023,10 +1209,10 @@ static Value object_value(Obj *o, ValueType type) {
     return v;
 }
 
-static const char *const response_names[] = {"status", "ok", "headers", "text", "body", "url"};
+static const char *const response_names[] = {"status", "ok", "headers", "text", "body", "url", "size", "path"};
 
-// The response namespace (r NULL: the empty 200 of a dry run)
-static Value make_response(SabfState *S, Req *r, const char *url) {
+// The response namespace (r NULL: the empty 200 of a dry run); path: http.download's, which adds size and path
+static Value make_response(SabfState *S, Req *r, const char *url, const char *path) {
     int base = S->sp;
     push(S, new_dict(S));
     ObjDict *d = AS_DICT(S->stack[base]);
@@ -1050,10 +1236,12 @@ static Value make_response(SabfState *S, Req *r, const char *url) {
     push(S, make_bytes(S, (const unsigned char *)body, len));
     push(S, make_string(S, body, len));
     push(S, make_string(S, url, strlen(url)));
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 6, VAL_NAMESPACE);
+    if (path) push(S, make_string(S, path, strlen(path)));
+    int count = path ? 8 : 6;
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * (size_t)count, VAL_NAMESPACE);
     int status = r ? r->status : 200;
     ns->name = "response";
-    ns->count = 6;
+    ns->count = count;
     ns->names = (const char **)response_names;
     ns->extra = 0;
     ns->values[0] = make_int(status);
@@ -1062,6 +1250,11 @@ static Value make_response(SabfState *S, Req *r, const char *url) {
     ns->values[3] = S->stack[base + 2];
     ns->values[4] = S->stack[base + 1];
     ns->values[5] = S->stack[base + 3];
+    if (path) {
+        if (r && r->written > INT64_MAX) sabf_raise(S, ERR_OVERFLOW, r->line, "The file is too big");
+        ns->values[6] = make_int(r ? (int64_t)r->written : 0);
+        ns->values[7] = S->stack[base + 4];
+    }
     S->sp = base;
     return object_value(&ns->obj, VAL_NAMESPACE);
 }
@@ -1086,11 +1279,27 @@ Value http_response_json(SabfState *S, Value v, int argc, int line) {
 // ---------------------------------------------------------------------------------------------------------
 // Arguments
 
-enum { O_HEADERS, O_PARAMS, O_JSON, O_DATA, O_TIMEOUT, O_CHECK, O_CA, O_VERIFY, O_READONLY, O_PROXY, O_COUNT };
-static const char *const request_params[O_COUNT] = {"headers", "params", "json", "data", "timeout",
-                                                    "check", "ca", "verify", "readonly", "proxy"};
-enum { C_STATUS, C_TIMEOUT, C_CA, C_VERIFY, C_PROXY, C_COUNT };
-static const char *const check_params[C_COUNT] = {"status", "timeout", "ca", "verify", "proxy"};
+// Every option any of the functions takes; each function's own list is a selection of these names
+enum { O_HEADERS, O_PARAMS, O_JSON, O_DATA, O_TIMEOUT, O_CHECK, O_CA, O_VERIFY, O_READONLY, O_PROXY, O_UNIX,
+       O_CERT, O_KEY, O_STATUS, O_SHA256, O_MODE, O_MAX_SIZE, O_COUNT };
+static const char *const option_names[O_COUNT] = {"headers", "params", "json", "data", "timeout", "check", "ca",
+                                                  "verify", "readonly", "proxy", "unix", "cert", "key", "status",
+                                                  "sha256", "mode", "max_size"};
+static const char *const request_params[] = {"headers", "params", "json", "data", "timeout", "check", "ca",
+                                             "verify", "readonly", "proxy", "unix", "cert", "key"};
+static const char *const check_params[] = {"status", "timeout", "ca", "verify", "proxy", "unix", "cert", "key"};
+static const char *const download_params[] = {"headers", "params", "timeout", "ca", "verify", "proxy", "unix",
+                                              "cert", "key", "sha256", "mode", "max_size"};
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+// The keyword values a function got (args + argc, in the order of its params), by option; nil if not taken
+static void gather(const char *const *params, int nparams, const Value *given, Value *o) {
+    for (int k = 0; k < O_COUNT; ++k) {
+        o[k] = make_nil();
+        for (int i = 0; i < nparams; ++i)
+            if (strcmp(params[i], option_names[k]) == 0) o[k] = given[i];
+    }
+}
 
 static void form_escape(SabfState *S, const char *s, size_t len) {
     static const char hex[] = "0123456789ABCDEF";
@@ -1216,17 +1425,30 @@ static void url_arg(Req *r, Value v) {
     if (err) sabf_raise(S, ERR_VALUE, r->line, "%s(): %s: \"%.300s\"", r->fname, err, s->chars);
 }
 
-// ca= verify= proxy=, shared with http.check
-static void tls_proxy_args(Req *r, Value ca, Value verify, Value proxy) {
+// A path option (ca= cert= key= unix=), or NULL if not given
+static const char *path_option(Req *r, const char *name, Value v, size_t max) {
+    if (v.type == VAL_NIL) return NULL;
+    if (v.type != VAL_STRING)
+        sabf_raise(r->S, ERR_TYPE, r->line, "%s() %s must be a path, not %s", r->fname, name, value_type_to_string(v.type));
+    ObjString *s = AS_STRING(v);
+    if (s->len == 0 || s->len >= max || memchr(s->chars, 0, s->len))
+        sabf_raise(r->S, ERR_VALUE, r->line, "%s() %s isn't a valid path%s", r->fname, name,
+                   s->len >= max && max < PATH_MAX ? " (unix socket paths are at most 107 bytes)" : "");
+    return s->chars;
+}
+
+// ca= verify= proxy= unix= cert= key=, shared by every function
+static void connection_args(Req *r, const Value *o) {
     SabfState *S = r->S;
-    r->verify = bool_arg(S, r->fname, "verify", verify, true, r->line);
-    if (ca.type != VAL_NIL) {
-        if (ca.type != VAL_STRING)
-            sabf_raise(S, ERR_TYPE, r->line, "%s() ca must be a path, not %s", r->fname, value_type_to_string(ca.type));
-        if (AS_STRING(ca)->len == 0 || AS_STRING(ca)->len >= PATH_MAX || memchr(AS_STRING(ca)->chars, 0, AS_STRING(ca)->len))
-            sabf_raise(S, ERR_VALUE, r->line, "%s() ca isn't a valid path", r->fname);
-        r->ca = AS_STRING(ca)->chars;
-    }
+    Value proxy = o[O_PROXY];
+    r->verify = bool_arg(S, r->fname, "verify", o[O_VERIFY], true, r->line);
+    r->ca = path_option(r, "ca", o[O_CA], PATH_MAX);
+    r->unix_path = path_option(r, "unix", o[O_UNIX], sizeof(((struct sockaddr_un *)0)->sun_path));
+    r->cert = path_option(r, "cert", o[O_CERT], PATH_MAX);
+    r->key = path_option(r, "key", o[O_KEY], PATH_MAX);
+    if (r->key && !r->cert) sabf_raise(S, ERR_VALUE, r->line, "%s() key= needs cert=", r->fname);
+    if (r->unix_path && proxy.type != VAL_NIL && !(proxy.type == VAL_BOOL && !proxy.as.i))
+        sabf_raise(S, ERR_VALUE, r->line, "%s() takes unix= or proxy=, not both", r->fname);
     r->proxy_mode = PROXY_ENV;
     if (proxy.type == VAL_BOOL && !proxy.as.i) {
         r->proxy_mode = PROXY_NONE;
@@ -1251,18 +1473,107 @@ static void raise_status(SabfState *S, Value details, int line, const char *fmt,
 // ---------------------------------------------------------------------------------------------------------
 // The functions
 
-// Everything after the Req is made; any error frees it in run_request's handler
-static Value request(Req *r, Value url, Value *opt, bool named_method) {
+// The files the options name: checked against --allow-read, then the client certificate and the CA
+// certificates an https URL needs are loaded (so a missing one raises even in http.check)
+static void load_files(Req *r) {
+    if (r->ca) guard_read(r->S, r->ca, true, r->line);
+    if (r->cert) guard_read(r->S, r->cert, true, r->line);
+    if (r->key) guard_read(r->S, r->key, true, r->line);
+    if (r->cert) load_client_cert(r);
+    if (r->verify && r->url.https) ca_chain(r);
+}
+
+// http.download's file: path, or the URL's last segment inside it if it's a directory (pushed)
+static void download_path(Req *r, Value v) {
+    SabfState *S = r->S;
+    const char *path = fs_path_arg(S, r->fname, v, r->line);
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        r->path = path;
+        return;
+    }
+    const char *t = r->url.target;
+    size_t end = strcspn(t, "?"), start = end, n = 0;
+    while (start > 0 && t[start - 1] != '/') start--;
+    char name[256];
+    bool ok = true;
+    for (size_t i = start; i < end && ok; ++i) {
+        int c = (unsigned char)t[i];
+        if (c == '%' && i + 2 < end + 1 && hex_digit(t[i + 1]) >= 0 && hex_digit(t[i + 2]) >= 0) {
+            c = hex_digit(t[i + 1]) * 16 + hex_digit(t[i + 2]);
+            i += 2;
+        }
+        ok = c != 0 && c != '/' && n < sizeof(name) - 1;
+        name[n++] = (char)c;
+    }
+    name[n] = 0;
+    if (!ok || n == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        sabf_raise(S, ERR_VALUE, r->line, "%s(): %s is a directory, and the URL has no file name to use in it",
+                   r->fname, path);
+    scratch_reset(S);
+    scratch_append(S, path, strlen(path));
+    if (path[strlen(path) - 1] != '/') scratch_append(S, "/", 1);
+    scratch_append(S, name, n);
+    push(S, make_string(S, S->scratch, S->scratch_len));
+    r->path = AS_STRING(S->stack[S->sp - 1])->chars;
+}
+
+// sha256= mode= max_size=
+static void download_args(Req *r, const Value *o) {
+    SabfState *S = r->S;
+    Value sha = o[O_SHA256], max = o[O_MAX_SIZE];
+    if (sha.type != VAL_NIL) {
+        if (sha.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, r->line, "%s() sha256 must be a string of 64 hex digits, not %s", r->fname,
+                       value_type_to_string(sha.type));
+        ObjString *text = AS_STRING(sha);
+        bool ok = text->len == 64;
+        for (size_t i = 0; i < text->len && ok; ++i) ok = hex_digit(text->chars[i]) >= 0;
+        if (!ok) sabf_raise(S, ERR_VALUE, r->line, "%s() sha256 must be 64 hex digits", r->fname);
+        for (int i = 0; i < 32; ++i)
+            r->want_sha[i] = (unsigned char)(hex_digit(text->chars[2 * i]) * 16 + hex_digit(text->chars[2 * i + 1]));
+        r->sha_given = true;
+    }
+    r->mode = fs_mode_arg(S, r->fname, o[O_MODE], -1, r->line);
+    if (max.type != VAL_NIL) {
+        if (max.type != VAL_INT)
+            sabf_raise(S, ERR_TYPE, r->line, "%s() max_size must be an int (bytes, like 500MB), not %s", r->fname,
+                       value_type_to_string(max.type));
+        if (max.as.i <= 0) sabf_raise(S, ERR_VALUE, r->line, "%s() max_size must be more than 0", r->fname);
+        r->max_size = (uint64_t)max.as.i;
+    }
+}
+
+// The finished file: checked against sha256=, then put in place
+static void finish_file(Req *r) {
+    unsigned char got[32];
+    if (r->hashing) mbedtls_sha256_finish(&r->sha, got);
+    if (r->hashing && memcmp(got, r->want_sha, 32) != 0) {
+        char url[URL_TEXT_MAX], hex[65];
+        for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", got[i]);
+        url_text(&r->url, url, sizeof(url));
+        fs_atomic_abort(&r->file);
+        fail(r, ERR_VALUE, "the SHA-256 of %.300s is %s, not the one expected", url, hex);
+    }
+    fs_atomic_commit(r->S, &r->file, r->path, r->line);
+}
+
+// Everything after the Req is made; any error frees it in run_request's handler. args: the url (and
+// http.download's path), given: the keyword values, in the order of params.
+static Value request(Req *r, const Value *args, const Value *given, const char *const *params, int nparams,
+                     bool named_method) {
     SabfState *S = r->S;
     int line = r->line, base = S->sp;
     const char *fname = r->fname;
-    if (opt[O_HEADERS].type != VAL_NIL) {
-        check_headers(S, fname, opt[O_HEADERS], line);
-        r->headers = AS_DICT(opt[O_HEADERS]);
+    Value o[O_COUNT];
+    gather(params, nparams, given, o);
+    if (o[O_HEADERS].type != VAL_NIL) {
+        check_headers(S, fname, o[O_HEADERS], line);
+        r->headers = AS_DICT(o[O_HEADERS]);
     }
-    url_arg(r, url);
-    if (opt[O_PARAMS].type != VAL_NIL) {
-        encode_form(S, fname, "params", opt[O_PARAMS], line);
+    url_arg(r, args[0]);
+    if (o[O_PARAMS].type != VAL_NIL) {
+        encode_form(S, fname, "params", o[O_PARAMS], line);
         size_t n = strlen(r->url.target);
         if (S->scratch_len > 0) {
             if (n + 1 + S->scratch_len > URL_MAX) sabf_raise(S, ERR_VALUE, line, "%s(): the URL is too long", fname);
@@ -1271,7 +1582,7 @@ static Value request(Req *r, Value url, Value *opt, bool named_method) {
             r->url.target[n + S->scratch_len] = 0;
         }
     }
-    Value json = opt[O_JSON], data = opt[O_DATA];
+    Value json = o[O_JSON], data = o[O_DATA];
     if (json.type != VAL_NIL && data.type != VAL_NIL)
         sabf_raise(S, ERR_VALUE, line, "%s() takes json= or data=, not both", fname);
     if (json.type != VAL_NIL) {
@@ -1292,12 +1603,17 @@ static Value request(Req *r, Value url, Value *opt, bool named_method) {
         r->body = AS_STRING(S->stack[S->sp - 1])->chars;
         r->body_len = AS_STRING(S->stack[S->sp - 1])->len;
     }
-    r->timeout = timeout_arg(S, fname, opt[O_TIMEOUT], 30, line);
-    bool check = bool_arg(S, fname, "check", opt[O_CHECK], true, line);
-    bool readonly = bool_arg(S, fname, "readonly", opt[O_READONLY], false, line);
-    tls_proxy_args(r, opt[O_CA], opt[O_VERIFY], opt[O_PROXY]);
+    r->timeout = timeout_arg(S, fname, o[O_TIMEOUT], 30, line);
+    bool check = r->download || bool_arg(S, fname, "check", o[O_CHECK], true, line);
+    bool readonly = bool_arg(S, fname, "readonly", o[O_READONLY], false, line);
+    connection_args(r, o);
+    if (r->download) {
+        download_path(r, args[1]);
+        download_args(r, o);
+    }
 
-    bool change = strcmp(r->method, "GET") != 0 && strcmp(r->method, "HEAD") != 0 && strcmp(r->method, "OPTIONS") != 0;
+    bool change = r->download || (strcmp(r->method, "GET") != 0 && strcmp(r->method, "HEAD") != 0 &&
+                                  strcmp(r->method, "OPTIONS") != 0);
     r->body_method = strcmp(r->method, "POST") == 0 || strcmp(r->method, "PUT") == 0 || strcmp(r->method, "PATCH") == 0;
     char shown[URL_TEXT_MAX];
     url_text(&r->url, shown, sizeof(shown));
@@ -1305,22 +1621,25 @@ static Value request(Req *r, Value url, Value *opt, bool named_method) {
         audit_begin(S, fname, line);
         if (named_method) audit_arg(S, r->method, strlen(r->method));
         audit_arg(S, shown, strlen(shown));
+        if (r->download) audit_arg(S, r->path, strlen(r->path));
     }
-    if (r->ca) guard_read(S, r->ca, true, line);
-    choose_proxy(r);
-    guard_net(S, r->url.host, r->url.port, line);
-    if (r->via_proxy) guard_net(S, r->proxy.host, r->proxy.port, line);
+    load_files(r);
+    if (r->download) guard_write(S, r->path, true, line);
+    guard_hosts(r);
     if (change && !readonly && dry_run_skip(S)) {
+        Value response = make_response(S, NULL, shown, r->download ? r->path : NULL);
         S->sp = base;
-        return make_response(S, NULL, shown);
+        return response;
     }
 
     r->deadline = monotonic_seconds() + r->timeout;
     perform(r);
+    bool ok = r->status >= 200 && r->status < 300;
+    if (r->download && ok) finish_file(r);
     url_text(&r->url, shown, sizeof(shown));
-    Value response = make_response(S, r, shown);
+    Value response = make_response(S, r, shown, r->download ? r->path : NULL);
     if (change && !readonly) audit_end(S, r->status);
-    if (check && !(r->status >= 200 && r->status < 300)) {
+    if (check && !ok) {
         push(S, response);
         raise_status(S, response, line, "%s(): %d%s%.100s for %.300s", fname, r->status, *r->reason ? " " : "",
                      r->reason, shown);
@@ -1336,12 +1655,15 @@ static Req *new_req(SabfState *S, const char *fname, int line) {
     r->line = line;
     r->fname = fname;
     r->fd = -1;
+    r->file.fd = -1;
+    r->mode = -1;
     r->same_origin = true;
     r->reason = "";
     return r;
 }
 
-static Value run_request(SabfState *S, Req *r, Value url, Value *opt, bool named_method) {
+static Value run_request(SabfState *S, Req *r, const Value *args, const Value *given, const char *const *params,
+                         int nparams, bool named_method) {
     jmp_buf on_error;
     jmp_buf *volatile outer = S->error_jmp;
     Req *volatile req = r;
@@ -1351,7 +1673,7 @@ static Value run_request(SabfState *S, Req *r, Value url, Value *opt, bool named
         free_req(req);
         sabf_rethrow(S);
     }
-    Value response = request(r, url, opt, named_method);
+    Value response = request(r, args, given, params, nparams, named_method);
     S->error_jmp = outer;
     free_req(r);
     return response;
@@ -1361,7 +1683,7 @@ static Value http_call(SabfState *S, const char *fname, const char *method, int 
     expect_argc(S, fname, argc, 1, 1, line);
     Req *r = new_req(S, fname, line);
     strcpy(r->method, method);
-    return run_request(S, r, args[0], args + argc, false);
+    return run_request(S, r, args, args + argc, request_params, COUNT(request_params), false);
 }
 
 static Value http_get(SabfState *S, int argc, Value *args, int line) { return http_call(S, "http.get", "GET", argc, args, line); }
@@ -1382,14 +1704,26 @@ static Value http_request(SabfState *S, int argc, Value *args, int line) {
     if (!ok) sabf_raise(S, ERR_VALUE, line, "http.request() method \"%.30s\" isn't valid", m->chars);
     Req *r = new_req(S, "http.request", line);
     for (size_t i = 0; i <= m->len; ++i) r->method[i] = (char)toupper((unsigned char)m->chars[i]);
-    return run_request(S, r, args[1], args + argc, true);
+    return run_request(S, r, args + 1, args + argc, request_params, COUNT(request_params), true);
+}
+
+// http.download(url, path, headers= params= timeout=30s ca= verify= proxy= unix= cert= key= sha256= mode=
+// max_size=): the body of a GET of url, streamed into the file path (or into the directory path, under the
+// URL's last segment). It needs a 2xx status; the file only appears, complete, once everything is checked.
+static Value http_download(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "http.download", argc, 2, 2, line);
+    Req *r = new_req(S, "http.download", line);
+    strcpy(r->method, "GET");
+    r->download = r->idle = true;
+    return run_request(S, r, args, args + argc, download_params, COUNT(download_params), false);
 }
 
 // The status http.check's request ended with, or 0 if it failed on the way (OSError, TimeoutError)
-static int check_status(SabfState *S, Req *r, Value url, Value *opt) {
+static int check_status(SabfState *S, Req *r, Value url, const Value *given) {
     jmp_buf on_error;
     jmp_buf *volatile outer = S->error_jmp;
     Req *volatile req = r;
+    volatile bool started = false;
     int base = S->sp;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
@@ -1398,14 +1732,17 @@ static int check_status(SabfState *S, Req *r, Value url, Value *opt) {
         S->sp = base;
         ObjKind *k = S->err_kind;
         while (k && k != S->kinds[ERR_OS] && k != S->kinds[ERR_TIMEOUT]) k = k->parent;
-        if (!k) sabf_rethrow(S);  // bad arguments, not allowed, out of memory: not the server's answer
+        if (!k || !started) sabf_rethrow(S);  // bad arguments or files, not allowed, out of memory
         return 0;
     }
+    Value o[O_COUNT];
+    gather(check_params, COUNT(check_params), given, o);
     url_arg(r, url);
-    r->timeout = timeout_arg(S, r->fname, opt[C_TIMEOUT], 5, r->line);
-    tls_proxy_args(r, opt[C_CA], opt[C_VERIFY], opt[C_PROXY]);
-    if (r->ca) guard_read(S, r->ca, true, r->line);
+    r->timeout = timeout_arg(S, r->fname, o[O_TIMEOUT], 5, r->line);
+    connection_args(r, o);
+    load_files(r);
     r->deadline = monotonic_seconds() + r->timeout;
+    started = true;
     perform(r);
     int status = r->status;
     S->error_jmp = outer;
@@ -1413,12 +1750,13 @@ static int check_status(SabfState *S, Req *r, Value url, Value *opt) {
     return status;
 }
 
-// http.check(url, status=200, timeout=5s, ca=nil, verify=true, proxy=nil): whether a GET of url ends (after
-// redirects) with the status, or one of a list of them. Failing to connect or to get an answer in time is
-// false; bad arguments and a host --allow-net doesn't allow raise.
+// http.check(url, status=200, timeout=5s, ca=nil, verify=true, proxy=nil, unix=nil, cert=nil, key=nil):
+// whether a GET of url ends (after redirects) with the status, or one of a list of them. Failing to connect
+// or to get an answer in time is false; bad arguments, unreadable files and a host --allow-net doesn't
+// allow raise.
 static Value http_check(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "http.check", argc, 1, 1, line);
-    Value *opt = args + argc, want = opt[C_STATUS];
+    Value want = args[argc];  // status, first in check_params
     int wanted[64], count = 0;
     if (want.type == VAL_NIL) {
         wanted[count++] = 200;
@@ -1437,7 +1775,7 @@ static Value http_check(SabfState *S, int argc, Value *args, int line) {
     Req *r = new_req(S, "http.check", line);
     strcpy(r->method, "GET");
     r->head_only = true;
-    int status = check_status(S, r, args[0], opt);
+    int status = check_status(S, r, args[0], args + argc);
     for (int i = 0; i < count; ++i)
         if (status == wanted[i]) return make_bool(true);
     return make_bool(false);
@@ -1445,14 +1783,15 @@ static Value http_check(SabfState *S, int argc, Value *args, int line) {
 
 void define_http(SabfState *S) {
     static const BuiltinSpec specs[] = {
-        {"get", http_get, request_params, O_COUNT, true},
-        {"post", http_post, request_params, O_COUNT, true},
-        {"put", http_put, request_params, O_COUNT, true},
-        {"patch", http_patch, request_params, O_COUNT, true},
-        {"delete", http_delete, request_params, O_COUNT, true},
-        {"head", http_head, request_params, O_COUNT, true},
-        {"request", http_request, request_params, O_COUNT, true},
-        {"check", http_check, check_params, C_COUNT, true},
+        {"get", http_get, request_params, COUNT(request_params), true},
+        {"post", http_post, request_params, COUNT(request_params), true},
+        {"put", http_put, request_params, COUNT(request_params), true},
+        {"patch", http_patch, request_params, COUNT(request_params), true},
+        {"delete", http_delete, request_params, COUNT(request_params), true},
+        {"head", http_head, request_params, COUNT(request_params), true},
+        {"request", http_request, request_params, COUNT(request_params), true},
+        {"download", http_download, download_params, COUNT(download_params), true},
+        {"check", http_check, check_params, COUNT(check_params), true},
     };
-    define_namespace(S, "http", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
+    define_namespace(S, "http", specs, COUNT(specs), NULL, 0);
 }

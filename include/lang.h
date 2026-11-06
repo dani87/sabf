@@ -464,6 +464,7 @@ void guard_write(SabfState *S, const char *path, bool follow, int line);
 // restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
 // to the program, which the child then runs (so changing PATH can't swap it for another).
 void guard_net(SabfState *S, const char *host, int port, int line);  // port 0: a DNS lookup
+void guard_net_unix(SabfState *S, const char *path, int line);  // a unix socket: --allow-net=/path
 void guard_fw(SabfState *S, const char *family, const char *name, int line);  // reading or changing a firewall table
 void guard_fw_log(SabfState *S, int group, int line);  // reading an NFLOG group (fw.packets)
 void guard_fw_conntrack(SabfState *S, int line);       // reading or dropping conntrack entries
@@ -571,6 +572,21 @@ extern const char *const neighbor_add_params[1];  // confirm
 extern const char *const neighbor_del_params[1];  // confirm
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
+int         fs_mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line);  // mode= (nil: fallback)
+// An OSError (or the child errno picks) "<what>: <strerror>"
+void SABF_NORETURN os_error(SabfState *S, int line, int err, const char *fmt, ...) SABF_PRINTF(4, 5);
+// An atomic write in progress (fs.c): fs_atomic_open, writes to fd, then fs_atomic_commit or fs_atomic_abort
+typedef struct {
+    int      fd;            // -1: none open
+    bool     exists;        // the target was there: its owner is kept (as root)
+    unsigned mode, uid, gid;
+    char     target[4096];  // the path, or where its symlink points
+    char     tmp[4096 + 32];
+} FsAtomic;
+void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int line);  // mode -1: keep
+int  fs_atomic_write(FsAtomic *a, const char *data, size_t len);  // 0 or errno
+void fs_atomic_commit(SabfState *S, FsAtomic *a, const char *path, int line);
+void fs_atomic_abort(FsAtomic *a);
 
 typedef struct {
     const char        *name;

@@ -1,0 +1,127 @@
+# needs: python3
+# http.download, unix= and cert=/key= against test/http/server.py (see test/http.sab)
+tmp = run("mktemp", "-d").out.strip()
+run("sh", "-c", "python3 test/http/server.py \"$0\" >/dev/null 2>&1 &", tmp)
+wait_for(lambda: fs.exists(fs.join(tmp, "ports")), timeout=20s, interval=0.05, what="the test server")
+ports = json.read(fs.join(tmp, "ports"))
+base = "http://127.0.0.1:" + str(ports["http"])
+secure = "https://localhost:" + str(ports["https"])
+mtls = "https://localhost:" + str(ports["mtls"])
+sock = fs.join(tmp, "http.sock")
+env["SSL_CERT_FILE"] = "test/http/ca.pem"
+for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY"]:
+    if name in env: del env[name]
+
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        text = str(e).replace(tmp, "TMP")
+        for name in ["http", "https", "mtls"]:
+            text = text.replace(str(ports[name]), name.upper())
+        print(e.kind.name + ":", text)
+
+def leftovers():  # temporary files a download left behind
+    return [n for n in fs.listdir(tmp) if ".sabf-" in n]
+
+# http.download: the response without a body, plus size and path
+out = fs.join(tmp, "out.txt")
+r = http.download(base + "/file/a.txt", out)
+print(r.status, r.ok, repr(r.text), r.body, r.size, r.path == out, r.headers["content-length"])  # 200 true "" b"" 11 true 11
+print(repr(fs.read(out)))  # "file a.txt\n"
+print(http.download(base + "/chunked", out).size, repr(fs.read(out)))  # 14 "one\ntwo\nthree\n"
+print(http.download(base + "/close", out).size, repr(fs.read(out)))  # 14 "until the end\n"
+print(http.download(base + "/big", out).size, fs.stat(out).size)  # 3145728 3145728
+print(http.download(secure + "/redirect/2", out).url == secure + "/echo", json.read(out)["method"])  # true GET
+print(http.download(base + "/bytes", out).size, fs.read_bytes(out))  # 6 b"ab\xff\x00cd"
+
+# mode=, and an existing file keeps its mode
+fs.chmod(out, 0o600)
+http.download(base + "/file/b", out)
+print(f"{fs.stat(out).mode & 0o777:o}")  # 600
+http.download(base + "/file/b", out, mode=0o640)
+print(f"{fs.stat(out).mode & 0o777:o}")  # 640
+
+# A directory: the file is named after the URL's last segment (percent-decoded; the server echoes it as sent)
+d = fs.join(tmp, "dir")
+fs.mkdir(d)
+print(http.download(base + "/file/name%20here.txt?x=1", d).path == fs.join(d, "name here.txt"))  # true
+print(fs.listdir(d), repr(fs.read(fs.join(d, "name here.txt"))))  # ["name here.txt"] "file name%20here.txt\n"
+print(http.download(base + "/file/c", d + "/").path == fs.join(d, "c"))  # true
+show(lambda: http.download(base + "/", d))  # ValueError: http.download(): TMP/dir is a directory, and the URL has no file name to use in it
+show(lambda: http.download(base + "/file/..", d))  # ValueError: http.download(): TMP/dir is a directory, and the URL has no file name to use in it
+
+# sha256=: checked before the file is put in place
+wrong = "0" * 64
+digest = run("sha256sum", input="file d\n").out.split()[0]
+print(http.download(base + "/file/d", out, sha256=digest.upper()).size, repr(fs.read(out)))  # 7 "file d\n"
+show(lambda: http.download(base + "/file/e", out, sha256=wrong))  # ValueError: http.download(): the SHA-256 of http://127.0.0.1:HTTP/file/e is 6f8cea83dca5e5287bfa1520434cfbb4524d460b95074c0a1a71a4c30916e61d, not the one expected
+print(repr(fs.read(out)), leftovers())  # "file d\n" []
+
+# max_size=: from Content-Length before anything is written, else while writing
+show(lambda: http.download(base + "/big", out, max_size=1MB))  # ValueError: http.download(): http://127.0.0.1:HTTP/big is bigger than max_size (1000000 bytes)
+show(lambda: http.download(base + "/chunked", out, max_size=5))  # ValueError: http.download(): http://127.0.0.1:HTTP/chunked is bigger than max_size (5 bytes)
+print(http.download(base + "/chunked", out, max_size=14).size, leftovers())  # 14 []
+
+# A status outside 2xx always raises, with the body in the error; nothing is written
+try:
+    http.download(base + "/status/404", out)
+except HTTPError as e:
+    print(e.status, repr(e.text), e.path == out, repr(fs.read(out)))  # 404 "status 404\n" true "one\ntwo\nthree\n"
+show(lambda: http.download(base + "/status/500", fs.join(tmp, "new")))  # HTTPError: http.download(): 500 Internal Server Error for http://127.0.0.1:HTTP/status/500
+print(fs.exists(fs.join(tmp, "new")), leftovers())  # false []
+
+# timeout= is how long nothing may happen, not the total
+print(http.download(base + "/trickle", out, timeout=1).size, repr(fs.read(out)))  # 6 "slowly"
+show(lambda: http.download(base + "/stall", out, timeout=0.5))  # TimeoutError: http.download(): http://127.0.0.1:HTTP/stall timed out: nothing happened for 500ms
+show(lambda: http.download(base + "/nothing", out))  # OSError: http.download(): 127.0.0.1 closed the connection without answering
+print(repr(fs.read(out)), leftovers())  # "slowly" []
+
+# Files and arguments
+show(lambda: http.download(base + "/file/x", fs.join(tmp, "missing/dir/x")))  # FileNotFoundError: TMP/missing/dir/x: No such file or directory
+show(lambda: http.download(base + "/file/x"))  # TypeError: http.download() takes 2 argument(s), got 1
+show(lambda: http.download(base + "/file/x", out, json={}))  # TypeError: http.download() got an unexpected keyword argument 'json'
+show(lambda: http.download(base + "/file/x", out, sha256="abc"))  # ValueError: http.download() sha256 must be 64 hex digits
+show(lambda: http.download(base + "/file/x", out, sha256=5))  # TypeError: http.download() sha256 must be a string of 64 hex digits, not int
+show(lambda: http.download(base + "/file/x", out, max_size=0))  # ValueError: http.download() max_size must be more than 0
+show(lambda: http.download(base + "/file/x", out, max_size="1MB"))  # TypeError: http.download() max_size must be an int (bytes, like 500MB), not string
+show(lambda: http.download(base + "/file/x", out, mode=0o10000))  # ValueError: http.download() mode must be 0 to 0o7777
+show(lambda: http.download(base + "/file/x", ""))  # ValueError: http.download() path is empty
+
+# unix=: the URL gives the Host header and the path
+e = http.get("http://localhost/echo?q=1", unix=sock).json()
+print(e["path"], e["headers"]["host"])  # /echo?q=1 localhost
+e = http.post("http://docker/echo/v1.43", unix=sock, json={"a": 1}).json()
+print(e["method"], e["path"], e["headers"]["host"], e["body"])  # POST /echo/v1.43 docker {"a": 1}
+print(http.get("http://localhost/redirect/2", unix=sock).url, http.check("http://x/status/204", unix=sock, status=204))  # http://localhost/echo true
+print(http.download("http://localhost/file/u", out, unix=sock).size, repr(fs.read(out)))  # 7 "file u\n"
+env["http_proxy"] = "http://127.0.0.1:1"
+print(http.get("http://localhost/echo", unix=sock).ok)  # true
+del env["http_proxy"]
+show(lambda: http.get("http://localhost/", unix=fs.join(tmp, "none.sock")))  # FileNotFoundError: http.get(): can't connect to TMP/none.sock: No such file or directory
+show(lambda: http.get("http://localhost/", unix=out))  # OSError: http.get(): can't connect to TMP/out.txt: Connection refused
+print(http.check("http://localhost/", unix=fs.join(tmp, "none.sock")))  # false
+show(lambda: http.get("http://localhost/", unix=sock, proxy="http://127.0.0.1:1"))  # ValueError: http.get() takes unix= or proxy=, not both
+print(http.get("http://localhost/echo", unix=sock, proxy=false).ok)  # true
+show(lambda: http.get("http://localhost/", unix="/" + "x" * 120))  # ValueError: http.get() unix isn't a valid path (unix socket paths are at most 107 bytes)
+show(lambda: http.get("http://localhost/", unix=5))  # TypeError: http.get() unix must be a path, not int
+
+# cert= and key=: a client certificate for a server that asks for one
+print(http.get(mtls + "/echo", cert="test/http/client.pem").json()["client"])  # sabf test client
+print(http.get(mtls + "/echo", cert="test/http/client-ec.crt", key="test/http/client-ec.key").json()["client"])  # sabf test client ec
+print(http.check(mtls + "/echo", cert="test/http/client.pem"), http.check(mtls + "/echo"))  # true false
+print("client" in http.get(secure + "/echo", cert="test/http/client.pem").json())  # false: not asked for
+show(lambda: http.get(mtls + "/echo"))  # OSError: http.get(): TLS with localhost failed: the server wants a client certificate (see cert=)
+show(lambda: http.get(mtls + "/echo", cert="test/http/localhost.pem"))  # OSError: http.get(): TLS with localhost failed: the server didn't accept the client certificate
+print(http.download(mtls + "/echo", out, cert="test/http/client.pem").ok, json.read(out)["client"])  # true sabf test client
+show(lambda: http.get(mtls + "/echo", cert="test/http/client-ec.crt"))  # ValueError: http.get(): no private key could be read from test/http/client-ec.crt
+show(lambda: http.get(mtls + "/echo", cert="test/http/client-ec.crt", key="test/http/client.pem"))  # ValueError: http.get(): the key in test/http/client.pem doesn't belong to the certificate in test/http/client-ec.crt
+show(lambda: http.get(mtls + "/echo", cert="test/http/client-ec.crt", key="test/http/client-enc.key"))  # ValueError: http.get(): the key in test/http/client-enc.key is encrypted, which isn't supported (openssl pkey -in KEY -out PLAIN decrypts it)
+show(lambda: http.get(mtls + "/echo", cert="test/http/client-ec.key"))  # ValueError: http.get(): no certificate could be read from test/http/client-ec.key
+show(lambda: http.get(mtls + "/echo", cert="test/http/none.pem"))  # FileNotFoundError: http.get(): can't read the certificate test/http/none.pem: No such file or directory
+show(lambda: http.check(mtls + "/echo", cert="test/http/none.pem"))  # FileNotFoundError: raises, not false
+show(lambda: http.get(mtls + "/echo", cert="test/http"))  # IsADirectoryError: http.get(): can't read the certificate test/http: Is a directory
+show(lambda: http.get(mtls + "/echo", key="test/http/client-ec.key"))  # ValueError: http.get() key= needs cert=
+
+run("kill", fs.read(fs.join(tmp, "pid")).strip())
+fs.rm(tmp, recursive=true)

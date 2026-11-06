@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # A test server for test/http*.sab: python3 test/http/server.py DIR
 # Listens on 127.0.0.1, on ports it picks: plain HTTP, HTTPS with test/http/localhost.pem (signed by
-# test/http/ca.pem), HTTPS with an expired certificate, HTTPS with a self-signed one, and a proxy (CONNECT
-# and absolute-form requests). Writes the ports to DIR/ports as JSON, logs each request the proxy gets to
-# DIR/proxy.log, writes its pid to DIR/pid, and exits after 120 seconds.
-import http.server, json, os, select, socket, ssl, sys, threading, time, urllib.parse
+# test/http/ca.pem), HTTPS with an expired certificate, HTTPS with a self-signed one, HTTPS that wants a
+# client certificate signed by test/http/client-ca.pem, and a proxy (CONNECT and absolute-form requests);
+# plus plain HTTP on the unix socket DIR/http.sock. Writes the ports to DIR/ports as JSON, logs each request
+# the proxy gets to DIR/proxy.log, writes its pid to DIR/pid, and exits after 120 seconds.
+import http.server, json, os, select, socket, socketserver, ssl, sys, threading, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = sys.argv[1]
@@ -32,8 +33,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         if path.startswith("/echo"):
-            text = json.dumps({"method": self.command, "path": self.path, "body": body.decode("utf-8", "replace"),
-                               "headers": {k.lower(): v for k, v in self.headers.items()}}, sort_keys=True)
+            echo = {"method": self.command, "path": self.path, "body": body.decode("utf-8", "replace"),
+                    "headers": {k.lower(): v for k, v in self.headers.items()}}
+            peer = self.connection.getpeercert() if hasattr(self.connection, "getpeercert") else None
+            if peer:
+                echo["client"] = dict(x[0] for x in peer["subject"])["commonName"]
+            text = json.dumps(echo, sort_keys=True)
             self.send(200, text.encode(), [("Content-Type", "application/json")])
         elif path.startswith("/status/"):
             code = int(path[8:])
@@ -60,6 +65,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/slow":
             time.sleep(3)
             self.send(200, b"late\n")
+        elif path.startswith("/file/"):
+            self.send(200, b"file " + path[6:].encode() + b"\n")
+        elif path == "/stall":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"x" * 10)
+            self.wfile.flush()
+            time.sleep(3)
+        elif path == "/trickle":
+            self.send_response(200)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            for c in b"slowly":
+                self.wfile.write(bytes([c]))
+                self.wfile.flush()
+                time.sleep(0.3)
         elif path == "/bytes":
             self.send(200, b"ab\xff\x00cd", [("Content-Type", "application/octet-stream")])
         elif path == "/big":
@@ -155,14 +177,29 @@ def serve(handler, context=None):
     return server.server_address[1]
 
 
-def tls(name):
+def tls(name, client_ca=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(os.path.join(HERE, name))
+    if client_ca:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(os.path.join(HERE, client_ca))
     return context
 
 
+class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+class UnixHandler(Handler):
+    def address_string(self):
+        return "unix"
+
+
+unix = UnixServer(os.path.join(DIR, "http.sock"), UnixHandler)
+threading.Thread(target=unix.serve_forever, daemon=True).start()
 ports = {"http": serve(Handler), "https": serve(Handler, tls("localhost.pem")),
-         "expired": serve(Handler, tls("expired.pem")), "self": serve(Handler, tls("self.pem")), "proxy": serve(Proxy)}
+         "expired": serve(Handler, tls("expired.pem")), "self": serve(Handler, tls("self.pem")),
+         "mtls": serve(Handler, tls("localhost.pem", "client-ca.pem")), "proxy": serve(Proxy)}
 with open(os.path.join(DIR, "pid"), "w") as f:
     f.write(str(os.getpid()))
 with open(os.path.join(DIR, "ports.tmp"), "w") as f:

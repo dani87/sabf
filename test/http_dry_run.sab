@@ -1,7 +1,7 @@
 # flags: --dry-run
 # Under --dry-run, POST PUT PATCH DELETE (and other methods that change things) are recorded and skipped,
-# returning an empty 200; GET, HEAD and OPTIONS run, and so does anything with readonly=true. Nothing
-# listens on 127.0.0.1:1.
+# returning an empty 200; GET, HEAD and OPTIONS run, and so does anything with readonly=true. http.download
+# writes a file, so it's recorded and skipped too. Nothing listens on 127.0.0.1:1.
 def check(f):
     try:
         print(f())
@@ -17,3 +17,7 @@ check(lambda: http.request("OPTIONS", "http://127.0.0.1:1/"))  # OSError
 check(lambda: http.post("http://127.0.0.1:1/", readonly=true))  # OSError: readonly runs
 print(http.check("http://127.0.0.1:1/"))  # false
 check(lambda: http.post("http://127.0.0.1:1/", data=5))  # TypeError: checked first
+r = http.download("http://127.0.0.1:1/files/app.tar.gz", "/nonexistent/app.tgz", sha256="ab" * 32)
+print(r.status, r.size, r.path, fs.exists(r.path))  # 200 0 /nonexistent/app.tgz false
+print(http.download("http://127.0.0.1:1/files/app.tar.gz", "/").path)  # /app.tar.gz
+check(lambda: http.download("http://127.0.0.1:1/f", "/x", max_size=-1))  # ValueError: checked first
