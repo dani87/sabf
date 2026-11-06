@@ -4721,7 +4721,7 @@ void define_fw(SabfState *S) {
     static const char *const apply_params[] = {NULL, "mode", "keep", "takeover", "confirm"};
     static const char *const diff_params[] = {NULL, "mode", "keep"};
     static const char *const ban_params[] = {NULL, NULL, NULL, "timeout"};
-    static const char *const packets_params[] = {NULL, "timeout"};
+    static const char *const packets_params[] = {NULL, "timeout", "copy"};
     static const BuiltinSpec specs[] = {
         {"accept", fw_accept, rule_params, 13, true},
         {"drop", fw_drop, rule_params, 13, true},
@@ -4746,7 +4746,7 @@ void define_fw(SabfState *S) {
         {"ban", fw_ban, ban_params, 4, false},
         {"unban", fw_unban, NULL, 0, false},
         {"bans", fw_bans, NULL, 0, false},
-        {"packets", fw_packets, packets_params, 2, false},
+        {"packets", fw_packets, packets_params, 3, false},
     };
     define_namespace(S, "fw", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
 }

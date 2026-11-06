@@ -800,14 +800,33 @@ static Value m_decode(Call *c) {
     return make_string(S, S->scratch, S->scratch_len);
 }
 
+// b.hex(sep=nil, bytes_per_sep=1): a separator every bytes_per_sep bytes, counted from the right
+// (from the left when negative), as in Python
 static Value m_hex(Call *c) {
     static const char digits[] = "0123456789abcdef";
-    if (c->s->len > SIZE_MAX / 4) too_large(c);
-    ObjString *out = new_string(c->S, VAL_STRING, c->s->len * 2, c->s->len * 2);
-    for (size_t i = 0; i < c->s->len; ++i) {
+    size_t n = c->s->len, group = 0, seps = 0;
+    char sep = 0;
+    if (given(c, 0)) {
+        Value v = c->args[0];
+        if (v.type != VAL_STRING && v.type != VAL_BYTES)
+            sabf_raise(c->S, ERR_TYPE, c->line, "hex() sep must be a string or bytes, not %s", type_name(v));
+        if (AS_STRING(v)->len != 1 || (unsigned char)AS_STRING(v)->chars[0] > 127)
+            sabf_raise(c->S, ERR_VALUE, c->line, "hex() sep must be one ASCII character");
+        sep = AS_STRING(v)->chars[0];
+        int64_t per = int_arg(c, 1, 1);
+        group = per < 0 ? (uint64_t)0 - (uint64_t)per : (uint64_t)per;
+        if (group && n) seps = (n - 1) / group;
+    }
+    if (n > SIZE_MAX / 4) too_large(c);
+    size_t len = n * 2 + seps;
+    ObjString *out = new_string(c->S, VAL_STRING, len, len);
+    bool from_left = given(c, 1) && c->args[1].as.i < 0;
+    for (size_t i = 0, j = 0; i < n; ++i) {
+        // a separator before byte i when it starts a group
+        if (seps && i && (from_left ? i % group == 0 : (n - i) % group == 0)) out->chars[j++] = sep;
         unsigned char b = (unsigned char)c->s->chars[i];
-        out->chars[2 * i] = digits[b >> 4];
-        out->chars[2 * i + 1] = digits[b & 15];
+        out->chars[j++] = digits[b >> 4];
+        out->chars[j++] = digits[b & 15];
     }
     return string_value(out);
 }
@@ -838,7 +857,7 @@ static const struct {
     {"islower", m_islower, 0, 0, FOR_BOTH},       {"ljust", m_ljust, 1, 2, FOR_BOTH},
     {"rjust", m_rjust, 1, 2, FOR_BOTH},           {"center", m_center, 1, 2, FOR_BOTH},
     {"zfill", m_zfill, 1, 1, FOR_BOTH},           {"encode", m_encode, 0, 2, FOR_STR},
-    {"decode", m_decode, 0, 2, FOR_BYTES},        {"hex", m_hex, 0, 0, FOR_BYTES},
+    {"decode", m_decode, 0, 2, FOR_BYTES},        {"hex", m_hex, 0, 2, FOR_BYTES},
 };
 
 // The methods that take keyword arguments, as in Python; the others take none.
@@ -848,6 +867,7 @@ static const struct {
 } keyword_methods[] = {
     {"split", {"sep", "maxsplit"}},       {"rsplit", {"sep", "maxsplit"}}, {"splitlines", {"keepends", NULL}},
     {"encode", {"encoding", "errors"}}, {"decode", {"encoding", "errors"}},
+    {"hex", {"sep", "bytes_per_sep"}},
 };
 
 // Keyword values follow the positional args, at the top of the stack. The stack may grow (see

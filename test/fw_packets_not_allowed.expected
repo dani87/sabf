@@ -4,5 +4,5 @@ TypeError: fw.packets() takes an NFLOG group number (log={"group": 5}), not stri
 ValueError: fw.packets(): the group must be from 0 to 65535
 ValueError: fw.packets() timeout must be more than 0
 TypeError: fw.packets() timeout takes seconds (timeout=10m), not string
-TypeError: fw.packets() takes 1 to 2 arguments, got 0
+TypeError: fw.packets() takes 1 to 3 arguments, got 0
 NotAllowedError: Not allowed to use firewall table inet conntrack (see --allow-fw)

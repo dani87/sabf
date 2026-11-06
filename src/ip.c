@@ -576,6 +576,16 @@ bool addr_attribute(SabfState *S, Value v, const char *name, Value *out) {
                                                                              : make_nil();
             return true;
         }
+        if (strcmp(name, "packed") == 0) {  // the address in network order: 4 or 16 bytes
+            uint8_t p[16];
+            int n = a->version == 4 ? 4 : 16;
+            for (int i = 0; i < n; ++i) {
+                int shift = 8 * (n - 1 - i);  // bit offset of byte i in the 128-bit value
+                p[i] = (uint8_t)(shift >= 64 ? a->hi >> (shift - 64) : a->lo >> shift);
+            }
+            *out = make_bytes(S, p, (size_t)n);
+            return true;
+        }
         return false;
     }
     if (strcmp(name, "prefix") == 0) {
@@ -688,12 +698,18 @@ ValueType addr_from_text(const char *s, size_t len, ObjAddr *a, char *err, size_
     return prefix == bits_of(version) && !memchr(s, '/', len) ? VAL_IP : VAL_NET;
 }
 
-// net.ip(text): an IPv4 or IPv6 address
+// net.ip(text): an IPv4 or IPv6 address; net.ip(bytes): from 4 or 16 bytes in network order
 Value native_net_ip(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "net.ip", argc, 1, 1, line);
     if (args[0].type == VAL_IP) return args[0];
+    if (args[0].type == VAL_BYTES) {
+        ObjString *b = AS_STRING(args[0]);
+        if (b->len != 4 && b->len != 16)
+            sabf_raise(S, ERR_VALUE, line, "net.ip() needs 4 bytes (IPv4) or 16 (IPv6), not %zu", b->len);
+        return addr_from_bytes(S, false, b->len == 4 ? 4 : 6, 0, (const uint8_t *)b->chars);
+    }
     if (args[0].type != VAL_STRING)
-        sabf_raise(S, ERR_TYPE, line, "net.ip() needs a string, not %s", value_type_to_string(args[0].type));
+        sabf_raise(S, ERR_TYPE, line, "net.ip() needs a string or bytes, not %s", value_type_to_string(args[0].type));
     ObjString *s = AS_STRING(args[0]);
     char buf[ERROR_MAX];
     if (ip_error(s->chars, s->len, buf, sizeof(buf))) sabf_raise(S, ERR_VALUE, line, "net.ip(): %s", buf);

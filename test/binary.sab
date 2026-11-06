@@ -1,0 +1,102 @@
+# Bytes and binary data: bytes() chr ord hex bin oct, to_bytes/from_bytes, bytes.fromhex, b.hex(sep), struct
+
+def show(f):
+    try:
+        print(repr(f()))
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# bytes(): from ints, a count, bytes, a string with its encoding
+show(lambda: bytes())  # b""
+show(lambda: bytes([0, 65, 255]))  # b"\x00A\xff"
+show(lambda: bytes(range(3)))  # b"\x00\x01\x02"
+show(lambda: bytes(3))  # b"\x00\x00\x00"
+show(lambda: bytes(b"ab"))  # b"ab"
+show(lambda: bytes("é", "utf-8"))  # b"\xc3\xa9"
+show(lambda: bytes("aé", "ascii", errors="replace"))  # b"a?"
+show(lambda: bytes("é", encoding="latin-1"))  # b"\xe9"
+show(lambda: bytes("x"))  # TypeError: needs an encoding
+show(lambda: bytes(5, "utf-8"))  # TypeError: an encoding only with a string
+show(lambda: bytes([256]))  # ValueError
+show(lambda: bytes(["a"]))  # TypeError
+show(lambda: bytes(-1))  # ValueError
+show(lambda: bytes(1.5))  # TypeError
+
+# chr, ord, hex, bin, oct
+show(lambda: [chr(65), chr(233), chr(0x1F600), ord("A"), ord("é"), ord(b"\xff")])  # ["A", "é", "😀", 65, 233, 255]
+show(lambda: [hex(255), hex(-255), bin(5), oct(8), hex(0), hex(-9223372036854775808), bin(true)])  # ["0xff", "-0xff", "0b101", "0o10", "0x0", "-0x8000000000000000", "0b1"]
+show(lambda: chr(0x110000))  # ValueError: chr() arg not in range(0x110000)
+show(lambda: chr(0xD800))  # ValueError: a surrogate
+show(lambda: ord("ab"))  # TypeError: ord() expected a character, but string of length 2 found
+show(lambda: ord(1))  # TypeError
+show(lambda: hex(1.5))  # TypeError: hex() takes an int, not float
+
+# n.to_bytes(length=1, byteorder="big", signed=false) and int.from_bytes(data, byteorder="big", signed=false)
+show(lambda: [(258).to_bytes(2), (258).to_bytes(2, "little"), (-2).to_bytes(2, signed=true), (0).to_bytes(0), (5).to_bytes()])  # [b"\x01\x02", b"\x02\x01", b"\xff\xfe", b"", b"\x05"]
+show(lambda: (-1).to_bytes(10, byteorder="little", signed=true))  # b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+show(lambda: true.to_bytes())  # b"\x01"
+show(lambda: (256).to_bytes(1))  # OverflowError: int too big to convert
+show(lambda: (-1).to_bytes(2))  # OverflowError: can't convert negative int to unsigned
+show(lambda: (1).to_bytes(2, "middle"))  # ValueError
+show(lambda: (1).to_bytes(2, "big", true))  # TypeError: signed is keyword-only
+show(lambda: (1).bit_length())  # AttributeError
+show(lambda: [int.from_bytes(b"\x01\x02"), int.from_bytes(b"\x01\x02", "little"), int.from_bytes(b"\xff\xfe", signed=true), int.from_bytes(b""), int.from_bytes([1, 0], byteorder="little")])  # [258, 513, -2, 0, 1]
+show(lambda: int.from_bytes(b"\x00" * 12 + b"\x7f" + b"\xff" * 7))  # 9223372036854775807: leading zeros are fine
+show(lambda: int.from_bytes(b"\xff" * 12 + b"\x80" + b"\x00" * 7, signed=true))  # -9223372036854775808
+show(lambda: int.from_bytes(b"\x80" + b"\x00" * 7))  # OverflowError: past 64 bits
+show(lambda: int.from_bytes("ab"))  # TypeError
+show(lambda: [int, int.from_bytes, bytes.fromhex])  # [<function int>, <function int.from_bytes>, <function bytes.fromhex>]
+show(lambda: int.nope)  # AttributeError: int has no member 'nope'
+show(lambda: len.nope)  # AttributeError
+
+# bytes.fromhex and b.hex(sep, bytes_per_sep)
+show(lambda: bytes.fromhex("de ad\tBE EF"))  # b"\xde\xad\xbe\xef"
+show(lambda: bytes.fromhex(b"0a"))  # b"\n"
+show(lambda: bytes.fromhex("0 1"))  # ValueError: non-hexadecimal number found in fromhex() arg at position 1
+show(lambda: bytes.fromhex("abc"))  # ValueError: fromhex() arg must contain an even number of hexadecimal digits
+show(lambda: bytes.fromhex("00é"))  # ValueError: ... position 2
+show(lambda: [b"\x01\x02\x03".hex(), b"\x01\x02\x03".hex(":"), b"\x01\x02\x03".hex(":", 2), b"\x01\x02\x03".hex(sep="-", bytes_per_sep=-2), b"".hex(":")])  # ["010203", "01:02:03", "01:0203", "0102-03", ""]
+show(lambda: b"\x01".hex("::"))  # ValueError: one ASCII character
+
+# struct: Python's codes; the format starts with its byte order
+show(lambda: struct.pack("!HHI", 1, 2, 3))  # b"\x00\x01\x00\x02\x00\x00\x00\x03"
+show(lambda: struct.pack("<hq", -2, 1))  # b"\xfe\xff\x01\x00\x00\x00\x00\x00\x00\x00"
+show(lambda: struct.pack(">?c3s4p2x", 7, b"z", b"abcdef", b"ab"))  # b"\x01zabc\x02ab\x00\x00\x00"
+show(lambda: struct.pack("<e f d", 1.5, 0.1, -0.0))  # b"\x00>\xcd\xcc\xcc=\x00\x00\x00\x00\x00\x00\x00\x80"
+show(lambda: struct.unpack("!HHI", b"\x00\x01\x00\x02\x00\x00\x00\x03"))  # [1, 2, 3]
+show(lambda: struct.unpack("<bBhH", b"\xff\xff\xff\xff\x00\x80"))  # [-1, 255, -1, 32768]
+show(lambda: struct.unpack(">?c3s4p", b"\x01zabc\x02ab\x00"))  # [true, b"z", b"abc", b"ab"]
+show(lambda: struct.unpack("<e f d", struct.pack("<e f d", 1.5, 0.5, 1e300)))  # [1.5, 0.5, 1e+300]
+show(lambda: struct.unpack_from("!H", b"\x00\x01\x00\x02", 2))  # [2]
+show(lambda: struct.unpack_from("!H", b"\x00\x01\x00\x02", offset=-2))  # [2]
+show(lambda: struct.iter_unpack("<BH", b"\x01\x02\x00\x03\x04\x00"))  # [[1, 2], [3, 4]]
+show(lambda: [struct.calcsize("<bq"), struct.calcsize("=bq"), struct.calcsize("@bq"), struct.calcsize("@b0q"), struct.calcsize("!10s3x")])  # [9, 9, 16, 8, 13]
+# a packet header: IPv4 version/IHL, total length, protocol, addresses
+hdr = bytes.fromhex("450000540000400040067cb0c0a80001c0a800c7")
+ver_ihl, total, proto, src, dst = struct.unpack("!B x H 5x B 2x 4s 4s", hdr)
+print(ver_ihl >> 4, (ver_ihl & 15) * 4, total, proto, net.ip(src), net.ip(dst))  # 4 20 84 6 192.168.0.1 192.168.0.199
+print(net.ip("192.168.0.1").packed == hdr[12:16], net.ip("2001:db8::1").packed.hex())  # true 20010db8000000000000000000000001
+
+# Errors
+show(lambda: struct.pack("HH", 1, 2))  # ValueError: needs its byte order
+show(lambda: struct.calcsize(""))  # ValueError: needs its byte order
+show(lambda: struct.pack("!H", 70000))  # ValueError: 'H' format requires 0 <= number <= 65535
+show(lambda: struct.pack("!b", -129))  # ValueError: 'b' format requires -128 <= number <= 127
+show(lambda: struct.pack("!Q", -1))  # ValueError
+show(lambda: struct.pack("!H", 1.0))  # TypeError
+show(lambda: struct.pack("!s", "text"))  # TypeError: bytes
+show(lambda: struct.pack("!c", b"ab"))  # ValueError
+show(lambda: struct.pack("!f", 1e300))  # OverflowError
+show(lambda: struct.pack("!e", 70000))  # OverflowError
+show(lambda: struct.pack("!HH", 1))  # ValueError: takes 2 values, got 1
+show(lambda: struct.pack("!H z", 1))  # ValueError: bad code 'z'
+show(lambda: struct.pack("!n", 1))  # ValueError: native only
+show(lambda: struct.pack("!3", 1))  # ValueError: a repeat count needs a format code
+show(lambda: struct.unpack("!H", b"\x00"))  # ValueError: requires a buffer of 2 bytes, not 1
+show(lambda: struct.unpack("!Q", b"\xff" * 8))  # OverflowError: past the largest int
+show(lambda: struct.unpack("!H", "ab"))  # TypeError
+show(lambda: struct.unpack_from("!I", b"\x00\x01\x02\x03\x04", 2))  # ValueError: requires a buffer of at least 6 bytes ...
+show(lambda: struct.unpack_from("!B", b"ab", -3))  # ValueError: offset -3 out of range for 2-byte buffer
+show(lambda: struct.iter_unpack("!H", b"\x00\x01\x02"))  # ValueError: a multiple of 2 bytes
+show(lambda: struct.iter_unpack("!", b""))  # ValueError: length 0
+show(lambda: struct.pack(5))  # TypeError

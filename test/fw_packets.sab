@@ -29,6 +29,11 @@ for p in pk:
     print(time.now() - p["time"] < 5, p["sport"] > 1023)  # true true
     del p["time"]
     del p["sport"]
+    # payload: the packet from its IP header on (all of it here: a SYN is shorter than copy=256)
+    pl = p["payload"]
+    tcp = (pl[0] & 15) * 4 if pl[0] >> 4 == 4 else 40
+    print(pl[0] >> 4, struct.unpack_from("!H", pl, tcp + 2)[0], len(pl) == p["len"])  # 4 9 true / 6 9 true
+    del p["payload"]
     print(p)
 print(pk.closed)  # true: it ended after 1s without packets
 
@@ -37,6 +42,8 @@ pk = fw.packets(5)
 pk.close()
 print(pk.closed, list(pk), list(fw.packets(5, timeout=100ms)))  # true [] []
 
+check(lambda: fw.packets(5, copy=0))  # ValueError: 1 to 65535
+check(lambda: fw.packets(5, copy="all"))  # TypeError
 check(lambda: fw.rule(log={"group": 5, "level": "info"}))  # ValueError: not both
 check(lambda: fw.rule(log={"group": "5"}))  # TypeError
 check(lambda: fw.rule(log={"group": 65536}))  # ValueError
