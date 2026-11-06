@@ -8,3 +8,10 @@ NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)
 false
 NotAllowedError: Not allowed to connect to proxy.example:3128 (see --allow-net)
 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+FileNotFoundError: http.get(): can't connect to /nonexistent/sockets/a.sock: No such file or directory
+NotAllowedError: Not allowed to connect to /nonexistent/other.sock (see --allow-net)
+NotAllowedError: Not allowed to connect to /nonexistent/sockets/../other.sock (see --allow-net)
+NotAllowedError: Not allowed to read test/http/client.pem (see --allow-read)
+OSError: http.download(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to write /nonexistent/other (see --allow-write)
+NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)

@@ -1,0 +1,63 @@
+200 true "" b"" 11 true 11
+"file a.txt\n"
+14 "one\ntwo\nthree\n"
+14 "until the end\n"
+3145728 3145728
+true GET
+6 b"ab\xff\x00cd"
+600
+640
+true
+["name here.txt"] "file name%20here.txt\n"
+true
+ValueError: http.download(): TMP/dir is a directory, and the URL has no file name to use in it
+ValueError: http.download(): TMP/dir is a directory, and the URL has no file name to use in it
+7 "file d\n"
+ValueError: http.download(): the SHA-256 of http://127.0.0.1:HTTP/file/e is 6f8cea83dca5e5287bfa1520434cfbb4524d460b95074c0a1a71a4c30916e61d, not the one expected
+"file d\n" []
+ValueError: http.download(): http://127.0.0.1:HTTP/big is bigger than max_size (1000000 bytes)
+ValueError: http.download(): http://127.0.0.1:HTTP/chunked is bigger than max_size (5 bytes)
+14 []
+404 "status 404\n" true "one\ntwo\nthree\n"
+HTTPError: http.download(): 500 Internal Server Error for http://127.0.0.1:HTTP/status/500
+false []
+6 "slowly"
+TimeoutError: http.download(): http://127.0.0.1:HTTP/stall timed out: nothing happened for 500ms
+OSError: http.download(): 127.0.0.1 closed the connection without answering
+"slowly" []
+FileNotFoundError: TMP/missing/dir/x: No such file or directory
+TypeError: http.download() takes 2 argument(s), got 1
+TypeError: http.download() got an unexpected keyword argument 'json'
+ValueError: http.download() sha256 must be 64 hex digits
+TypeError: http.download() sha256 must be a string of 64 hex digits, not int
+ValueError: http.download() max_size must be more than 0
+TypeError: http.download() max_size must be an int (bytes, like 500MB), not string
+ValueError: http.download() mode must be 0 to 0o7777
+ValueError: http.download() path is empty
+/echo?q=1 localhost
+POST /echo/v1.43 docker {"a": 1}
+http://localhost/echo true
+7 "file u\n"
+true
+FileNotFoundError: http.get(): can't connect to TMP/none.sock: No such file or directory
+OSError: http.get(): can't connect to TMP/out.txt: Connection refused
+false
+ValueError: http.get() takes unix= or proxy=, not both
+true
+ValueError: http.get() unix isn't a valid path (unix socket paths are at most 107 bytes)
+TypeError: http.get() unix must be a path, not int
+sabf test client
+sabf test client ec
+true false
+false
+OSError: http.get(): TLS with localhost failed: the server wants a client certificate (see cert=)
+OSError: http.get(): TLS with localhost failed: the server didn't accept the client certificate
+true sabf test client
+ValueError: http.get(): no private key could be read from test/http/client-ec.crt
+ValueError: http.get(): the key in test/http/client.pem doesn't belong to the certificate in test/http/client-ec.crt
+ValueError: http.get(): the key in test/http/client-enc.key is encrypted, which isn't supported (openssl pkey -in KEY -out PLAIN decrypts it)
+ValueError: http.get(): no certificate could be read from test/http/client-ec.key
+FileNotFoundError: http.get(): can't read the certificate test/http/none.pem: No such file or directory
+FileNotFoundError: http.check(): can't read the certificate test/http/none.pem: No such file or directory
+IsADirectoryError: http.get(): can't read the certificate test/http: Is a directory
+ValueError: http.get() key= needs cert=

@@ -38,8 +38,7 @@ static Value object_value(Obj *obj, ValueType type) {
 }
 
 // Raises the OSError kind that matches err: "<what>: No such file or directory".
-static void SABF_NORETURN os_error(SabfState *S, int line, int err, const char *fmt, ...) SABF_PRINTF(4, 5);
-static void os_error(SabfState *S, int line, int err, const char *fmt, ...) {
+void os_error(SabfState *S, int line, int err, const char *fmt, ...) {
     char what[ERROR_MAX];
     va_list ap;
     va_start(ap, fmt);
@@ -75,7 +74,7 @@ static Value change_done(SabfState *S) {
     return make_nil();
 }
 
-static int mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
+int fs_mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
     if (v.type == VAL_NIL) return fallback;
     if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int, like 0o644", fname);
     if (v.as.i < 0 || v.as.i > 07777) sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o7777", fname);
@@ -244,48 +243,79 @@ static mode_t current_umask(void) {
     return mask;
 }
 
-// Writes to a temporary file next to the target, then renames it over the target, so readers
-// see the old file or the new one and never half of one. A symlink is followed: its target is
-// replaced, not the link. An existing file keeps its mode, and its owner when running as root.
-void fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line) {
-    char resolved[PATH_MAX];
-    const char *target = path;
+// An atomic write: a temporary file next to the target, renamed over it at the end, so readers see the
+// old file or the new one and never half of one. A symlink is followed: its target is replaced, not the
+// link. An existing file keeps its mode, and its owner when running as root. Raises on failure; afterwards
+// the caller writes to a->fd, then calls fs_atomic_commit() or fs_atomic_abort().
+void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int line) {
+    a->fd = -1;
     struct stat st;
     if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
-        if (!realpath(path, resolved)) os_error(S, line, errno, "%s", path);
-        target = resolved;
+        if (!realpath(path, a->target)) os_error(S, line, errno, "%s", path);
+    } else if (snprintf(a->target, sizeof(a->target), "%s", path) >= (int)sizeof(a->target)) {
+        os_error(S, line, ENAMETOOLONG, "%s", path);
     }
-    bool exists = stat(target, &st) == 0;
-    if (!exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
-    if (exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
+    a->exists = stat(a->target, &st) == 0;
+    if (!a->exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
+    if (a->exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
+    a->mode = mode >= 0 ? (unsigned)mode : a->exists ? (unsigned)(st.st_mode & 07777) : 0666 & ~(unsigned)current_umask();
+    a->uid = a->exists ? (unsigned)st.st_uid : 0;
+    a->gid = a->exists ? (unsigned)st.st_gid : 0;
 
-    char tmp[PATH_MAX];
-    const char *base = base_name(target);
-    int n = snprintf(tmp, sizeof(tmp), "%.*s.%s.sabf-XXXXXX", (int)(base - target), target, base);
-    if (n < 0 || (size_t)n >= sizeof(tmp)) os_error(S, line, ENAMETOOLONG, "%s", path);
-    int fd = mkstemp(tmp);
-    if (fd < 0) os_error(S, line, errno, "%s", path);
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    const char *base = base_name(a->target);
+    int n = snprintf(a->tmp, sizeof(a->tmp), "%.*s.%s.sabf-XXXXXX", (int)(base - a->target), a->target, base);
+    if (n < 0 || (size_t)n >= sizeof(a->tmp)) os_error(S, line, ENAMETOOLONG, "%s", path);
+    a->fd = mkstemp(a->tmp);
+    if (a->fd < 0) os_error(S, line, errno, "%s", path);
+    fcntl(a->fd, F_SETFD, FD_CLOEXEC);
+}
 
-    mode_t m = mode >= 0 ? (mode_t)mode : exists ? st.st_mode & 07777 : 0666 & ~current_umask();
-    int err = write_all(fd, data->chars, data->len);
-    if (!err && fchmod(fd, m) != 0) err = errno;
-    if (!err && exists && geteuid() == 0 && fchown(fd, st.st_uid, st.st_gid) != 0) err = errno;
-    if (!err && fsync(fd) != 0) err = errno;
-    if (close(fd) != 0 && !err) err = errno;
-    if (!err && rename(tmp, target) != 0) err = errno;
+// 0, or the errno of a failed write
+int fs_atomic_write(FsAtomic *a, const char *data, size_t len) {
+    return write_all(a->fd, data, len);
+}
+
+// Closes and removes the temporary file, if one is open
+void fs_atomic_abort(FsAtomic *a) {
+    if (a->fd < 0) return;
+    close(a->fd);
+    unlink(a->tmp);
+    a->fd = -1;
+}
+
+// Puts the temporary file in place of the target (path is what errors name)
+void fs_atomic_commit(SabfState *S, FsAtomic *a, const char *path, int line) {
+    int err = 0;
+    if (fchmod(a->fd, (mode_t)a->mode) != 0) err = errno;
+    if (!err && a->exists && geteuid() == 0 && fchown(a->fd, (uid_t)a->uid, (gid_t)a->gid) != 0) err = errno;
+    if (!err && fsync(a->fd) != 0) err = errno;
+    if (close(a->fd) != 0 && !err) err = errno;
+    a->fd = -1;
+    if (!err && rename(a->tmp, a->target) != 0) err = errno;
     if (err) {
-        unlink(tmp);
+        unlink(a->tmp);
         os_error(S, line, err, "%s", path);
     }
     // Make the rename itself durable. Failing here can't undo the write, so it's best-effort.
+    const char *base = base_name(a->target);
     char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%.*s", base == target ? 1 : (int)(base - target), base == target ? "." : target);
+    snprintf(dir, sizeof(dir), "%.*s", base == a->target ? 1 : (int)(base - a->target), base == a->target ? "." : a->target);
     int dfd = open(dir, O_RDONLY | O_CLOEXEC);
     if (dfd >= 0) {
         fsync(dfd);
         close(dfd);
     }
+}
+
+void fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line) {
+    FsAtomic a;
+    fs_atomic_open(S, path, mode, &a, line);
+    int err = fs_atomic_write(&a, data->chars, data->len);
+    if (err) {
+        fs_atomic_abort(&a);
+        os_error(S, line, err, "%s", path);
+    }
+    fs_atomic_commit(S, &a, path, line);
 }
 
 static void write_plain(SabfState *S, const char *path, ObjString *data, int mode, bool append, int line) {
@@ -306,7 +336,7 @@ static Value fs_write(SabfState *S, int argc, Value *args, int line) {
     const char *path = fs_path_arg(S, "fs.write", args[0], line);
     ObjString *data = data_arg(S, "fs.write", args[1], line);
     bool atomic = argc < 3 || args[2].type == VAL_NIL || is_truthy(args[2]);
-    int mode = mode_arg(S, "fs.write", argc > 3 ? args[3] : make_nil(), -1, line);
+    int mode = fs_mode_arg(S, "fs.write", argc > 3 ? args[3] : make_nil(), -1, line);
     begin_change(S, "fs.write", args, 1, line);  // the path, not the data
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();
@@ -607,7 +637,7 @@ static Value fs_glob(SabfState *S, int argc, Value *args, int line) {
 static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.mkdir", argc, 1, 2, line);
     const char *path = fs_path_arg(S, "fs.mkdir", args[0], line);
-    mode_t mode = (mode_t)mode_arg(S, "fs.mkdir", argc > 1 ? args[1] : make_nil(), 0777, line);
+    mode_t mode = (mode_t)fs_mode_arg(S, "fs.mkdir", argc > 1 ? args[1] : make_nil(), 0777, line);
     begin_change(S, "fs.mkdir", args, argc, line);
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();
@@ -871,7 +901,7 @@ static Value fs_chmod(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.chmod", argc, 2, 2, line);
     const char *path = fs_path_arg(S, "fs.chmod", args[0], line);
     if (args[1].type == VAL_NIL) sabf_raise(S, ERR_TYPE, line, "fs.chmod() mode must be an int, like 0o644");
-    mode_t mode = (mode_t)mode_arg(S, "fs.chmod", args[1], 0, line);
+    mode_t mode = (mode_t)fs_mode_arg(S, "fs.chmod", args[1], 0, line);
     begin_change(S, "fs.chmod", args, argc, line);
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();

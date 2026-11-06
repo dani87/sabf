@@ -186,6 +186,7 @@ void guard_net(SabfState *S, const char *host, int port, int line) {
     if (normalize_host(host, strlen(host), name)) {
         for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
              item += strlen(item) + 1) {
+            if (item[0] == '/') continue;  // a unix socket
             char *rest;
             long allowed = strtol(item, &rest, 10);
             if (strcmp(rest + 1, name) == 0 && (port == 0 || allowed == 0 || allowed == port)) return;
@@ -193,6 +194,19 @@ void guard_net(SabfState *S, const char *host, int port, int line) {
     }
     if (port) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s:%d (see --allow-net)", host, port);
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to look up %.300s (see --allow-net)", host);
+}
+
+// A unix socket (http's unix=): --allow-net=/path, the socket or a directory it's in (both resolved)
+void guard_net_unix(SabfState *S, const char *path, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_NET]) return;
+    char real[PATH_MAX];
+    if (resolve(path, true, real)) {
+        for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
+             item += strlen(item) + 1)
+            if (item[0] == '/' && inside(real, item)) return;
+    }
+    sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to connect to %.300s (see --allow-net)", path);
 }
 
 void guard_fw(SabfState *S, const char *family, const char *name, int line) {
@@ -395,8 +409,9 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         return SABF_OK;
     }
     if (what == GUARD_NET) {
-        if (!parse_net_item(item, real, sizeof(real))) {
-            snprintf(S->error, sizeof(S->error), "--allow-net: expected host or host:port, not %.300s", item);
+        if (item[0] == '/' ? !resolve(item, true, real) : !parse_net_item(item, real, sizeof(real))) {
+            snprintf(S->error, sizeof(S->error), item[0] == '/' ? "--allow-net: can't resolve %.300s"
+                     : "--allow-net: expected host, host:port or a unix socket's /path, not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, real)) {

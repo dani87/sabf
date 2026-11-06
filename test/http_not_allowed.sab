@@ -1,6 +1,7 @@
-# flags: --allow-net=127.0.0.1:1 --allow-net=localhost:2 --allow-read=test/http/ca.pem
-# Every host http connects to must be allowed: the URL's (and each redirect's), and the proxy's. http.check
-# raises too: a refused permission isn't the server's answer.
+# flags: --allow-net=127.0.0.1:1 --allow-net=localhost:2 --allow-read=test/http/ca.pem --allow-net=/nonexistent/sockets --allow-write=/nonexistent/out
+# Every host http connects to must be allowed: the URL's (and each redirect's), and the proxy's; a unix
+# socket by its path (or a directory it's in). cert= and key= need --allow-read, http.download's file
+# --allow-write. http.check raises too: a refused permission isn't the server's answer.
 def check(f):
     try:
         print(f())
@@ -18,3 +19,10 @@ env["http_proxy"] = "http://proxy.example:3128"
 check(lambda: http.get("http://127.0.0.1:1/"))  # NotAllowedError: the proxy from env
 env["no_proxy"] = "127.0.0.1"
 check(lambda: http.get("http://127.0.0.1:1/"))  # OSError: no proxy for this host
+check(lambda: http.get("http://anyhost/", unix="/nonexistent/sockets/a.sock"))  # FileNotFoundError: allowed, the host isn't checked
+check(lambda: http.get("http://127.0.0.1:1/", unix="/nonexistent/other.sock"))  # NotAllowedError
+check(lambda: http.check("http://127.0.0.1:1/", unix="/nonexistent/sockets/../other.sock"))  # NotAllowedError
+check(lambda: http.get("https://127.0.0.1:1/", ca="test/http/ca.pem", cert="test/http/client.pem"))  # NotAllowedError: reading the certificate
+check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/out"))  # OSError: allowed, nothing listens
+check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/other"))  # NotAllowedError: writing the file
+check(lambda: http.download("http://127.0.0.1:2/x", "/nonexistent/out"))  # NotAllowedError: the host

@@ -7,9 +7,14 @@ OSError: http.request(): can't connect to 127.0.0.1 port 1: Connection refused
 OSError: http.post(): can't connect to 127.0.0.1 port 1: Connection refused
 false
 TypeError: http.post() data must be a string, bytes or a dict, not int
+200 0 /nonexistent/app.tgz false
+/app.tar.gz
+ValueError: http.download() max_size must be more than 0
 [stderr]
 {"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":10,"action":"http.post","args":["http://127.0.0.1:1/hook?q=x+y"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.put","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.patch","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.delete","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":13,"action":"http.request","args":["PURGE","http://127.0.0.1:1/cache"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":20,"action":"http.download","args":["http://127.0.0.1:1/files/app.tar.gz","/nonexistent/app.tgz"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":22,"action":"http.download","args":["http://127.0.0.1:1/files/app.tar.gz","/app.tar.gz"],"dry_run":true,"ms":0}
