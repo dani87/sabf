@@ -1,0 +1,19 @@
+# flags: --dry-run
+# Under --dry-run, POST PUT PATCH DELETE (and other methods that change things) are recorded and skipped,
+# returning an empty 200; GET, HEAD and OPTIONS run, and so does anything with readonly=true. Nothing
+# listens on 127.0.0.1:1.
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+r = http.post("http://user:pw@127.0.0.1:1/hook", json={"a": 1}, params={"q": "x y"})
+print(r.status, r.ok, r.headers, repr(r.text), r.body, r.url)  # 200 true {} "" b"" http://127.0.0.1:1/hook?q=x+y
+print(http.put("http://127.0.0.1:1/").ok, http.patch("http://127.0.0.1:1/").ok, http.delete("http://127.0.0.1:1/").ok)  # true true true
+print(http.request("purge", "http://127.0.0.1:1/cache").status)  # 200
+check(lambda: http.get("http://127.0.0.1:1/"))  # OSError: GET runs
+check(lambda: http.head("http://127.0.0.1:1/"))  # OSError
+check(lambda: http.request("OPTIONS", "http://127.0.0.1:1/"))  # OSError
+check(lambda: http.post("http://127.0.0.1:1/", readonly=true))  # OSError: readonly runs
+print(http.check("http://127.0.0.1:1/"))  # false
+check(lambda: http.post("http://127.0.0.1:1/", data=5))  # TypeError: checked first

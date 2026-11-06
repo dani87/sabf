@@ -1,0 +1,164 @@
+# needs: python3
+# http.get/post/put/patch/delete/head/request and http.check against test/http/server.py (plain HTTP, HTTPS
+# with a test CA, an expired and a self-signed certificate, and a proxy), all on 127.0.0.1
+tmp = run("mktemp", "-d").out.strip()
+run("sh", "-c", "python3 test/http/server.py \"$0\" >/dev/null 2>&1 &", tmp)
+wait_for(lambda: fs.exists(fs.join(tmp, "ports")), timeout=20s, interval=0.05, what="the test server")
+ports = json.read(fs.join(tmp, "ports"))
+base = "http://127.0.0.1:" + str(ports["http"])
+secure = "https://localhost:" + str(ports["https"])
+ca = "test/http/ca.pem"
+env["SSL_CERT_FILE"] = ca  # the default CA certificates for this test
+for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY"]:
+    if name in env: del env[name]
+
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(str(ports["http"]), "H").replace(str(ports["https"]), "S"))
+
+# A response: status ok headers text body url, and json()
+r = http.get(base + "/echo?a=1")
+print(r.status, r.ok, r.headers["content-type"], r.url == base + "/echo?a=1", r)  # 200 true application/json true <namespace response>
+e = r.json()
+print(e["method"], e["path"], e["headers"]["host"] == "127.0.0.1:" + str(ports["http"]), e["headers"]["user-agent"], e["headers"]["accept-encoding"], e["headers"]["connection"])  # GET /echo?a=1 true sabf identity close
+print(repr(r.body[:9]), repr(r.text[:9]))  # b"{\"body\": " "{\"body\": "
+
+# params, headers, json and data bodies
+e = http.get(base + "/echo?x=1", params={"q": "a b&c", "n": [1, 2.5, true], "skip": nil, "ü": "é"}).json()
+print(e["path"])  # /echo?x=1&q=a+b%26c&n=1&n=2.5&n=true&%C3%BC=%C3%A9
+e = http.post(base + "/echo", json={"name": "web1", "ports": [80, 443]}, headers={"X-Token": "s3cret", "X-Count": 3}).json()
+print(e["method"], e["body"], e["headers"]["content-type"], e["headers"]["content-length"], e["headers"]["x-token"], e["headers"]["x-count"])  # POST {"name": "web1", "ports": [80, 443]} application/json 36 s3cret 3
+e = http.put(base + "/echo", data={"a": "1 2", "b": ["x", "y"]}).json()
+print(e["method"], e["body"], e["headers"]["content-type"])  # PUT a=1+2&b=x&b=y application/x-www-form-urlencoded
+e = http.patch(base + "/echo", data="raw text", headers={"content-type": "text/plain", "User-Agent": "mine"}).json()
+print(e["method"], e["body"], e["headers"]["content-type"], e["headers"]["user-agent"])  # PATCH raw text text/plain mine
+e = http.post(base + "/echo", data=b"\x00\x01").json()
+print(e["headers"]["content-length"], "content-type" in e["headers"])  # 2 false
+e = http.post(base + "/echo").json()
+print(e["headers"]["content-length"])  # 0
+e = http.delete(base + "/echo").json()
+print(e["method"], "content-length" in e["headers"])  # DELETE false
+e = http.request("purge", base + "/echo").json()
+print(e["method"])  # PURGE
+r = http.head(base + "/echo")
+print(r.status, r.text == "", r.headers["content-length"] != "0")  # 200 true true
+e = http.get("http://user:p%40ss@127.0.0.1:" + str(ports["http"]) + "/echo").json()
+print(e["headers"]["authorization"])  # Basic dXNlcjpwQHNz
+e = http.get(base + "/echo with space/ü?q=a b#frag").json()
+print(e["path"])  # /echo%20with%20space/%C3%BC?q=a%20b
+
+# Bodies: chunked, until the connection closes, binary, big
+r = http.get(base + "/chunked")
+print(repr(r.text), r.headers["transfer-encoding"])  # "one\ntwo\nthree\n" chunked
+print(repr(http.get(base + "/close").text))  # "until the end\n"
+r = http.get(base + "/bytes")
+print(r.body, repr(r.text))  # b"ab\xff\x00cd" "ab�\x00cd"
+print(len(http.get(base + "/big").body))  # 3145728
+
+# Status: HTTPError unless check=false, with the response's members
+try:
+    http.get(base + "/status/404")
+except HTTPError as e:
+    print(e.status, e.ok, repr(e.text), e.headers["x-test"], e.url == base + "/status/404", e.line)  # 404 false "status 404\n" a, b true 62
+show(lambda: http.post(base + "/status/503", json=[]))  # HTTPError: http.post(): 503 Service Unavailable for http://127.0.0.1:H/status/503
+r = http.get(base + "/status/500", check=false)
+print(r.status, r.ok, r.text.strip())  # 500 false status 500
+print(http.get(base + "/status/204").text == "", http.get(base + "/status/201").ok)  # true true
+show(lambda: http.get(base + "/status/304"))  # HTTPError: http.get(): 304 Not Modified for http://127.0.0.1:H/status/304
+show(lambda: http.get(base + "/bad-json").json())  # ValueError: response: expected a key in quotes, got 'n' (JSON line 1, column 2)
+
+# Redirects: up to 10, relative or absolute; 302 and 303 turn into GET, 307 and 308 keep the method and body
+r = http.get(base + "/redirect/3")
+print(r.status, r.url == base + "/echo", r.json()["method"])  # 200 true GET
+show(lambda: http.get(base + "/redirect/11"))  # OSError: http.get(): more than 10 redirects, the last to /echo
+print(http.get(base + "/redirect/10").ok)  # true
+e = http.post(base + "/to?code=302&url=/echo", data="x").json()
+print(e["method"], repr(e["body"]))  # GET ""
+e = http.post(base + "/to?code=307&url=echo", data="x").json()
+print(e["method"], e["body"])  # POST x
+e = http.put(base + "/to?code=301&url=/echo", data="x").json()
+print(e["method"], e["body"])  # PUT x
+e = http.get(base + "/to?code=308&url=" + secure + "/echo").json()
+print(e["headers"]["host"] == "localhost:" + str(ports["https"]))  # true: from http to https
+r = http.get(base + "/to?url=/status/404", check=false)
+print(r.status, r.url == base + "/status/404")  # 404 true
+show(lambda: http.get(base + "/to?url=ftp://x/"))  # OSError: http.get(): bad redirect to "ftp://x/": only http:// and https:// URLs are supported
+r = http.get(base + "/to?code=302", check=false)
+print(r.status)  # 302: no Location, nothing to follow
+
+# Authorization goes along on the same host only
+e = http.get(base + "/to?url=/echo", headers={"Authorization": "Bearer t"}).json()
+print(e["headers"]["authorization"])  # Bearer t
+e = http.get(base + "/to?url=http://localhost:" + str(ports["http"]) + "/echo", headers={"Authorization": "Bearer t"}).json()
+print("authorization" in e["headers"])  # false
+
+# TLS: the CA from SSL_CERT_FILE or ca=, verify=false, and what goes wrong
+e = http.get(secure + "/echo").json()
+print(e["headers"]["host"] == "localhost:" + str(ports["https"]))  # true
+print(http.get("https://127.0.0.1:" + str(ports["https"]) + "/status/200").ok)  # true: an IP address in the certificate
+print(http.get(secure + "/chunked", ca="test/http/ca.pem").text.split())  # ["one", "two", "three"]
+expired = "https://localhost:" + str(ports["expired"]) + "/echo"
+self_signed = "https://localhost:" + str(ports["self"]) + "/echo"
+show(lambda: http.get(expired).status)  # OSError: http.get(): TLS with localhost failed: its certificate has expired
+show(lambda: http.get(self_signed).status)  # OSError: http.get(): TLS with localhost failed: its certificate isn't signed by a trusted CA (self-signed, or a CA missing from the CA certificates?)
+print(http.get(expired, verify=false).status, http.get(self_signed, ca="test/http/self.pem").status)  # 200 200
+show(lambda: http.get(secure + "/echo", ca="test/http/self.pem").status)  # OSError: http.get(): TLS with localhost failed: its certificate isn't signed by a trusted CA (self-signed, or a CA missing from the CA certificates?)
+show(lambda: http.get(secure + "/echo", ca="test/http/missing.pem"))  # FileNotFoundError: http.get(): can't read CA certificates from test/http/missing.pem: No such file or directory
+show(lambda: http.get(secure + "/echo", ca="test/http/server.py"))  # OSError: http.get(): no CA certificates could be read from test/http/server.py
+show(lambda: http.get(base.replace("http:", "https:") + "/echo"))  # OSError: http.get(): TLS with 127.0.0.1 failed: the server didn't answer with TLS
+env["SSL_CERT_FILE"] = "/nonexistent/ca.pem"
+show(lambda: http.get(secure + "/echo"))  # FileNotFoundError: http.get(): can't read CA certificates from /nonexistent/ca.pem: No such file or directory
+print(http.get(base + "/status/200").ok)  # true: plain HTTP needs no CA
+env["SSL_CERT_FILE"] = ca
+
+# Connections that fail, servers that don't answer HTTP, timeouts
+show(lambda: http.get("http://127.0.0.1:1/"))  # OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+show(lambda: http.get(base + "/nothing"))  # OSError: http.get(): 127.0.0.1 closed the connection without answering
+show(lambda: http.get(base + "/garbage"))  # OSError: http.get(): bad response from 127.0.0.1: it isn't HTTP
+show(lambda: http.get(base + "/slow", timeout=0.3))  # TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
+show(lambda: http.get(secure + "/slow", timeout=0.3))  # TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
+
+# Proxies: proxy= or env's https_proxy / http_proxy, except for no_proxy hosts
+proxy = "http://127.0.0.1:" + str(ports["proxy"])
+log = fs.join(tmp, "proxy.log")
+def proxied():
+    if not fs.exists(log): return []
+    lines = [l.replace(str(ports["http"]), "H").replace(str(ports["https"]), "S") for l in fs.lines(log)]
+    fs.rm(log)
+    return lines
+print(http.get(base + "/echo?p=1", proxy=proxy).json()["path"], proxied())  # /echo?p=1 ["GET http://127.0.0.1:H/echo?p=1 HTTP/1.1"]
+print(http.get(secure + "/echo", proxy="127.0.0.1:" + str(ports["proxy"])).ok, proxied())  # true ["CONNECT localhost:S HTTP/1.1"]
+print(http.get(secure + "/echo", proxy="http://u:pw@127.0.0.1:" + str(ports["proxy"])).ok, proxied())  # true ["CONNECT localhost:S HTTP/1.1 auth=Basic dTpwdw=="]
+env["https_proxy"] = proxy
+env["HTTP_PROXY"] = proxy
+print(http.get(secure + "/echo").ok, http.get(base + "/echo").ok, proxied())  # true true ["CONNECT localhost:S HTTP/1.1", "GET http://127.0.0.1:H/echo HTTP/1.1"]
+print(http.get(secure + "/echo", proxy=false).ok, http.get(base + "/echo", proxy="").ok, proxied())  # true true []
+for np in ["localhost,127.0.0.1", ".localhost, 127.0.0.0/8", "*", "[::1],LOCALHOST:443,10.0.0.0/8 127.0.0.1"]:
+    env["no_proxy"] = np
+    print(http.get(secure + "/echo").ok, http.get(base + "/echo").ok, proxied())  # true true [] (4 times)
+env["no_proxy"] = "example.com,10.0.0.0/8"
+print(http.get(base + "/echo").ok, proxied())  # true ["GET http://127.0.0.1:H/echo HTTP/1.1"]
+show(lambda: http.get("https://refused.test/", ca=ca))  # OSError: http.get(): the proxy 127.0.0.1 refused to connect to refused.test port 443: 403 Forbidden
+proxied()
+env["https_proxy"] = "socks5://127.0.0.1:1"
+show(lambda: http.get(secure + "/echo"))  # ValueError: http.get(): the proxy in env["https_proxy"] isn't valid: only http:// proxies are supported
+del env["https_proxy"], env["HTTP_PROXY"], env["no_proxy"]
+show(lambda: http.get(base + "/echo", proxy="http://127.0.0.1:1"))  # OSError: http.get(): can't connect to the proxy 127.0.0.1 port 1: Connection refused
+
+# http.check: true or false, after redirects; only bad arguments raise
+print(http.check(base + "/status/200"), http.check(secure + "/redirect/2"), http.check(base + "/status/500"))  # true true false
+print(http.check(base + "/status/503", status=[200, 503]), http.check(base + "/status/301", status=301))  # true true
+print(http.check(expired), http.check(expired, verify=false), http.check(self_signed, ca="test/http/self.pem"))  # false true true
+print(http.check("http://127.0.0.1:1/"), http.check(base + "/slow", timeout=0.3), http.check(base + "/garbage"))  # false false false
+print(http.check("http://nonexistent.invalid/"))  # false
+show(lambda: http.check(base, status="200"))  # TypeError: http.check() status must be an int or a list of ints, not string
+show(lambda: http.check("ftp://x/"))  # ValueError: http.check(): only http:// and https:// URLs are supported: "ftp://x/"
+
+# Responses can leave parallel() workers
+rs = parallel(lambda p: http.get(base + p), ["/status/200", "/echo"])
+print([r.status for r in rs], rs[1].json()["method"])  # [200, 200] GET
+
+run("kill", fs.read(fs.join(tmp, "pid")).strip())
+fs.rm(tmp, recursive=true)

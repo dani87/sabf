@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# A test server for test/http*.sab: python3 test/http/server.py DIR
+# Listens on 127.0.0.1, on ports it picks: plain HTTP, HTTPS with test/http/localhost.pem (signed by
+# test/http/ca.pem), HTTPS with an expired certificate, HTTPS with a self-signed one, and a proxy (CONNECT
+# and absolute-form requests). Writes the ports to DIR/ports as JSON, logs each request the proxy gets to
+# DIR/proxy.log, writes its pid to DIR/pid, and exits after 120 seconds.
+import http.server, json, os, select, socket, ssl, sys, threading, time, urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DIR = sys.argv[1]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, body=b"", headers=()):
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        if not any(name.lower() == "content-length" for name, _ in headers):
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def handle_any(self):
+        url = urllib.parse.urlsplit(self.path)
+        path, query = url.path, urllib.parse.parse_qs(url.query)
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        if path.startswith("/echo"):
+            text = json.dumps({"method": self.command, "path": self.path, "body": body.decode("utf-8", "replace"),
+                               "headers": {k.lower(): v for k, v in self.headers.items()}}, sort_keys=True)
+            self.send(200, text.encode(), [("Content-Type", "application/json")])
+        elif path.startswith("/status/"):
+            code = int(path[8:])
+            self.send(code, b"status %d\n" % code, [("Content-Type", "text/plain"), ("X-Test", "a"), ("X-Test", "b")])
+        elif path.startswith("/redirect/"):
+            n = int(path[10:])
+            self.send(302, b"", [("Location", "/echo" if n <= 1 else "/redirect/%d" % (n - 1))])
+        elif path == "/to":
+            location = [("Location", query["url"][0])] if "url" in query else []
+            self.send(int(query.get("code", ["302"])[0]), b"", location)
+        elif path == "/chunked":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for part in [b"one\n", b"two\n", b"three\n"]:
+                self.wfile.write(b"%x;ext=1\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\nX-Trailer: yes\r\n\r\n")
+        elif path == "/close":
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"until the end\n")
+            self.close_connection = True
+        elif path == "/slow":
+            time.sleep(3)
+            self.send(200, b"late\n")
+        elif path == "/bytes":
+            self.send(200, b"ab\xff\x00cd", [("Content-Type", "application/octet-stream")])
+        elif path == "/big":
+            self.send(200, b"x" * (3 * 1024 * 1024))
+        elif path == "/bad-json":
+            self.send(200, b"{not json", [("Content-Type", "application/json")])
+        elif path == "/nothing":
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+        elif path == "/garbage":
+            self.wfile.write(b"hello there\r\n\r\n")
+            self.close_connection = True
+        else:
+            self.send(404, b"not found\n")
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_PURGE = handle_any
+
+
+def pipe(a, b):
+    try:
+        while True:
+            ready, _, _ = select.select([a, b], [], [], 30)
+            if not ready:
+                return
+            for s in ready:
+                data = s.recv(65536)
+                if not data:
+                    return
+                (b if s is a else a).sendall(data)
+    except OSError:
+        pass
+    finally:
+        a.close()
+        b.close()
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def note(self):
+        line = self.requestline
+        auth = self.headers.get("Proxy-Authorization")
+        with open(os.path.join(DIR, "proxy.log"), "a") as f:
+            f.write(line + (" auth=" + auth if auth else "") + "\n")
+
+    def do_CONNECT(self):
+        self.note()
+        host, port = self.path.rsplit(":", 1)
+        if host == "refused.test":
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        upstream = socket.create_connection(("127.0.0.1", int(port)))
+        self.send_response(200)
+        self.end_headers()
+        self.close_connection = True
+        pipe(self.connection, upstream)
+
+    def forward(self):
+        self.note()
+        url = urllib.parse.urlsplit(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        upstream = socket.create_connection(("127.0.0.1", url.port))
+        head = "%s %s HTTP/1.1\r\n" % (self.command, url.path + ("?" + url.query if url.query else ""))
+        for k, v in self.headers.items():
+            if k.lower() not in ("proxy-authorization", "connection"):
+                head += "%s: %s\r\n" % (k, v)
+        upstream.sendall(head.encode() + b"Connection: close\r\n\r\n" + body)
+        reply = b""
+        while True:
+            data = upstream.recv(65536)
+            if not data:
+                break
+            reply += data
+        upstream.close()
+        self.wfile.write(reply)
+        self.close_connection = True
+
+    do_GET = do_POST = do_HEAD = forward
+
+
+def serve(handler, context=None):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
+def tls(name):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(os.path.join(HERE, name))
+    return context
+
+
+ports = {"http": serve(Handler), "https": serve(Handler, tls("localhost.pem")),
+         "expired": serve(Handler, tls("expired.pem")), "self": serve(Handler, tls("self.pem")), "proxy": serve(Proxy)}
+with open(os.path.join(DIR, "pid"), "w") as f:
+    f.write(str(os.getpid()))
+with open(os.path.join(DIR, "ports.tmp"), "w") as f:
+    json.dump(ports, f)
+os.rename(os.path.join(DIR, "ports.tmp"), os.path.join(DIR, "ports"))
+time.sleep(120)

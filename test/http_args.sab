@@ -1,0 +1,57 @@
+# http.*() argument errors: checked before anything is sent (nothing listens on 127.0.0.1:1)
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+u = "http://127.0.0.1:1/"
+check(lambda: http.get())  # TypeError
+check(lambda: http.get(u, u))  # TypeError
+check(lambda: http.get(5))  # TypeError: url must be a string
+check(lambda: http.get("example.com"))  # ValueError: needs a scheme
+check(lambda: http.get("ftp://example.com/"))  # ValueError
+check(lambda: http.get("http:///path"))  # ValueError: no host
+check(lambda: http.get("http://exa mple.com/"))  # ValueError
+check(lambda: http.get("http://bücher.example/"))  # ValueError: IDN
+check(lambda: http.get("http://example.com:0/"))  # ValueError: port
+check(lambda: http.get("http://example.com:65536/"))  # ValueError: port
+check(lambda: http.get("http://example.com:8x/"))  # ValueError: port
+check(lambda: http.get("http://[::1/"))  # ValueError
+check(lambda: http.get("http://[1:2]/"))  # ValueError
+check(lambda: http.get("http://" + "a" * 254 + "/"))  # ValueError: too long
+check(lambda: http.get("http://example.com/" + "a" * 9000))  # ValueError: too long
+check(lambda: http.get("http://example.com/\x00"))  # ValueError: NUL
+check(lambda: http.get(u, headers=[]))  # TypeError
+check(lambda: http.get(u, headers={1: "x"}))  # TypeError
+check(lambda: http.get(u, headers={"bad name": "x"}))  # ValueError
+check(lambda: http.get(u, headers={"X-A": "a\r\nX-B: b"}))  # ValueError: line break
+check(lambda: http.get(u, headers={"X-A": 1.5}))  # TypeError
+check(lambda: http.get(u, headers={"Content-Length": "5"}))  # ValueError: set by http
+check(lambda: http.get(u, params="a=1"))  # TypeError
+check(lambda: http.get(u, params={"a": {"b": 1}}))  # TypeError
+check(lambda: http.get(u, params={1: "a"}))  # TypeError
+check(lambda: http.post(u, json={}, data="x"))  # ValueError: not both
+check(lambda: http.post(u, data=5))  # TypeError
+check(lambda: http.post(u, json={"f": print}))  # TypeError: from the JSON encoder
+check(lambda: http.get(u, timeout=0))  # ValueError
+check(lambda: http.get(u, timeout="5"))  # TypeError
+check(lambda: http.get(u, check=1))  # TypeError
+check(lambda: http.get(u, verify="no"))  # TypeError
+check(lambda: http.get(u, readonly=nil, ca=5))  # TypeError
+check(lambda: http.get(u, ca=""))  # ValueError
+check(lambda: http.get(u, proxy=true))  # TypeError
+check(lambda: http.get(u, proxy="https://proxy:3128"))  # ValueError: http:// proxies only
+check(lambda: http.get(u, proxy="http://"))  # ValueError
+check(lambda: http.get(u, nope=1))  # TypeError: unknown keyword
+check(lambda: http.request("GET", u, u))  # TypeError
+check(lambda: http.request(1, u))  # TypeError
+check(lambda: http.request("GE T", u))  # ValueError
+check(lambda: http.request("", u))  # ValueError
+check(lambda: http.check(u, status=99))  # ValueError
+check(lambda: http.check(u, status=[200, "x"]))  # TypeError
+check(lambda: http.check(u, status=list(range(100, 200))))  # ValueError: at most 64
+check(lambda: http.check(u, timeout=-1))  # ValueError
+check(lambda: http.check(u, proxy=1))  # TypeError
+check(lambda: http.check(u))  # false: nothing listens
+check(lambda: http.get(u).json())  # OSError
+check(lambda: http.json)  # AttributeError

@@ -1,0 +1,15 @@
+200 true {} "" b"" http://127.0.0.1:1/hook?q=x+y
+true true true
+200
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+OSError: http.head(): can't connect to 127.0.0.1 port 1: Connection refused
+OSError: http.request(): can't connect to 127.0.0.1 port 1: Connection refused
+OSError: http.post(): can't connect to 127.0.0.1 port 1: Connection refused
+false
+TypeError: http.post() data must be a string, bytes or a dict, not int
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":10,"action":"http.post","args":["http://127.0.0.1:1/hook?q=x+y"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.put","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.patch","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":12,"action":"http.delete","args":["http://127.0.0.1:1/"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/http_dry_run.sab","line":13,"action":"http.request","args":["PURGE","http://127.0.0.1:1/cache"],"dry_run":true,"ms":0}

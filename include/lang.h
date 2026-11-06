@@ -32,6 +32,7 @@ typedef enum {
     ERR_ERROR, ERR_TYPE, ERR_VALUE, ERR_INDEX, ERR_KEY, ERR_ATTRIBUTE, ERR_NAME,
     ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_COMMAND, ERR_TIMEOUT,
     ERR_NOT_ALLOWED,  // a permission the state wasn't given (guard.c)
+    ERR_HTTP,         // an HTTP response with a status that isn't 2xx (http.c)
     ERR_OS, ERR_FILE_NOT_FOUND, ERR_PERMISSION, ERR_FILE_EXISTS, ERR_IS_A_DIRECTORY, ERR_NOT_A_DIRECTORY,  // OSError and its children
     ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
@@ -338,6 +339,7 @@ struct SabfState {
     bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
     struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
+    struct HttpCa *http_ca;   // http.c: CA certificates loaded so far, NULL until used
     bool     worker;          // this process is a parallel() worker (parallel.c)
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
@@ -385,6 +387,11 @@ void format_duration(char *buf, size_t size, double s);  // interp.c: 2m, 90s, 1
 void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
 Value json_parse_text(SabfState *S, const char *text, size_t len, const char *what, int line);
+void  json_encode(SabfState *S, const char *fname, Value v, int line);  // one line of JSON to S->scratch
+void  define_http(SabfState *S);     // http.c: the http namespace
+void  http_free(SabfState *S);
+bool  http_is_response(Value v);     // a response namespace, which has r.json()
+Value http_response_json(SabfState *S, Value v, int argc, int line);  // r.json(); v rooted
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
 void define_args(SabfState *S);     // args.c: the args namespace

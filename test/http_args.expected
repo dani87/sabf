@@ -1,0 +1,50 @@
+TypeError: http.get() takes 1 argument(s), got 0
+TypeError: http.get() takes 1 argument(s), got 2
+TypeError: http.get() url must be a string, not int
+ValueError: http.get(): a URL starts with http:// or https://: "example.com"
+ValueError: http.get(): only http:// and https:// URLs are supported: "ftp://example.com/"
+ValueError: http.get(): the URL has no host: "http:///path"
+ValueError: http.get(): the host has a character that isn't allowed: "http://exa mple.com/"
+ValueError: http.get(): international domain names aren't supported (use their xn-- form): "http://bücher.example/"
+ValueError: http.get(): the port must be 1 to 65535: "http://example.com:0/"
+ValueError: http.get(): the port must be 1 to 65535: "http://example.com:65536/"
+ValueError: http.get(): the port must be 1 to 65535: "http://example.com:8x/"
+ValueError: http.get(): an IPv6 address in a URL needs a closing ]: "http://[::1/"
+ValueError: http.get(): the IPv6 address isn't valid: "http://[1:2]/"
+ValueError: http.get(): the host name is too long: "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+ValueError: http.get(): the URL is too long: "http://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ValueError: http.get(): it contains a NUL character: "http://example.com/"
+TypeError: http.get() headers must be a dict, not list
+TypeError: http.get() header names must be strings, not int
+ValueError: http.get() header name "bad name" isn't valid
+ValueError: http.get() header X-A has a line break or NUL in its value
+TypeError: http.get() header values must be strings or ints, not float
+ValueError: http.get() sets the Content-Length header itself
+TypeError: http.get() params must be a dict, not string
+TypeError: http.get() params values must be strings, numbers or lists of them, not dict
+TypeError: http.get() params keys must be strings, not int
+ValueError: http.post() takes json= or data=, not both
+TypeError: http.post() data must be a string, bytes or a dict, not int
+TypeError: http.post() can't encode a value of type function
+ValueError: http.get() timeout must be more than 0 and at most 1000000 seconds
+TypeError: http.get() timeout must be a number of seconds, not string
+TypeError: http.get() check must be true or false, not int
+TypeError: http.get() verify must be true or false, not string
+TypeError: http.get() ca must be a path, not int
+ValueError: http.get() ca isn't a valid path
+TypeError: http.get() proxy must be a URL or false, not bool
+ValueError: http.get() proxy isn't valid: only http:// proxies are supported
+ValueError: http.get() proxy isn't valid: the URL has no host
+TypeError: http.get() got an unexpected keyword argument 'nope'
+TypeError: http.request() takes 2 argument(s), got 3
+TypeError: http.request() method must be a string, not int
+ValueError: http.request() method "GE T" isn't valid
+ValueError: http.request() method "" isn't valid
+ValueError: http.check() status must be 100 to 599
+TypeError: http.check() status must be an int or a list of ints, not string
+ValueError: http.check() status takes at most 64 codes
+ValueError: http.check() timeout must be more than 0 and at most 1000000 seconds
+TypeError: http.check() proxy must be a URL or false, not int
+false
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+AttributeError: http has no member 'json'
