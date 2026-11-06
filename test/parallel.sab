@@ -74,7 +74,12 @@ try:
 except TimeoutError as e:
     print(e, e.index)  # parallel(): item 0 timed out after 1s 0
 pid = fs.read(fs.join(tmp, "pid")).strip()
-wait_for(lambda: not fs.exists("/proc/" + pid), timeout=10s, interval=0.05, what="the command to go")
+def gone(pid):  # a zombie is gone too: in a container whose init doesn't reap, it stays in /proc
+    try:
+        return fs.read("/proc/" + pid + "/stat").split(") ")[-1][0] == "Z"
+    except FileNotFoundError:
+        return true
+wait_for(lambda: gone(pid), timeout=10s, interval=0.05, what="the command to go")
 print("command gone")
 check(lambda: parallel(lambda x: run("kill", "-9", fs.read("/proc/self/stat").split(" ")[0]), [1]))  # RuntimeError
 fs.rm(tmp, recursive=true)
