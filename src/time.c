@@ -473,6 +473,26 @@ static Value new_time(SabfState *S, int64_t sec, int64_t nsec, Zone *zone, int32
     return v;
 }
 
+// For parallel(): a worker sends its zone by name (a zone it loaded itself isn't in this process), plus the
+// offset at that moment in *fixed, used if the zone can't be found by its name again
+void time_parts(SabfState *S, Value v, int64_t *sec, int32_t *nsec, int32_t *fixed, const char **zone, bool *local) {
+    ObjTime *t = AS_TIME(v);
+    char buf[16];
+    *sec = t->sec;
+    *nsec = t->nsec;
+    *fixed = zone_offset(t->zone, t->fixed, t->sec, NULL, buf);
+    *zone = t->zone ? t->zone->name : NULL;
+    *local = t->zone && S->local_zone_loaded && t->zone == S->local_zone;
+}
+
+Value time_from_parts(SabfState *S, int64_t sec, int32_t nsec, int32_t fixed, const char *zone, bool local, int line) {
+    Zone *z = NULL;
+    bool utc = false;
+    if (local) z = local_zone(S, line);
+    else if (zone && !(z = find_zone(S, zone, &utc, line)) && !utc) z = rule_zone(S, zone, line);
+    return new_time(S, sec, nsec, z, z || utc ? 0 : fixed, line);
+}
+
 Value time_from_unix(SabfState *S, int64_t sec, int64_t nsec, int line) {
     return new_time(S, sec, nsec, local_zone(S, line), 0, line);
 }

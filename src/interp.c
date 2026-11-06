@@ -2071,7 +2071,7 @@ static Value native_repr(SabfState *S, int argc, Value *args, int line) {
 }
 
 // A number of seconds as it would be written: 2m, 90s, 1.5s, 500ms
-static void format_duration(char *buf, size_t size, double s) {
+void format_duration(char *buf, size_t size, double s) {
     if (s == floor(s) && s >= 3600 && fmod(s, 3600) == 0) snprintf(buf, size, "%.0fh", s / 3600);
     else if (s == floor(s) && s >= 60 && fmod(s, 60) == 0) snprintf(buf, size, "%.0fm", s / 60);
     else if (s < 1 && s * 1000 == floor(s * 1000)) snprintf(buf, size, "%.0fms", s * 1000);
@@ -2272,6 +2272,7 @@ void define_builtins(SabfState *S) {
     define_builtin(S, "wait_for", native_wait_for, wait_params, 4, false);
     define_native(S, "repr", native_repr);
     define_process(S);
+    define_parallel(S);
     define_fs(S);
     define_json(S);
     define_re(S);

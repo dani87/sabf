@@ -338,6 +338,7 @@ struct SabfState {
     bool     local_zone_loaded;   // while resolving: the global slot of `re` if literal patterns are checked
     Guard    guard;
     struct Fw *fw;            // fw.c's working memory and netlink socket, NULL until used
+    bool     worker;          // this process is a parallel() worker (parallel.c)
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
     double   net_watch_seconds;
@@ -379,6 +380,8 @@ void define_builtins(SabfState *S);
 ObjNative *define_builtin(SabfState *S, const char *name, NativeFn fn, const char *const *params, int nparams,
                           bool variadic);
 void define_process(SabfState *S);  // process.c: run(), sleep(), env
+void define_parallel(SabfState *S); // parallel.c: parallel()
+void format_duration(char *buf, size_t size, double s);  // interp.c: 2m, 90s, 1.5s, 500ms
 void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
 Value json_parse_text(SabfState *S, const char *text, size_t len, const char *what, int line);
@@ -429,6 +432,9 @@ void  time_free(SabfState *S);
 Value time_from_unix(SabfState *S, int64_t sec, int64_t nsec, int line);  // in the local zone
 void  civil_from_days(int64_t days, int *year, int *month, int *day);
 bool  time_attribute(SabfState *S, Value v, const char *name, Value *out);
+// parallel.c: a Time as parts a forked copy of this state can send back, and the Time made from them again
+void  time_parts(SabfState *S, Value v, int64_t *sec, int32_t *nsec, int32_t *fixed, const char **zone, bool *local);
+Value time_from_parts(SabfState *S, int64_t sec, int32_t nsec, int32_t fixed, const char *zone, bool local, int line);
 Value call_time_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                        const char *const *kwnames, int kwcount, int line);
 bool  time_binary(SabfState *S, int op, Value a, Value b, Value *out, int line);  // a, b rooted
