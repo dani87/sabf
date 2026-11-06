@@ -1,0 +1,74 @@
+200 true application/json true <namespace response>
+GET /echo?a=1 true sabf identity close
+b"{\"body\": " "{\"body\": "
+/echo?x=1&q=a+b%26c&n=1&n=2.5&n=true&%C3%BC=%C3%A9
+POST {"name": "web1", "ports": [80, 443]} application/json 36 s3cret 3
+PUT a=1+2&b=x&b=y application/x-www-form-urlencoded
+PATCH raw text text/plain mine
+2 false
+0
+DELETE false
+PURGE
+200 true true
+Basic dXNlcjpwQHNz
+/echo%20with%20space/%C3%BC?q=a%20b
+"one\ntwo\nthree\n" chunked
+"until the end\n"
+b"ab\xff\x00cd" "ab�\x00cd"
+3145728
+404 false "status 404\n" a, b true 62
+HTTPError: http.post(): 503 Service Unavailable for http://127.0.0.1:H/status/503
+500 false status 500
+true true
+HTTPError: http.get(): 304 Not Modified for http://127.0.0.1:H/status/304
+ValueError: response: expected a key in quotes, got 'n' (JSON line 1, column 2)
+200 true GET
+OSError: http.get(): more than 10 redirects, the last to /echo
+true
+GET ""
+POST x
+PUT x
+true
+404 true
+OSError: http.get(): bad redirect to "ftp://x/": only http:// and https:// URLs are supported
+302
+Bearer t
+false
+true
+true
+["one", "two", "three"]
+OSError: http.get(): TLS with localhost failed: its certificate has expired
+OSError: http.get(): TLS with localhost failed: its certificate isn't signed by a trusted CA (self-signed, or a CA missing from the CA certificates?)
+200 200
+OSError: http.get(): TLS with localhost failed: its certificate isn't signed by a trusted CA (self-signed, or a CA missing from the CA certificates?)
+FileNotFoundError: http.get(): can't read CA certificates from test/http/missing.pem: No such file or directory
+OSError: http.get(): no CA certificates could be read from test/http/server.py
+OSError: http.get(): TLS with 127.0.0.1 failed: the server didn't answer with TLS
+FileNotFoundError: http.get(): can't read CA certificates from /nonexistent/ca.pem: No such file or directory
+true
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+OSError: http.get(): 127.0.0.1 closed the connection without answering
+OSError: http.get(): bad response from 127.0.0.1: it isn't HTTP
+TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
+TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
+/echo?p=1 ["GET http://127.0.0.1:H/echo?p=1 HTTP/1.1"]
+true ["CONNECT localhost:S HTTP/1.1"]
+true ["CONNECT localhost:S HTTP/1.1 auth=Basic dTpwdw=="]
+true true ["CONNECT localhost:S HTTP/1.1", "GET http://127.0.0.1:H/echo HTTP/1.1"]
+true true []
+true true []
+true true []
+true true []
+true true []
+true ["GET http://127.0.0.1:H/echo HTTP/1.1"]
+OSError: http.get(): the proxy 127.0.0.1 refused to connect to refused.test port 443: 403 Forbidden
+ValueError: http.get(): the proxy in env["https_proxy"] isn't valid: only http:// proxies are supported
+OSError: http.get(): can't connect to the proxy 127.0.0.1 port 1: Connection refused
+true true false
+true true
+false true true
+false false false
+false
+TypeError: http.check() status must be an int or a list of ints, not string
+ValueError: http.check(): only http:// and https:// URLs are supported: "ftp://x/"
+[200, 200] GET

@@ -52,7 +52,7 @@ jobs:
     container: alpine:3.20
     steps:
       - name: Install toolchain
-        run: apk add --no-cache build-base bash file nftables
+        run: apk add --no-cache build-base bash file nftables python3
       - uses: actions/checkout@v4
       - name: Build & test
         run: make test CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s"

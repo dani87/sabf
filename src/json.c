@@ -533,6 +533,10 @@ static void encode_value(SabfState *S, const char *fname, Value v, int indent, b
     encode(&E, v);
 }
 
+void json_encode(SabfState *S, const char *fname, Value v, int line) {
+    encode_value(S, fname, v, -1, false, line);
+}
+
 static const char *const text_params[] = {NULL, "indent", "sort_keys"};
 
 // json.text(value, indent=nil, sort_keys=false): one line, or indented with indent spaces.

@@ -577,6 +577,8 @@ static Value call_dict_method(SabfState *S, ObjDict *d, const char *name, Value 
 static Value call_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          const char *const *kwnames, int kwcount, int line) {
     if (target.type == VAL_NAMESPACE) {
+        if (strcmp(name, "json") == 0 && kwcount == 0 && http_is_response(target))
+            return http_response_json(S, target, argc, line);
         Value member = get_attribute(S, target, name, line);
         return call_value(S, member, args, argc, kwnames, kwcount, line);
     }
@@ -2204,7 +2206,7 @@ static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
         "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "CommandError",
-        "TimeoutError", "NotAllowedError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
+        "TimeoutError", "NotAllowedError", "HTTPError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
         "NotADirectoryError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {
@@ -2278,6 +2280,7 @@ void define_builtins(SabfState *S) {
     define_re(S);
     define_time(S);
     define_net(S);
+    define_http(S);
     define_systemd(S);
     define_journal(S);
     define_args(S);

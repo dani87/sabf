@@ -1,0 +1,10 @@
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to connect to 127.0.0.1:80 (see --allow-net)
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to read test/http/self.pem (see --allow-read)
+OSError: http.get(): can't connect to the proxy localhost port 2: Connection refused
+NotAllowedError: Not allowed to connect to localhost:3 (see --allow-net)
+NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)
+false
+NotAllowedError: Not allowed to connect to proxy.example:3128 (see --allow-net)
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused

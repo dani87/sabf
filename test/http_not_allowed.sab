@@ -1,0 +1,20 @@
+# flags: --allow-net=127.0.0.1:1 --allow-net=localhost:2 --allow-read=test/http/ca.pem
+# Every host http connects to must be allowed: the URL's (and each redirect's), and the proxy's. http.check
+# raises too: a refused permission isn't the server's answer.
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+check(lambda: http.get("http://127.0.0.1:1/"))  # OSError: allowed, nothing listens
+check(lambda: http.get("http://127.0.0.1/"))  # NotAllowedError: port 80
+check(lambda: http.get("https://127.0.0.1:1/", ca="test/http/ca.pem"))  # OSError: allowed
+check(lambda: http.get("https://127.0.0.1:1/", ca="test/http/self.pem"))  # NotAllowedError: reading the CA file
+check(lambda: http.get("http://127.0.0.1:1/", proxy="http://localhost:2"))  # OSError: both allowed
+check(lambda: http.get("http://127.0.0.1:1/", proxy="http://localhost:3"))  # NotAllowedError: the proxy
+check(lambda: http.check("http://127.0.0.1:2/"))  # NotAllowedError
+check(lambda: http.check("http://127.0.0.1:1/"))  # false
+env["http_proxy"] = "http://proxy.example:3128"
+check(lambda: http.get("http://127.0.0.1:1/"))  # NotAllowedError: the proxy from env
+env["no_proxy"] = "127.0.0.1"
+check(lambda: http.get("http://127.0.0.1:1/"))  # OSError: no proxy for this host
