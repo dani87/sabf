@@ -1045,6 +1045,40 @@ static void serve_loop(SabfState *S, Serve *sv, const Options *o) {
     }
 }
 
+typedef struct {
+    Value   listen, mode;  // rooted: serve.auth()'s arguments
+    int     count;         // listen items; 0 = systemd's sockets
+    Options o;
+} Setup;
+
+// Listens, blocks the stop signals, then serves until stopped
+static void run_server(SabfState *S, Serve *sv, const Setup *u) {
+    int line = u->o.line;
+    for (int i = 0; i < u->count; ++i) {
+        Value item = u->listen.type == VAL_LIST ? AS_LIST(u->listen)->items[i] : u->listen;
+        const char *text = AS_STRING(item)->chars;
+        if (text[0] == '/') listen_unix(S, sv, text, u->mode, line);
+        else listen_tcp(S, sv, text, line);
+    }
+    if (u->count == 0) listen_systemd(S, sv, line);
+
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGTERM);
+    sigaddset(&mask, SIGINT);
+    sigprocmask(SIG_BLOCK, &mask, &sv->old_mask);
+    sv->sfd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (sv->sfd < 0) {
+        int err = errno;
+        sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
+        os_error(S, line, err, "serve.auth(): signalfd");
+    }
+    S->serve = sv;
+    audit_end(S, AUDIT_NO_CODE);
+    notify_systemd("READY=1");
+    serve_loop(S, sv, &u->o);
+}
+
 // serve.auth(fn, listen=nil, timeout=1s, on_error="deny", mode=nil)
 static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "serve.auth", argc, 1, 5, line);
@@ -1112,6 +1146,8 @@ static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
     sv->revents = revents;
     sv->sfd = -1;
 
+    // Everything after setjmp() goes through u (in memory), so longjmp can't clobber what it needs
+    Setup u = {listen, mode, count, o};
     jmp_buf on_error_jmp;
     jmp_buf *volatile outer = S->error_jmp;
     Serve *volatile held = sv;
@@ -1121,32 +1157,9 @@ static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
         free_serve(S, held);
         sabf_rethrow(S);
     }
-    for (int i = 0; i < count; ++i) {
-        Value item = listen.type == VAL_LIST ? AS_LIST(listen)->items[i] : listen;
-        const char *text = AS_STRING(item)->chars;
-        if (text[0] == '/') listen_unix(S, sv, text, mode, line);
-        else listen_tcp(S, sv, text, line);
-    }
-    if (count == 0) listen_systemd(S, sv, line);
-
-    sigset_t mask;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGTERM);
-    sigaddset(&mask, SIGINT);
-    sigprocmask(SIG_BLOCK, &mask, &sv->old_mask);
-    sv->sfd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
-    if (sv->sfd < 0) {
-        int err = errno;
-        sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
-        os_error(S, line, err, "serve.auth(): signalfd");
-    }
-    S->serve = sv;
-    audit_end(S, AUDIT_NO_CODE);
-    notify_systemd("READY=1");
-
-    serve_loop(S, sv, &o);
+    run_server(S, held, &u);
     S->error_jmp = outer;
-    free_serve(S, sv);
+    free_serve(S, held);
     return make_nil();
 }
 
