@@ -523,6 +523,22 @@ static Value run_op(SabfState *S, int op, const char *fname, Value pattern, cons
     return result;
 }
 
+// For other built-ins taking a pattern (journal.read(grep=)): a string or a compiled pattern, compiled
+Value re_pattern(SabfState *S, const char *fname, Value v, int line) {
+    return pattern_arg(S, fname, v, make_nil(), line);
+}
+
+// Whether pattern (from re_pattern) matches anywhere in text; both rooted
+bool re_found(SabfState *S, const char *fname, Value pattern, Value text, int line) {
+    int base = S->sp;
+    Scan sc;
+    scan_begin(&sc, S, fname, pattern, text, make_nil(), make_nil(), line);
+    bool found = scan_next(&sc, RE_SEARCH);
+    if (AS_STRING(sc.work_value)->len <= WORK_KEEP) AS_PATTERN(pattern)->work = sc.work_value;
+    S->sp = base;
+    return found;
+}
+
 static Value module_op(SabfState *S, int op, int argc, Value *args, int line) {
     const char *fname = ops[op].qualified;
     int flags_at = ops[op].flags_at;

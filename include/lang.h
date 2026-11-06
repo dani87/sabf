@@ -226,6 +226,7 @@ struct ObjStream {
     Value     (*next)(SabfState *S, ObjStream *s, int line);  // the next item, or nil at the end (s rooted)
     void      (*close)(ObjStream *s);  // closes fd and frees data; may run during a collection
     void       *data;   // the source's own state
+    Value       keep;   // a value the source needs, marked by the collector (journal.follow: its grep pattern)
 };
 
 #define IS_OBJ(v)      ((v).type == VAL_STRING || (v).type == VAL_BYTES || (v).type == VAL_LIST || \
@@ -380,11 +381,14 @@ ObjNative *define_builtin(SabfState *S, const char *name, NativeFn fn, const cha
 void define_process(SabfState *S);  // process.c: run(), sleep(), env
 void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
+Value json_parse_text(SabfState *S, const char *text, size_t len, const char *what, int line);
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
 void define_args(SabfState *S);     // args.c: the args namespace
 void define_fw(SabfState *S);       // fw.c: the fw namespace
 void define_systemd(SabfState *S);  // systemd.c: the systemd namespace
+void define_journal(SabfState *S);  // journal.c: the journal namespace
+Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
 const char *systemd_unit_name(const char *name, bool glob, char *out);
 void fw_free(SabfState *S);
@@ -410,11 +414,14 @@ Value   call_addr_method(SabfState *S, Value target, const char *name, Value *ar
 bool parse_number_text(const char *text, size_t len, Value *out, char *err, size_t err_size);
 double monotonic_seconds(void);      // time.c: CLOCK_MONOTONIC
 void   sleep_seconds(double seconds);  // process.c: flushes stdout, then sleeps (0 to 1e9 seconds)
+int    spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line);  // process.c
 // re.c: patterns and matches
 bool  re_attribute(SabfState *S, Value object, const char *name, Value *out);
 Value call_re_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                      const char *const *kwnames, int kwcount, int line);
 Value re_match_index(SabfState *S, Value match, Value index, int line);  // m[g]; both rooted
+Value re_pattern(SabfState *S, const char *fname, Value v, int line);     // a string or pattern, compiled
+bool  re_found(SabfState *S, const char *fname, Value pattern, Value text, int line);  // search; both rooted
 void  format_regex(SabfState *S, Value v);                               // appends to S->scratch
 // time.c: the time namespace and Time values
 void  define_time(SabfState *S);
@@ -451,6 +458,8 @@ void guard_sys(SabfState *S, const char *item, const char *what, int line);  // 
 void guard_netcfg(SabfState *S, const char *link, int line);  // --allow-netcfg=link (NULL: needs all)
 void guard_systemd(SabfState *S, const char *unit, int line);  // --allow-systemd=unit (NULL: needs all)
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
+bool guard_sys_allowed(SabfState *S, const char *item);  // whether guard_sys would let item through
+bool find_program(const char *name, const char *path_var, char *out);  // execvp's lookup; out: PATH_MAX
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
 void audit_arg_value(SabfState *S, Value v);

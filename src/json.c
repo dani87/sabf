@@ -295,6 +295,11 @@ static Value parse_text(SabfState *S, const char *text, size_t len, const char *
     return v;
 }
 
+// For other built-ins reading JSON (journal.c); what names the source in errors
+Value json_parse_text(SabfState *S, const char *text, size_t len, const char *what, int line) {
+    return parse_text(S, text, len, what, line);
+}
+
 // json.parse(text): text is a string, or bytes holding UTF-8.
 static Value json_parse(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "json.parse", argc, 1, 1, line);

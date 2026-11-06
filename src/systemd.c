@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "lang.h"
 #include "dbus.h"
 
@@ -54,6 +55,7 @@ typedef struct {
     char        patterns[LIST_MAX][UNIT_MAX];
     char        states[LIST_MAX][64];
     void       *rows;     // malloc'd while systemd.units() sorts its rows
+    double      started;  // when the job was asked for (realtime seconds), for its journal lines
 } Sd;
 
 typedef Value (*Body)(SabfState *S, Bus *b, Sd *d, int line);
@@ -350,8 +352,8 @@ static void SABF_NORETURN raise_details(SabfState *S, Value details, ErrorKind k
 // CommandError for a job that didn't finish as "done": e.unit, e.job (the job's result: failed, timeout,
 // dependency, canceled, ...) and e.result (the unit's own: exit-code, signal, core-dump, ...; nil if none)
 static void SABF_NORETURN job_failed(SabfState *S, Bus *b, const Sd *d, const char *path, const char *job, int line) {
-    static const char *const names[] = {"unit", "job", "result"};
-    char result[64] = "";
+    static const char *const names[] = {"unit", "job", "result", "journal"};
+    char result[64] = "", own[256];
     int type = type_of(d->unit);
     if (strcmp(job, "failed") == 0 && type >= 0 && type != T_TARGET && type != T_DEVICE && type != T_SLICE)
         get_text(S, b, d, path, ifaces[type], "Result", result, sizeof(result), line);
@@ -359,12 +361,13 @@ static void SABF_NORETURN job_failed(SabfState *S, Bus *b, const Sd *d, const ch
     push(S, make_string(S, d->unit, strlen(d->unit)));
     push(S, make_string(S, job, strlen(job)));
     push(S, text_or_nil(S, result));
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 3, VAL_NAMESPACE);
+    push(S, journal_tail(S, d->unit, d->user, d->started, 10, own, sizeof(own), line));
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 4, VAL_NAMESPACE);
     ns->name = "systemd";
-    ns->count = 3;
+    ns->count = 4;
     ns->extra = 0;
     ns->names = (const char **)names;
-    for (int i = 0; i < 3; ++i) ns->values[i] = S->stack[base + i];
+    for (int i = 0; i < 4; ++i) ns->values[i] = S->stack[base + i];
     S->sp = base;
     Value details;
     details.type = VAL_NAMESPACE;
@@ -375,6 +378,9 @@ static void SABF_NORETURN job_failed(SabfState *S, Bus *b, const Sd *d, const ch
                       : strcmp(job, "canceled") == 0   ? "the job was canceled"
                       : strcmp(job, "invalid") == 0    ? (d->op == RELOAD ? "it isn't active" : "not possible in its state")
                                                        : job;
+    if (own[0])  // what the unit itself said last usually says why
+        raise_details(S, details, ERR_COMMAND, line, "%s(): %s %s failed: %s (last log: %s)", d->fname, verbs[d->op],
+                      d->unit, why, own);
     raise_details(S, details, ERR_COMMAND, line, "%s(): %s %s failed: %s", d->fname, verbs[d->op], d->unit, why);
 }
 
@@ -399,6 +405,9 @@ static void run_job(SabfState *S, Bus *b, Sd *d, int op, const char *path, int l
     DbusReply r;
     int err = bus_subscribe(b);
     if (err) io_fail(S, d, err, line);
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    d->started = (double)now.tv_sec + now.tv_nsec / 1e9;
     check(S, d, bus_call(b, ROOT, MANAGER, job_methods[op], &r, "ss", d->unit, "replace"), &r, "o", line);
     const char *p;
     char job[PATH_MAX_], result[32];

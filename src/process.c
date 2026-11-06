@@ -323,6 +323,56 @@ static bool make_pipe(int fds[2]) {
     return true;
 }
 
+// Starts program (a full path, found by the caller) for a built-in that reads its output itself (journal.c's
+// journalctl), without run()'s permission check, audit record or dry run: stdin from /dev/null, stdout and
+// stderr to pipes (*out and *err, close-on-exec, the caller's to close), env's variables, in its own process
+// group. Returns its pid, or -1 with errno set (from fork, or from exec in the child).
+int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line) {
+    int base = S->sp, nenv;
+    push(S, env_block(S, make_nil(), &nenv, line));
+    char **envp = malloc(sizeof(char *) * (size_t)(nenv + 1));
+    if (!envp) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    const char *e = AS_STRING(S->stack[base])->chars;
+    for (int i = 0; i < nenv; ++i, e += strlen(e) + 1) envp[i] = (char *)e;
+    envp[nenv] = NULL;
+    // nothing raises from here on
+    int report[2] = {-1, -1}, o[2] = {-1, -1}, r[2] = {-1, -1};
+    pid_t pid = -1;
+    if (make_pipe(report) && make_pipe(o) && make_pipe(r)) {
+        fflush(stdout);
+        fflush(stderr);
+        pid = fork();
+        if (pid == 0) start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp);
+        if (pid > 0) setpgid(pid, pid);  // the child does it too; whichever comes first
+    }
+    int saved = errno;
+    free(envp);
+    S->sp = base;
+    close_fd(&report[1]);
+    close_fd(&o[1]);
+    close_fd(&r[1]);
+    if (pid > 0) {  // the child reports a failure before exec through `report`; on success exec closes it
+        int failure[2];
+        ssize_t got;
+        while ((got = read(report[0], failure, sizeof(failure))) < 0 && errno == EINTR) {}
+        if (got == (ssize_t)sizeof(failure)) {
+            saved = failure[1];
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+            pid = -1;
+        }
+    }
+    close_fd(&report[0]);
+    if (pid <= 0) {
+        close_fd(&o[0]);
+        close_fd(&r[0]);
+        errno = saved;
+        return -1;
+    }
+    *out = o[0];
+    *err = r[0];
+    return (int)pid;
+}
+
 // r.out, r.err, r.code, r.ok, r.cmd: the output is in the buffers at base + 2 and base + 3, the
 // arguments in the bytes at base. For an error's details (error=true): out, err, code (nil if the
 // command didn't finish) and cmd.

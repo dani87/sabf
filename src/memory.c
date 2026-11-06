@@ -246,7 +246,7 @@ static void mark_obj(SabfState *S, Obj *obj) {
     if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
         obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
         obj->type != VAL_DICT && obj->type != VAL_PATTERN && obj->type != VAL_MATCH &&
-        obj->type != VAL_FILE && obj->type != VAL_WINDOW) return;
+        obj->type != VAL_FILE && obj->type != VAL_WINDOW && obj->type != VAL_STREAM) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -378,6 +378,8 @@ void sabf_collect(SabfState *S) {
             mark_value(S, ((ObjFile *)obj)->path);
         } else if (obj->type == VAL_WINDOW) {
             mark_value(S, ((ObjWindow *)obj)->hits);
+        } else if (obj->type == VAL_STREAM) {
+            mark_value(S, ((ObjStream *)obj)->keep);
         } else if (obj->type == VAL_MATCH) {
             mark_value(S, ((ObjMatch *)obj)->string);
             mark_value(S, ((ObjMatch *)obj)->pattern);

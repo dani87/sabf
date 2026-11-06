@@ -1,0 +1,60 @@
+# journal.read and journal.follow with a stand-in journalctl (test/fakebin) that prints its arguments as the
+# first entry's message, then the entries in test/fakebin/entries.json. Each entry is a dict of a few named
+# keys plus every field under "fields"; binary fields are bytes, repeated ones lists.
+env["PATH"] = fs.abspath("test/fakebin") + ":" + env["PATH"]
+
+def called(entries):  # the stand-in's arguments, without the ones it always gets
+    return entries[0]["message"].replace("--output=json --all --quiet --no-pager", "...")
+
+entries = journal.read()
+print(len(entries))  # 5: the arguments, then the four entries (an empty line is skipped)
+for e in entries[1:]:
+    print(e["time"].utc(), e["priority"], e["unit"], e["ident"], e["pid"], e["host"], repr(e["message"]))
+print(entries[1]["boot"], entries[1]["fields"]["_COMM"])
+print(entries[2]["fields"]["TAG"])  # ["a", "b"]: a repeated field
+print(entries[3]["fields"]["MESSAGE"], entries[3]["fields"]["BLOB"], entries[3]["fields"]["MIXED"])  # bytes
+print(entries[4]["fields"]["BIG"], entries[4]["time"].nanosecond)  # nil: journalctl left it out; 1000
+print(sorted(entries[4].keys()))
+
+# the arguments journalctl gets
+print(called(journal.read("nginx")))
+print(called(journal.read(["nginx", "app@*", "backup.timer"])))
+print(called(journal.read("app", user=true)))
+print(called(journal.read(since=time.at(2023, 11, 14, 22, 13, 20, zone="UTC"), until="today")))
+print(called(journal.read(since="2023-11-14 22:00:00", priority="warning")))
+print(called(journal.read(priority=3, boot=true, lines=5)))
+print(called(journal.read(boot=-1)), "|", called(journal.read(boot="0123456789abcdef0123456789abcdef")))
+print(called(journal.read(match={"_PID": 1, "UNIT": ["a.service", "b.service"]})))
+print(called(journal.read(priority="error")), "|", called(journal.read(priority="warn")))
+
+# grep is SABF's re, on the message, and lines= then counts what it lets through
+print([e["message"] for e in journal.read(grep="Address")])
+print([e["message"] for e in journal.read(grep=re.compile("HI$", re.I))])
+print([e["fields"]["__CURSOR"] for e in journal.read(grep="s", lines=2)])  # the last two: c2 c4
+print(journal.read(grep="nothing like this"), journal.read(grep="s", lines=0))
+
+# follow: what's there first (here everything, as the stand-in ignores --lines), then until timeout
+s = journal.follow("nginx", timeout=0.3s)
+print(s.closed)  # false
+print(re.sub(r"@[0-9.]+", "@NOW", called(list(s))))  # ... --follow --since=@NOW: from the moment of the call
+print(s.closed)  # true: ended after 0.3s without an entry
+# lines=: a read finds the first of the last 3 (the stand-in ignores --lines, so c2), following starts there
+s = journal.follow(since=time.at(2023, 11, 14, 22, 13, 20, zone="UTC"), lines=3, timeout=0.3s)
+print(called(list(s)))
+s = journal.follow(priority="err", grep="Address", timeout=0.3s)
+print([e["message"] for e in s])
+# grep and lines: a read finds where the last matching entries start, then following starts there
+s = journal.follow(grep="cursor|Address", lines=1, timeout=0.3s)
+print([e["message"].replace("--output=json --all --quiet --no-pager", "...") for e in s])
+s = journal.follow(timeout=10s)
+for e in s:
+    if e["fields"]["__CURSOR"] == "c2":
+        break
+s.close()
+print(s.closed, list(s))  # true []
+
+# journalctl failing is a CommandError with the last line it wrote
+try:
+    journal.read(match={"FAIL": "1"})
+except CommandError as e:
+    print(e)

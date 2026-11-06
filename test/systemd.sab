@@ -20,6 +20,8 @@ fs.write(d + "sabf-fail.service", "[Service]\nType=oneshot\nExecStart=/bin/false
 fs.write("/run/systemd/system/sabf-reload.service", "[Service]\nExecStart=/bin/sleep infinity\nExecReload=/bin/true\n")
 fs.write(d + "sabf-dep.service", "[Unit]\nRequires=sabf-fail.service\nAfter=sabf-fail.service\n" +
          "[Service]\nExecStart=/bin/sleep infinity\n")
+fs.write(d + "sabf-log.service", "[Service]\nType=oneshot\nExecStart=/bin/sh -c 'echo starting; " +
+         "echo \"bind: Address already in use\" >&2; exit 1'\n")
 print(systemd.daemon_reload())  # nil
 
 # reading
@@ -56,7 +58,7 @@ try:
     systemd.start("sabf-fail")
 except CommandError as e:
     print(e)
-    print(e.unit, e.job, e.result)
+    print(e.unit, e.job, e.result, len(e.journal) > 0)
 print(state("sabf-fail"))  # failed
 check(lambda: systemd.stop("sabf-fail"))  # false: failed is stopped
 check(lambda: systemd.restart("sabf-fail"))  # CommandError
@@ -66,6 +68,12 @@ except CommandError as e:
     print(e)
     print(e.unit, e.job, e.result)
 print(state("sabf-dep"))  # inactive dead static
+# what the unit logged: its last line in the message, its latest messages (systemd's too) in e.journal
+try:
+    systemd.start("sabf-log")
+except CommandError as e:
+    print(e)
+    print([m for m in e.journal if not m.startswith("sabf-log.service")])
 check(lambda: systemd.start("nope"))  # CommandError: not found
 check(lambda: systemd.stop("nope"))  # CommandError: not found
 
@@ -110,6 +118,7 @@ for name in ["sabf-ok", "sabf-reload"]:
 fs.rm(d + "sabf-ok.service")
 fs.rm(d + "sabf-fail.service")
 fs.rm(d + "sabf-dep.service")
+fs.rm(d + "sabf-log.service")
 fs.rm("/run/systemd/system/sabf-reload.service")
 systemd.daemon_reload()
 run("systemctl", "reset-failed")

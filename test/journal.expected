@@ -1,0 +1,13 @@
+nil
+"hello from sabf" 6 journal.sab true true 32
+"line one\nline two" 4 journal.sab true true 32
+42 ["a", "b"] journal.sab b"\x00\xff"
+300000 true true
+[4]
+["line one\nline two"]
+[4, 7]
+3 []
+2
+[7, "followed"]
+["followed"]
+[]

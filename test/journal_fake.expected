@@ -1,0 +1,31 @@
+5
+2023-11-14T22:13:21Z 6 nginx.service systemd 1 web1 "Started nginx.service - A web server."
+2023-11-14T22:13:22.500Z 3 nginx.service nginx 812 web1 "bind() to 0.0.0.0:80 failed (98: Address already in use)"
+2023-11-14T22:13:23Z nil nil nil nil nil "hi�\ntwo"
+2023-11-14T22:13:24.000001Z nil app.service app 4242 nil "user unit says hi"
+0123456789abcdef0123456789abcdef systemd
+["a", "b"]
+b"hi\xff\ntwo" b"\x00\x01\x02" ["x", b"\xff"]
+nil 1000
+["boot", "fields", "host", "ident", "message", "pid", "priority", "time", "unit"]
+... --unit=nginx.service
+... --unit=nginx.service --unit=app@* --unit=backup.timer
+... --user --user-unit=app.service
+... --since=@1700000000.000000 --until=today
+... --since=2023-11-14 22:00:00 --priority=4
+... --priority=3 --boot --lines=5
+... --boot=-1 | ... --boot=0123456789abcdef0123456789abcdef
+... _PID=1 UNIT=a.service UNIT=b.service
+... --priority=3 | ... --priority=4
+["bind() to 0.0.0.0:80 failed (98: Address already in use)"]
+["user unit says hi"]
+["c2", "c4"]
+[] []
+false
+... --unit=nginx.service --follow --since=@NOW
+true
+... --follow --cursor=c2
+["bind() to 0.0.0.0:80 failed (98: Address already in use)"]
+["... --follow --cursor=c2", "bind() to 0.0.0.0:80 failed (98: Address already in use)"]
+true []
+journal.read(): journalctl: Failed to add match 'FAIL=1': Invalid argument

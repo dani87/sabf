@@ -1,0 +1,37 @@
+# needs: systemd
+# journal.send writes entries to journald's socket; journal.read and journal.follow read them back through
+# journalctl. (Runs as root in a throwaway systemd container.)
+tag = "sabf-" + str(time.now().unix) + "-" + str(int(time.monotonic() * 1000))
+mine = {"SABF_TEST": tag}
+
+print(journal.send("hello from sabf", fields={"SABF_TEST": tag, "ORDER_ID": 42, "LIST": ["a", "b"]}))  # nil
+journal.send("line one\nline two", priority="warning", fields={"SABF_TEST": tag, "BIN": b"\x00\xff"})
+journal.send("x" * 300000, priority=7, fields={"SABF_TEST": tag})  # too big for a datagram: through a memfd
+wait_for(lambda: len(journal.read(match=mine)) == 3, timeout=10s, interval=0.1s, what="the entries")
+
+entries = journal.read(match=mine)
+for e in entries[:2]:
+    print(repr(e["message"]), e["priority"], e["ident"], e["pid"] > 0, e["host"] != nil, len(e["boot"]))
+f = entries[0]["fields"]
+print(f["ORDER_ID"], f["LIST"], f["SYSLOG_IDENTIFIER"], entries[1]["fields"]["BIN"])
+print(len(entries[2]["message"]), entries[2]["time"] >= entries[0]["time"], entries[0]["time"] <= time.now())
+print([e["priority"] for e in journal.read(match=mine, priority="warning")])  # [4]
+print([e["message"] for e in journal.read(match=mine, grep="^line")])
+print([e["priority"] for e in journal.read(match=mine, lines=2)])  # [4, 7]
+print(len(journal.read(match=mine, since=1m, boot=true)), journal.read(match=mine, since=time.now() + 60))
+print(len(journal.read(match={"SABF_TEST": tag, "PRIORITY": ["4", "7"]})))  # 2: either value
+
+# follow: what's there (lines=1) first, then what comes
+s = journal.follow(match=mine, lines=1, timeout=10s)
+journal.send("followed", fields=mine)
+got = []
+for e in s:
+    got.append(e["priority"] if e["priority"] == 7 else e["message"])
+    if len(got) == 2:
+        break
+s.close()
+print(got)  # [7, "followed"]
+s = journal.follow(match=mine, grep="^(hello|followed)", lines=1, timeout=1s)
+print([e["message"] for e in s])  # ["followed"]: the last match, then nothing for a second
+s = journal.follow(match=mine, timeout=0.5s)
+print(list(s))  # []: only what comes from now on
