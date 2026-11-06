@@ -260,6 +260,7 @@ struct ObjStream {
 #define FRAMES_MAX     1000   // function call depth
 #define ERROR_MAX      1024
 #define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
+#define TEMPLATE_BUILTINS 22  // the built-ins templates see (template.c)
 
 typedef struct ArenaBlock ArenaBlock;
 typedef struct PoolPage PoolPage;
@@ -329,6 +330,8 @@ struct SabfState {
     Value    args;            // sys.args, set by sabf_set_args()
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
+    Value    template_builtins[TEMPLATE_BUILTINS];  // what templates see of the built-ins (template.c)
+    struct Template **templates;       // parsed templates by text (template.c; in the arena)
     int      re_cache_next;
     Value   *constants;               // string and bytes literals, made once each (GC roots)
     int      constant_count, constant_capacity;
@@ -398,6 +401,9 @@ void define_args(SabfState *S);     // args.c: the args namespace
 void define_fw(SabfState *S);       // fw.c: the fw namespace
 void define_systemd(SabfState *S);  // systemd.c: the systemd namespace
 void define_journal(SabfState *S);  // journal.c: the journal namespace
+void unified_diff(SabfState *S, const char *from, const char *to, const char *a, size_t alen, const char *b,
+                  size_t blen);     // diff.c: appends to S->scratch; nothing if a and b are the same
+void define_template(SabfState *S); // template.c: the template namespace (after the built-ins it shows)
 Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
 const char *systemd_unit_name(const char *name, bool glob, char *out);
@@ -424,6 +430,7 @@ Value   call_addr_method(SabfState *S, Value target, const char *name, Value *ar
 bool parse_number_text(const char *text, size_t len, Value *out, char *err, size_t err_size);
 double monotonic_seconds(void);      // time.c: CLOCK_MONOTONIC
 void   sleep_seconds(double seconds);  // process.c: flushes stdout, then sleeps (0 to 1e9 seconds)
+Value  run_list(SabfState *S, Value cmd, int line);  // process.c: run(cmd) with the defaults; cmd rooted
 int    spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line);  // process.c
 // re.c: patterns and matches
 bool  re_attribute(SabfState *S, Value object, const char *name, Value *out);
@@ -580,6 +587,7 @@ typedef struct {
     int      fd;            // -1: none open
     bool     exists;        // the target was there: its owner is kept (as root)
     unsigned mode, uid, gid;
+    bool     chown;         // set uid and gid even when not root ((unsigned)-1: leave that one)
     char     target[4096];  // the path, or where its symlink points
     char     tmp[4096 + 32];
 } FsAtomic;

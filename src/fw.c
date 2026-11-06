@@ -3280,103 +3280,6 @@ static bool same_table(Ctx *C, int a, int b) {
     return alen == blen && memcmp(x, y, alen) == 0;
 }
 
-// ---- unified diffs ----
-
-typedef struct {
-    const char *p;
-    int         n;
-} Line;
-
-static Line *split_lines(Ctx *C, const char *text, size_t len, int *count) {
-    int n = 0;
-    for (size_t i = 0; i < len; ++i) n += text[i] == '\n';
-    Line *lines = pool_alloc(C, sizeof(Line) * (size_t)(n + 1));
-    n = 0;
-    for (size_t i = 0, start = 0; i < len; ++i)
-        if (text[i] == '\n') {
-            lines[n].p = text + start;
-            lines[n++].n = (int)(i - start + 1);
-            start = i + 1;
-        }
-    *count = n;
-    return lines;
-}
-
-static bool same_line(const Line *a, const Line *b) {
-    return a->n == b->n && memcmp(a->p, b->p, (size_t)a->n) == 0;
-}
-
-typedef struct {
-    char op;     // ' ', '-' or '+'
-    int  ai, bi; // the line in a and b this is, or comes before
-} Op;
-
-static const char *diff_range(char *buf, int start, int len) {  // as Python's difflib writes it
-    if (len == 1) snprintf(buf, 32, "%d", start + 1);
-    else snprintf(buf, 32, "%d,%d", len ? start + 1 : start, len);
-    return buf;
-}
-
-// Appends to the scratch buffer a unified diff from a to b with 3 lines of context, if they differ
-static void unified(Ctx *C, const char *label, const char *a, size_t alen, const char *b, size_t blen) {
-    int na, nb;
-    Line *A = split_lines(C, a, alen, &na), *B = split_lines(C, b, blen, &nb);
-    int pre = 0, suf = 0;
-    while (pre < na && pre < nb && same_line(&A[pre], &B[pre])) pre++;
-    while (suf < na - pre && suf < nb - pre && same_line(&A[na - 1 - suf], &B[nb - 1 - suf])) suf++;
-    int n = na - pre - suf, m = nb - pre - suf;
-    if (n == 0 && m == 0) return;
-    Op *ops = pool_alloc(C, sizeof(Op) * (size_t)(na + nb + 1));
-    int nops = 0;
-    for (int i = 0; i < pre; ++i) ops[nops++] = (Op){' ', i, i};
-    if ((double)(n + 1) * (m + 1) <= 4e6) {  // the longest common subsequence of the middle
-        int *L = pool_alloc(C, sizeof(int) * (size_t)(n + 1) * (size_t)(m + 1));
-#define AT(i, j) L[(size_t)(i) * (size_t)(m + 1) + (size_t)(j)]
-        for (int i = n; i >= 0; --i)
-            for (int j = m; j >= 0; --j)
-                AT(i, j) = i == n || j == m ? 0
-                         : same_line(&A[pre + i], &B[pre + j]) ? AT(i + 1, j + 1) + 1
-                         : AT(i + 1, j) > AT(i, j + 1) ? AT(i + 1, j) : AT(i, j + 1);
-        int i = 0, j = 0;
-        while (i < n || j < m) {
-            if (i < n && j < m && same_line(&A[pre + i], &B[pre + j])) ops[nops++] = (Op){' ', pre + i++, pre + j++};
-            else if (i < n && (j == m || AT(i + 1, j) >= AT(i, j + 1))) ops[nops++] = (Op){'-', pre + i++, pre + j};
-            else ops[nops++] = (Op){'+', pre + i, pre + j++};
-        }
-#undef AT
-    } else {  // too large to compare line by line: all of the middle changed
-        for (int i = 0; i < n; ++i) ops[nops++] = (Op){'-', pre + i, pre};
-        for (int j = 0; j < m; ++j) ops[nops++] = (Op){'+', pre + n, pre + j};
-    }
-    for (int i = 0; i < suf; ++i) ops[nops++] = (Op){' ', na - suf + i, nb - suf + i};
-    SabfState *S = C->S;
-    outf(S, "--- %s (live)\n+++ %s (wanted)\n", label, label);
-    for (int i = 0; i < nops;) {
-        if (ops[i].op == ' ') {
-            i++;
-            continue;
-        }
-        int start = i > 3 ? i - 3 : 0, last = i;
-        for (int j = i; j < nops; ++j) {
-            if (ops[j].op != ' ') last = j;
-            else if (j - last > 6) break;
-        }
-        int stop = last + 4 < nops ? last + 4 : nops, ca = 0, cb = 0;
-        for (int k = start; k < stop; ++k) {
-            ca += ops[k].op != '+';
-            cb += ops[k].op != '-';
-        }
-        char r1[32], r2[32];
-        outf(S, "@@ -%s +%s @@\n", diff_range(r1, ops[start].ai, ca), diff_range(r2, ops[start].bi, cb));
-        for (int k = start; k < stop; ++k) {
-            const Line *l = ops[k].op == '+' ? &B[ops[k].bi] : &A[ops[k].ai];
-            scratch_append(S, &ops[k].op, 1);
-            scratch_append(S, l->p, (size_t)l->n);
-        }
-        i = stop;
-    }
-}
-
 // fw.apply(tables, mode="tables", keep=nil, takeover=false): replaces the given tables in one
 // atomic transaction, if they differ from what's live. mode="ruleset" also deletes every other
 // table except those matching keep. Returns whether anything changed.
@@ -3888,10 +3791,12 @@ static Value fw_diff(SabfState *S, int argc, Value *args, int line) {
     scratch_reset(S);
     for (int i = 0; i < total; ++i) {
         if (i >= nwant && F->tables[i].live >= 0 && !F->live[F->tables[i].live].remove) continue;  // a wanted table's twin
-        char label[300];
-        snprintf(label, sizeof(label), "%s %.*s", family_name(F->tables[i].family), (int)F->tables[i].name_len,
+        char from[300], to[300];
+        snprintf(from, sizeof(from), "%s %.*s (live)", family_name(F->tables[i].family), (int)F->tables[i].name_len,
                  F->tables[i].name);
-        unified(&C, label, texts[2 * i], lens[2 * i], texts[2 * i + 1], lens[2 * i + 1]);
+        snprintf(to, sizeof(to), "%s %.*s (wanted)", family_name(F->tables[i].family), (int)F->tables[i].name_len,
+                 F->tables[i].name);
+        unified_diff(S, from, to, texts[2 * i], lens[2 * i], texts[2 * i + 1], lens[2 * i + 1]);
     }
     return make_string(S, S->scratch, S->scratch_len);
 }

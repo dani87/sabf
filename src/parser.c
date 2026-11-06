@@ -36,7 +36,7 @@ typedef struct {
     int        depth;
     int        loop_depth;      // for "'break' outside loop"
     int        function_depth;  // for "'return' outside function"
-    bool       field;           // parsing the expression of an f-string field
+    const char *field;          // parsing an f-string field or template tag: what its end is called
 } Parser;
 
 static Expr *parse_expression(Parser *P);
@@ -75,7 +75,7 @@ static void SABF_NORETURN unexpected(Parser *P, const char *expected) {
     char found[32];
     describe(P->current, found, sizeof(found));
     if (P->field && (P->current.type == TOK_NEWLINE || P->current.type == TOK_EOF))
-        snprintf(found, sizeof(found), "end of f-string field");
+        snprintf(found, sizeof(found), "%s", P->field);
     if (expected)
         sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expected %s but found %s", expected, found);
     sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Unexpected %s", found);
@@ -239,7 +239,7 @@ static Expr *parse_field_expression(Parser *P, const char *start, const char *en
     memset(&sub, 0, sizeof(sub));
     sub.S = P->S;
     sub.depth = P->depth;  // nested f-strings count toward the nesting limit
-    sub.field = true;
+    sub.field = "end of f-string field";
     lexer_init(&sub.lexer, P->S, text);
     sub.lexer.line = line;
     sub.lexer.field = true;
@@ -1239,6 +1239,33 @@ static Stmt *parse_statement(Parser *P) {
                        P->current.length, P->current.start);
         default:           return parse_simple_statement(P);
     }
+}
+
+// What's inside a template tag (template.c), with lines counted from `line`: kind 'e' is an expression,
+// 'f' is `target in expression` (for) and 's' is `target = expression` (set), which store the target
+// in *target. The text is copied into the arena.
+Expr *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target) {
+    Parser sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.S = S;
+    sub.field = "end of the tag";
+    char *text = copy_text(&sub, start, (size_t)(end - start));
+    lexer_init(&sub.lexer, S, text);
+    sub.lexer.line = line;
+    sub.lexer.field = true;
+    sub.lexer.at_line_start = false;
+    advance(&sub);
+    advance(&sub);
+    if (kind != 'e') {
+        Expr *t = parse_expression_list(&sub, parse_target(&sub), parse_target);
+        check_target(&sub, t, t->line);
+        if (kind == 'f') expect(&sub, TOK_IN, "'in'");
+        else expect(&sub, TOK_ASSIGN, "'='");
+        *target = t;
+    }
+    Expr *e = parse_expression(&sub);
+    if (!check(&sub, TOK_NEWLINE) && !check(&sub, TOK_EOF)) unexpected(&sub, "the end of the tag");
+    return e;
 }
 
 Program *parse_program(SabfState *S, const char *source) {

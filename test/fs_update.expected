@@ -1,0 +1,66 @@
+true true
+false
+true true
+false
+["app.conf"]
+true 640 true
+false
+true 640
+false
+true
+true port=84
+true true
+true
+fs.update(): the new TMP/app.conf didn't pass validation: "grep -q '^port=[0-9]*$' {}" failed with exit code 1
+1
+port=85
+true
+["app.conf", "link.conf"]
+true true
+2 ["port=86\n", "port=87\n"]
+true
+false 2
+true 0
+""
+--- a
++++ b
+@@ -1,3 +1,4 @@
+ a
+-b
++B
+ c
++d
+--- old
++++ new
+@@ -1,6 +1,6 @@
+ 1
+ 2
+-3
++X
+ 4
+ 5
+ 6
+@@ -8,5 +8,5 @@
+ 8
+ 9
+ 10
+-11
++Y
+ 12
+--- a
++++ b
+@@ -0,0 +1 @@
++new
+\ No newline at end of file
+TypeError: fs.update() data must be a string or bytes, not int
+TypeError: fs.update() mode must be an int, like 0o644
+ValueError: Unknown user "no-such-user-here"
+TypeError: fs.update() group must be a name or an id, not list
+TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
+TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
+IsADirectoryError: TMP: Is a directory
+FileNotFoundError: TMP/no/such/dir: No such file or directory
+CommandError: fs.update(): the new TMP/app.conf didn't pass validation: Command not found: "no-such-command-here {}"
+TypeError: fs.diff() compares two strings, not int
+TypeError: fs.diff() from_name must be a string without line breaks
+port=88

@@ -1,0 +1,15 @@
+# flags: --dry-run
+# fs.update under --dry-run: says what would change, with a diff on stderr, and changes nothing
+tmp = "/tmp/sabf-fs-update-dry-run"
+run("mkdir", "-p", tmp, readonly=true)
+p = fs.join(tmp, "app.conf")
+run("sh", "-c", "printf 'a\\nb\\nc\\n' > \"$0\"", p, readonly=true)
+print(fs.update(p, "a\nB\nc\n"))                        # true
+print(fs.update(p, "a\nb\nc\n"))                        # false: unchanged (recorded, but not as a dry run)
+print(fs.update(fs.join(tmp, "new.conf"), "x=1\n"))     # true
+print(fs.update(p, b"\x00\x01"))                        # true: Binary files ... differ
+print(fs.update(p, "a\nb\nc\n", mode=0o600))            # true: the mode alone
+print(fs.update(p, "z\n", validate=["false", "{}"]))    # true: validate= isn't run
+print(fs.read(p), end="")                               # a / b / c
+print(fs.exists(fs.join(tmp, "new.conf")))              # false
+run("rm", "-r", tmp, readonly=true)

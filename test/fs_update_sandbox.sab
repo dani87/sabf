@@ -1,0 +1,8 @@
+# flags: --allow-read=test --allow-run=true
+# fs.update needs write permission (reading the old content to compare is part of it), and validate= needs run.
+try:
+    fs.update("test/fs_update_sandbox.sab", "x", validate=["true", "{}"])
+except NotAllowedError as e:
+    print(e)  # Not allowed to write test/fs_update_sandbox.sab (see --allow-write)
+print(fs.diff("a\n", "b\n"), end="")  # --- a / +++ b / @@ -1 +1 @@ / -a / +b: nothing to allow
+template.file("README.md")  # NotAllowedError: Not allowed to read README.md (see --allow-read) on line 8

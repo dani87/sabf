@@ -13,12 +13,14 @@
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "lang.h"
@@ -125,8 +127,15 @@ static const char *base_name(const char *path) {
 // ---- reading ----
 
 // Reads a whole file into a bytes buffer pushed onto the stack; *used is how much is filled.
+static ObjString *read_whole(SabfState *S, const char *path, size_t *used, int line);
+
 ObjString *fs_read_file(SabfState *S, const char *path, size_t *used, int line) {
     guard_read(S, path, true, line);
+    return read_whole(S, path, used, line);
+}
+
+// The file's bytes, without a permission check; pushes the buffer
+static ObjString *read_whole(SabfState *S, const char *path, size_t *used, int line) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) os_error(S, line, errno, "%s", path);
     struct stat st;
@@ -261,6 +270,7 @@ void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int l
     a->mode = mode >= 0 ? (unsigned)mode : a->exists ? (unsigned)(st.st_mode & 07777) : 0666 & ~(unsigned)current_umask();
     a->uid = a->exists ? (unsigned)st.st_uid : 0;
     a->gid = a->exists ? (unsigned)st.st_gid : 0;
+    a->chown = false;
 
     const char *base = base_name(a->target);
     int n = snprintf(a->tmp, sizeof(a->tmp), "%.*s.%s.sabf-XXXXXX", (int)(base - a->target), a->target, base);
@@ -287,7 +297,8 @@ void fs_atomic_abort(FsAtomic *a) {
 void fs_atomic_commit(SabfState *S, FsAtomic *a, const char *path, int line) {
     int err = 0;
     if (fchmod(a->fd, (mode_t)a->mode) != 0) err = errno;
-    if (!err && a->exists && geteuid() == 0 && fchown(a->fd, (uid_t)a->uid, (gid_t)a->gid) != 0) err = errno;
+    if (!err && (a->chown || (a->exists && geteuid() == 0)) && fchown(a->fd, (uid_t)a->uid, (gid_t)a->gid) != 0)
+        err = errno;
     if (!err && fsync(a->fd) != 0) err = errno;
     if (close(a->fd) != 0 && !err) err = errno;
     a->fd = -1;
@@ -355,6 +366,228 @@ static Value fs_append(SabfState *S, int argc, Value *args, int line) {
     if (dry_run_skip(S)) return make_nil();
     write_plain(S, path, data, -1, true, line);
     return change_done(S);
+}
+
+// ---- fs.update and fs.diff ----
+
+static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mode, int line);
+static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int line);
+
+// The diff fs.update shows under --dry-run, to stderr
+static void show_diff(SabfState *S, const char *path, bool exists, const char *old, size_t oldlen, ObjString *data) {
+    char from[PATH_MAX + 16], to[PATH_MAX + 16];
+    snprintf(from, sizeof(from), "%s", exists ? path : "/dev/null");
+    snprintf(to, sizeof(to), "%s (new)", path);
+    scratch_reset(S);
+    if (memchr(old, '\0', oldlen) || memchr(data->chars, '\0', data->len) || !utf8_valid(old, oldlen, NULL) ||
+        !utf8_valid(data->chars, data->len, NULL)) {
+        fprintf(stderr, "Binary files %s and %s differ\n", from, to);
+        return;
+    }
+    unified_diff(S, from, to, old, oldlen, data->chars, data->len);
+    fflush(stdout);
+    fwrite(S->scratch, 1, S->scratch_len, stderr);
+}
+
+// Keeps the old file as <target>.<local time>.bak (.1.bak, .2.bak, ... if taken): a hard link, so the
+// rename that follows leaves it the old content, or a copy where links aren't possible.
+static void make_backup(SabfState *S, const char *target, int line) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char stamp[32], path[PATH_MAX];
+    strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%S", &tm);
+    for (int i = 0;; ++i) {
+        int n = i ? snprintf(path, sizeof(path), "%s.%s.%d.bak", target, stamp, i)
+                  : snprintf(path, sizeof(path), "%s.%s.bak", target, stamp);
+        if (n < 0 || (size_t)n >= sizeof(path)) os_error(S, line, ENAMETOOLONG, "%s", target);
+        guard_write(S, path, false, line);
+        if (link(target, path) == 0) return;
+        if (errno == EEXIST) continue;
+        struct stat st;
+        if (errno != EPERM && errno != EXDEV && errno != EMLINK && errno != ENOTSUP && errno != EOPNOTSUPP)
+            os_error(S, line, errno, "%s", path);
+        if (lstat(path, &st) == 0) continue;
+        if (stat(target, &st) != 0) os_error(S, line, errno, "%s", target);
+        copy_file(S, target, path, st.st_mode, line);
+        return;
+    }
+}
+
+// fs.update's validate=: the command with "{}" in its arguments replaced by the temporary file's path
+static Value validate_command(SabfState *S, Value cmd, const char *tmp) {
+    ObjList *items = AS_LIST(cmd);
+    int base = S->sp;
+    push(S, new_list(S, items->count));
+    for (int i = 0; i < items->count; ++i) {
+        Value v = items->items[i];
+        if (v.type == VAL_STRING && strstr(AS_STRING(v)->chars, "{}")) {
+            scratch_reset(S);
+            const char *p = AS_STRING(v)->chars, *hit;
+            while ((hit = strstr(p, "{}"))) {
+                scratch_append(S, p, (size_t)(hit - p));
+                scratch_append(S, tmp, strlen(tmp));
+                p = hit + 2;
+            }
+            scratch_append(S, p, strlen(p));
+            v = make_string(S, S->scratch, S->scratch_len);
+        }
+        push(S, v);
+        list_append(S, AS_LIST(S->stack[base]), v);
+        pop(S, 1);
+    }
+    return S->stack[base];  // left on the stack
+}
+
+static void update_record(SabfState *S, Value path, const char *changes, int line) {
+    audit_begin(S, "fs.update", line);
+    audit_arg_value(S, path);
+    for (const char *c = changes; *c; c += strlen(c) + 1) audit_arg(S, c, strlen(c));
+}
+
+static const char *const update_params[] = {NULL, NULL, "mode", "owner", "group", "validate", "backup"};
+
+// fs.update(path, data, mode=nil, owner=nil, group=nil, validate=nil, backup=false): writes data atomically
+// (as fs.write), but only if the file's content, mode or owner differ; returns whether anything changed.
+// validate=[cmd, ..., "{}", ...] runs on the new content first, "{}" being its temporary file, and a
+// failure leaves the file as it was. backup=true keeps the old file (make_backup). Under --dry-run it
+// prints the diff to stderr.
+static Value fs_update(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.update", argc, 2, 7, line);
+    const char *path = fs_path_arg(S, "fs.update", args[0], line);
+    ObjString *data = data_arg(S, "fs.update", args[1], line);
+    Value none = make_nil();
+    int mode = fs_mode_arg(S, "fs.update", argc > 2 ? args[2] : none, -1, line);
+    unsigned uid = owner_id(S, "fs.update", argc > 3 ? args[3] : none, 0, line);
+    unsigned gid = owner_id(S, "fs.update", argc > 4 ? args[4] : none, 1, line);
+    Value validate = argc > 5 ? args[5] : none;
+    bool backup = argc > 6 && is_truthy(args[6]);
+    if (validate.type != VAL_NIL) {
+        bool marked = false;
+        if (validate.type == VAL_LIST)
+            for (int i = 0; i < AS_LIST(validate)->count; ++i) {
+                Value v = AS_LIST(validate)->items[i];
+                marked |= v.type == VAL_STRING && strstr(AS_STRING(v)->chars, "{}") != NULL;
+            }
+        if (validate.type != VAL_LIST || !marked)
+            sabf_raise(S, ERR_TYPE, line, "fs.update() validate must be a command list with \"{}\" for the new file, "
+                       "like [\"nginx\", \"-t\", \"-c\", \"{}\"]");
+    }
+
+    int base = S->sp;
+    char changes[64] = "";  // NUL-separated, for the audit record
+    size_t clen = 0;
+    update_record(S, args[0], changes, line);
+    guard_write(S, path, true, line);
+    struct stat st;
+    bool exists = stat(path, &st) == 0;
+    if (!exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
+    if (exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
+    size_t oldlen = 0;
+    const char *old = "";
+    if (exists) old = read_whole(S, path, &oldlen, line)->chars;  // pushed
+    bool content = !exists || oldlen != data->len || memcmp(old, data->chars, oldlen) != 0;
+    bool chmod_ = exists && mode >= 0 && (unsigned)(st.st_mode & 07777) != (unsigned)mode;
+    bool chown_ = exists && ((uid != (unsigned)-1 && uid != st.st_uid) || (gid != (unsigned)-1 && gid != st.st_gid));
+    const char *names[3] = {content ? (exists ? "content" : "new") : NULL, chmod_ ? "mode" : NULL,
+                            chown_ ? "owner" : NULL};
+    for (int i = 0; i < 3; ++i)
+        if (names[i]) {
+            memcpy(changes + clen, names[i], strlen(names[i]) + 1);
+            clen += strlen(names[i]) + 1;
+            audit_arg(S, names[i], strlen(names[i]));
+        }
+    if (!content && !chmod_ && !chown_) {
+        audit_arg(S, "unchanged", 9);
+        audit_end(S, AUDIT_NO_CODE);
+        S->sp = base;
+        return make_bool(false);
+    }
+    if (dry_run_skip(S)) {
+        if (content) show_diff(S, path, exists, old, oldlen, data);
+        S->sp = base;
+        return make_bool(true);
+    }
+
+    if (!content) {  // only the mode or owner
+        if (chmod_ && chmod(path, (mode_t)mode) != 0) os_error(S, line, errno, "%s", path);
+        if (chown_ && chown(path, (uid_t)uid, (gid_t)gid) != 0) os_error(S, line, errno, "%s", path);
+        audit_end(S, AUDIT_NO_CODE);
+        S->sp = base;
+        return make_bool(true);
+    }
+    FsAtomic *a = malloc(sizeof(FsAtomic));  // freed (and the temporary file removed) on any error
+    if (!a) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    a->fd = -1;
+    jmp_buf on_error, *outer = S->error_jmp;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
+        fs_atomic_abort(a);
+        free(a);
+        sabf_rethrow(S);
+    }
+    fs_atomic_open(S, path, mode, a, line);
+    int err = fs_atomic_write(a, data->chars, data->len);
+    if (err) os_error(S, line, err, "%s", path);
+    if (uid != (unsigned)-1 || gid != (unsigned)-1) {
+        a->chown = true;
+        if (uid != (unsigned)-1) a->uid = uid;
+        else if (!a->exists) a->uid = (unsigned)-1;
+        if (gid != (unsigned)-1) a->gid = gid;
+        else if (!a->exists) a->gid = (unsigned)-1;
+    }
+    if (validate.type != VAL_NIL) {
+        if (fsync(a->fd) != 0) os_error(S, line, errno, "%s", path);
+        int top = S->sp;
+        Value cmd = validate_command(S, validate, a->tmp);
+        jmp_buf on_fail;
+        S->error_jmp = &on_fail;
+        if (setjmp(on_fail) != 0) {  // say which file failed; the command names only the temporary one
+            S->error_jmp = &on_error;
+            if (!S->exiting && (S->err_kind == S->kinds[ERR_COMMAND] || S->err_kind == S->kinds[ERR_TIMEOUT])) {
+                // the temporary file's name is shown as {}, as in validate=
+                char msg[ERROR_MAX], *at = strstr(S->err_message, a->tmp);
+                if (at) memmove(at + 2, at + strlen(a->tmp), strlen(at + strlen(a->tmp)) + 1), memcpy(at, "{}", 2);
+                snprintf(msg, sizeof(msg), "fs.update(): the new %.200s didn't pass validation: %.700s", path,
+                         S->err_message);
+                memcpy(S->err_message, msg, sizeof(msg));
+            }
+            sabf_rethrow(S);
+        }
+        run_list(S, cmd, line);  // its own audit record, so this one starts again
+        S->error_jmp = &on_error;
+        S->sp = top;
+        update_record(S, args[0], changes, line);
+    }
+    if (backup && a->exists) make_backup(S, a->target, line);
+    fs_atomic_commit(S, a, path, line);
+    S->error_jmp = outer;
+    free(a);
+    audit_end(S, AUDIT_NO_CODE);
+    S->sp = base;
+    return make_bool(true);
+}
+
+static const char *const diff_params[] = {NULL, NULL, "from_name", "to_name"};
+
+// fs.diff(a, b, from_name="a", to_name="b"): a unified diff of two texts, "" if they're the same
+static Value fs_diff(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "fs.diff", argc, 2, 4, line);
+    const char *label[2] = {"a", "b"};
+    for (int i = 0; i < 2; ++i) {
+        if (args[i].type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "fs.diff() compares two strings, not %s", value_type_to_string(args[i].type));
+        Value name = argc > 2 + i ? args[2 + i] : make_nil();
+        if (name.type == VAL_NIL) continue;
+        if (name.type != VAL_STRING || strchr(AS_STRING(name)->chars, '\n'))
+            sabf_raise(S, ERR_TYPE, line, "fs.diff() %s must be a string without line breaks", diff_params[2 + i]);
+        label[i] = AS_STRING(name)->chars;
+    }
+    scratch_reset(S);
+    unified_diff(S, label[0], label[1], AS_STRING(args[0])->chars, AS_STRING(args[0])->len, AS_STRING(args[1])->chars,
+                 AS_STRING(args[1])->len);
+    return make_string(S, S->scratch, S->scratch_len);
 }
 
 // ---- questions about paths ----
@@ -911,35 +1144,33 @@ static Value fs_chmod(SabfState *S, int argc, Value *args, int line) {
 
 static const char *const chown_params[] = {NULL, "user", "group"};
 
+// A user (i == 0) or group (i == 1) given by name or id; nil gives -1 (unchanged)
+static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int line) {
+    if (v.type == VAL_NIL) return (unsigned)-1;
+    if (v.type == VAL_INT) {
+        if (v.as.i < 0 || v.as.i > 0x7fffffff) sabf_raise(S, ERR_VALUE, line, "%s() ids must be 0 or more", fname);
+        return (unsigned)v.as.i;
+    }
+    if (v.type != VAL_STRING)
+        sabf_raise(S, ERR_TYPE, line, "%s() %s must be a name or an id, not %s", fname, i == 0 ? "user" : "group",
+                   value_type_to_string(v.type));
+    const char *name = AS_STRING(v)->chars;
+    if (i == 0) {
+        struct passwd *pw = getpwnam(name);
+        if (!pw) sabf_raise(S, ERR_VALUE, line, "Unknown user \"%.100s\"", name);
+        return (unsigned)pw->pw_uid;
+    }
+    struct group *gr = getgrnam(name);
+    if (!gr) sabf_raise(S, ERR_VALUE, line, "Unknown group \"%.100s\"", name);
+    return (unsigned)gr->gr_gid;
+}
+
 // fs.chown(path, user=nil, group=nil): names or numeric ids; nil leaves that one unchanged.
 static Value fs_chown(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.chown", argc, 1, 3, line);
     const char *path = fs_path_arg(S, "fs.chown", args[0], line);
-    uid_t uid = (uid_t)-1;
-    gid_t gid = (gid_t)-1;
-    for (int i = 1; i < argc; ++i) {
-        Value v = args[i];
-        if (v.type == VAL_NIL) continue;
-        if (v.type == VAL_INT) {
-            if (v.as.i < 0 || v.as.i > 0x7fffffff) sabf_raise(S, ERR_VALUE, line, "fs.chown() ids must be 0 or more");
-            if (i == 1) uid = (uid_t)v.as.i;
-            else gid = (gid_t)v.as.i;
-        } else if (v.type == VAL_STRING) {
-            const char *name = AS_STRING(v)->chars;
-            if (i == 1) {
-                struct passwd *pw = getpwnam(name);
-                if (!pw) sabf_raise(S, ERR_VALUE, line, "Unknown user \"%.100s\"", name);
-                uid = pw->pw_uid;
-            } else {
-                struct group *gr = getgrnam(name);
-                if (!gr) sabf_raise(S, ERR_VALUE, line, "Unknown group \"%.100s\"", name);
-                gid = gr->gr_gid;
-            }
-        } else {
-            sabf_raise(S, ERR_TYPE, line, "fs.chown() %s must be a name or an id, not %s", i == 1 ? "user" : "group",
-                       value_type_to_string(v.type));
-        }
-    }
+    uid_t uid = (uid_t)owner_id(S, "fs.chown", argc > 1 ? args[1] : make_nil(), 0, line);
+    gid_t gid = (gid_t)owner_id(S, "fs.chown", argc > 2 ? args[2] : make_nil(), 1, line);
     begin_change(S, "fs.chown", args, argc, line);
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();
@@ -1376,6 +1607,8 @@ void define_fs(SabfState *S) {
         {"open", fs_open, open_params, 3, false},
         {"follow", fs_follow, follow_params, 3, false},
         {"write", fs_write, write_params, 4, false},
+        {"update", fs_update, update_params, 7, false},
+        {"diff", fs_diff, diff_params, 4, false},
         {"append", fs_append, NULL, 0, false},
         {"exists", fs_exists, NULL, 0, false},
         {"isfile", fs_isfile, NULL, 0, false},

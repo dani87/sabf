@@ -139,6 +139,12 @@ typedef struct {
 
 Program *parse_program(SabfState *S, const char *source);
 void     resolve_program(SabfState *S, Program *program);
+// Templates (template.c): a tag's contents, and the names of all of a template's expressions
+Expr        *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target);
+const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames);
+Value        eval_expr(SabfState *S, Expr *e);                              // interp.c
+void         assign_target(SabfState *S, Expr *target, Value value, int line);  // value rooted
+#define TEMPLATE_NAME (-2)  // var.slot of a template's own name (EXPR_LOCAL), for its error message
 void     exec_program(SabfState *S, Program *program);
 
 #endif // SABF_AST_H
