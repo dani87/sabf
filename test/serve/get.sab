@@ -1,0 +1,3 @@
+# One GET /bye to the server on the unix socket sys.args[0] (test/serve_exit.sab)
+wait_for(lambda: fs.exists(sys.args[0]), timeout=20s, interval=0.02, what="the server")
+http.get("http://auth/bye", unix=sys.args[0], check=false)

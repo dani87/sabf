@@ -94,7 +94,7 @@ static Value net_tcp_check(SabfState *S, int argc, Value *args, int line) {
     }
     guard_net(S, host, port, line);
 
-    double deadline = monotonic_seconds() + timeout;
+    double deadline = limit_deadline(S, monotonic_seconds() + timeout, line);  // cut to a serve hook's limit
     char service[8];
     snprintf(service, sizeof(service), "%d", port);
     struct addrinfo hints, *list = NULL;
@@ -107,6 +107,7 @@ static Value net_tcp_check(SabfState *S, int argc, Value *args, int line) {
     bool ok = false;
     for (struct addrinfo *ai = list; ai && !ok && monotonic_seconds() < deadline; ai = ai->ai_next) ok = try_connect(ai, deadline);
     freeaddrinfo(list);
+    if (!ok && S->deadline != 0) deadline_check(S, line);  // false because a serve hook ran out of time
     return make_bool(ok);
 }
 

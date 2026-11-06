@@ -640,6 +640,7 @@ static void load_client_cert(Req *r) {
 // Connections
 
 static void SABF_NORETURN timed_out(Req *r) {
+    if (r->S->deadline != 0) deadline_check(r->S, r->line);  // a serve hook's time limit came first
     char url[URL_TEXT_MAX], duration[32];
     url_text(&r->url, url, sizeof(url));
     format_duration(duration, sizeof(duration), r->timeout);
@@ -649,7 +650,7 @@ static void SABF_NORETURN timed_out(Req *r) {
 
 // Waits until fd is ready for events, or raises TimeoutError at the deadline
 static void wait_io(Req *r, short events) {
-    if (r->idle) r->deadline = monotonic_seconds() + r->timeout;
+    if (r->idle) r->deadline = limit_deadline(r->S, monotonic_seconds() + r->timeout, r->line);
     for (;;) {
         double left = r->deadline - monotonic_seconds();
         if (left <= 0) timed_out(r);
@@ -1141,7 +1142,7 @@ static void read_body(Req *r) {
 }
 
 static void open_connection(Req *r) {
-    if (r->idle) r->deadline = monotonic_seconds() + r->timeout;
+    if (r->idle) r->deadline = limit_deadline(r->S, monotonic_seconds() + r->timeout, r->line);
     if (r->unix_path) connect_unix(r);
     else if (r->via_proxy) connect_to(r, r->proxy.host, r->proxy.port, true);
     else connect_to(r, r->url.host, r->url.port, false);
@@ -1632,7 +1633,7 @@ static Value request(Req *r, const Value *args, const Value *given, const char *
         return response;
     }
 
-    r->deadline = monotonic_seconds() + r->timeout;
+    r->deadline = limit_deadline(r->S, monotonic_seconds() + r->timeout, r->line);
     perform(r);
     bool ok = r->status >= 200 && r->status < 300;
     if (r->download && ok) finish_file(r);
@@ -1741,7 +1742,7 @@ static int check_status(SabfState *S, Req *r, Value url, const Value *given) {
     r->timeout = timeout_arg(S, r->fname, o[O_TIMEOUT], 5, r->line);
     connection_args(r, o);
     load_files(r);
-    r->deadline = monotonic_seconds() + r->timeout;
+    r->deadline = limit_deadline(r->S, monotonic_seconds() + r->timeout, r->line);
     started = true;
     perform(r);
     int status = r->status;

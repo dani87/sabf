@@ -346,7 +346,10 @@ int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *
         fflush(stderr);
         pid_t worker = S->worker ? getpid() : 0;
         pid = fork();
-        if (pid == 0) start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp, worker);
+        if (pid == 0) {
+            serve_child(S);
+            start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp, worker);
+        }
         if (pid > 0) setpgid(pid, pid);  // the child does it too; whichever comes first
     }
     int saved = errno;
@@ -436,6 +439,7 @@ static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, const
 static void SABF_NORETURN timed_out(SabfState *S, Child *c, int base, int nargs, const size_t used[2],
                                     const char *cmd, double timeout, int line) {
     abandon(c);
+    if (S->deadline != 0) deadline_check(S, line);  // a serve hook's time limit came first
     command_error(S, base, nargs, used, make_nil(), ERR_TIMEOUT, line, "\"%s\" timed out after %gs", cmd, timeout);
 }
 
@@ -517,8 +521,11 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (ok) c.pid = fork();
     c.group = !stream;
     if (c.pid > 0 && c.group) setpgid(c.pid, c.pid);  // the child does it too; whichever comes first
-    if (c.pid == 0 && ok) start_child(report[1], in[0], out[1], err[1], stream, cwd_text,
-                                      allowed > 0 ? program : NULL, argv, envp, worker);
+    if (c.pid == 0 && ok) {
+        serve_child(S);  // the signal mask from before serve.auth(), and none of its sockets
+        start_child(report[1], in[0], out[1], err[1], stream, cwd_text, allowed > 0 ? program : NULL, argv, envp,
+                    worker);
+    }
     int saved = errno;
     close_fd(&report[1]);
     close_fd(&in[0]);
@@ -553,6 +560,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
 
     // Feed the input and collect the output, all at once so no pipe can fill up and block.
     double deadline = seconds > 0 ? now() + seconds : 0;
+    if (S->deadline != 0) deadline = limit_deadline(S, deadline, line);  // inside a serve hook
     const char *in_data = feed ? AS_STRING(input)->chars : NULL;
     size_t in_left = feed ? AS_STRING(input)->len : 0;
     if (feed) {
@@ -644,7 +652,12 @@ static Value native_sleep(SabfState *S, int argc, Value *args, int line) {
     double seconds = as_float(args[0]);
     if (!(seconds >= 0)) sabf_raise(S, ERR_VALUE, line, "sleep() length must be non-negative");
     if (seconds > 1e9) sabf_raise(S, ERR_OVERFLOW, line, "sleep() length is too large");
-    sleep_seconds(seconds);
+    if (S->deadline != 0 && seconds > 0) {  // inside a serve hook: up to its time limit
+        sleep_seconds(limit_seconds(S, seconds, line));
+        deadline_check(S, line);
+    } else {
+        sleep_seconds(seconds);
+    }
     return make_nil();
 }
 

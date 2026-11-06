@@ -720,6 +720,15 @@ Value native_net_ip(SabfState *S, int argc, Value *args, int line) {
     return make_ip(S, version, v);
 }
 
+// For serve.c: text as an address (no network, no brackets), or nil if it isn't one
+Value ip_from_text(SabfState *S, const char *s, size_t len) {
+    int version;
+    U128 v;
+    const char *why;
+    if (!parse_address(s, len, &version, &v, &why)) return make_nil();
+    return make_ip(S, version, v);
+}
+
 // net.cidr(text, strict=true): a network, "10.0.0.0/8", "10.0.0.0/255.0.0.0" or one address
 Value native_net_cidr(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "net.cidr", argc, 1, 2, line);

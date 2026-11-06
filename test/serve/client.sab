@@ -1,0 +1,43 @@
+# The client for test/serve.sab: requests to the server on the unix socket sys.args[0], one line each
+sock = sys.args[0]
+wait_for(lambda: fs.exists(sock), timeout=20s, interval=0.02, what="the server")
+
+def show(r):
+    hs = [k + "=" + v for k, v in r.headers.items() if k not in ["content-length", "connection", "content-type"]]
+    print(r.status, r.headers.get("content-type"), sorted(hs), repr(r.text))
+
+def get(path, headers=nil):
+    show(http.get("http://auth" + path, unix=sock, check=false, headers=headers))
+
+# what the hook sees: the request line, or the proxy's X-Forwarded-* / X-Original-* headers
+get("/info/a/./b/../c//d?x=1&x=2&y=a+b&z&%41=%e2%82%ac")
+get("/info", {"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/info/app/%2E%2E/admin/?q=1", "X-Forwarded-Host": "example.com", "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9, 10.1.2.3"})
+get("/info", {"X-Original-Method": "PUT", "X-Original-URI": "/info/orig", "X-Real-IP": "2001:db8::1", "Cookie": "a=1"})
+get("/info", {"X-Forwarded-For": "not-an-ip"})
+show(http.post("http://auth/info", unix=sock, check=false, data=b"\x00body"))
+show(http.head("http://auth/dict", unix=sock, check=false))
+
+# answers: true, false, a status, a dict
+get("/mask")
+get("/allow")
+get("/deny")
+get("/status")
+get("/dict")
+get("/bytes")
+# rate limiting with a window shared between requests
+for i in range(4): get("/limited", {"X-Real-IP": "192.0.2.7"})
+get("/limited", {"X-Real-IP": "192.0.2.8"})
+
+# errors and timeouts deny with 500 (the server says why on stderr) and the server carries on
+get("/error")
+get("/nil")
+get("/badstatus")
+get("/badkey")
+get("/badheader")
+get("/setlength")
+get("/loop")
+get("/sleep")
+get("/catch")
+get("/run")
+get("/finally")
+get("/allow")

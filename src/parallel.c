@@ -548,6 +548,7 @@ static bool start_worker(SabfState *S, Pool *P, Worker *w, int index, double tim
     w->index = index;
     pid_t pid = fork();
     if (pid == 0) {
+        serve_child(S);
         close(o[0]);
         close(r[0]);
         w->out = w->res = -1;

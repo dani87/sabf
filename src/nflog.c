@@ -226,8 +226,9 @@ static Value next_packet(SabfState *S, ObjStream *s, int line) {
             if (type == ULOG_MSG(ULOG_PACKET) && mlen >= NL_HDR + NFGEN_HDR) return packet_dict(S, m, mlen, line);
         }
         int ms = -1;
-        if (deadline) {
-            double left = deadline - monotonic_seconds();
+        double until = limit_deadline(S, deadline, line);  // a serve hook's time limit
+        if (until) {
+            double left = until - monotonic_seconds();
             if (left <= 0) return make_nil();
             ms = left > 86400 ? 86400000 : (int)(left * 1000) + 1;
         }

@@ -1181,6 +1181,7 @@ static void iter_start(SabfState *S, Iter *it, Value v, int line) {
 // Sets *item to the next item and returns true, or returns false at the end. A string's character
 // is a new string, so root it before allocating anything else.
 static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
+    DEADLINE_TICK(S, line);
     switch (it->v.type) {
         case VAL_LIST:
             if (it->i >= AS_LIST(it->v)->count) return false;
@@ -1402,7 +1403,8 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
     ExecStatus status = EXEC_NORMAL;
     bool pending = protected_block(S, &st->as.try_.body, &status);
 
-    if (pending && !S->exiting) {  // sys.exit() isn't an error: no except clause catches it
+    // sys.exit() isn't an error, and a serve hook past its time limit must stop: no except clause catches them
+    if (pending && !S->exiting && !(S->deadline < 0)) {
         for (int i = 0; i < st->as.try_.handler_count; ++i) {
             ExceptClause *h = &st->as.try_.handlers[i];
             if (h->kind) {
@@ -1480,6 +1482,7 @@ static void SABF_NORETURN exec_raise(SabfState *S, Stmt *st) {
 
 static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
     S->line = st->line;
+    DEADLINE_TICK(S, st->line);
     switch (st->kind) {
         case STMT_EXPR:
             eval(S, st->as.expr);
@@ -2135,7 +2138,8 @@ static Value native_wait_for(SabfState *S, int argc, Value *args, int line) {
                            AS_STRING(what)->chars, checks);
             sabf_raise(S, ERR_TIMEOUT, line, "wait_for() timed out after %s (%ld checks)", took, checks);
         }
-        sleep_seconds(interval < left ? interval : left);
+        sleep_seconds(limit_seconds(S, interval < left ? interval : left, line));
+        if (S->deadline != 0) deadline_check(S, line);
     }
 }
 
@@ -2305,6 +2309,7 @@ void define_builtins(SabfState *S) {
     define_journal(S);
     define_args(S);
     define_template(S);
+    define_serve(S);
     define_fw(S);
     define_window(S);
 }

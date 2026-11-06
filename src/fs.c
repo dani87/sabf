@@ -1442,7 +1442,7 @@ static bool follow_wait(SabfState *S, ObjFile *f, int line) {
             }
             if (fd >= 0) close(fd);
         }
-        double wait = 0.25;
+        double wait = limit_seconds(S, 0.25, line);  // a serve hook's time limit
         if (deadline > 0) {
             double left = deadline - monotonic_seconds();
             if (left <= 0) return false;

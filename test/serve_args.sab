@@ -1,0 +1,37 @@
+# serve.auth(): bad arguments, all raised before it listens
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(env["SABF_RUNTIME_DIR"], "DIR"))
+
+def hook(r): return true
+sock = fs.join(env["SABF_RUNTIME_DIR"], "args.sock")
+show(lambda: serve.auth())  # TypeError: takes 1 to 5 arguments
+show(lambda: serve.auth("hook", listen=sock))  # TypeError: needs a function
+show(lambda: serve.auth(hook, listen=5))  # TypeError
+show(lambda: serve.auth(hook, listen=[]))  # ValueError: an empty list
+show(lambda: serve.auth(hook, listen=[sock, 5]))  # TypeError
+show(lambda: serve.auth(hook, listen=""))  # ValueError
+show(lambda: serve.auth(hook, listen="localhost"))  # ValueError: host:port
+show(lambda: serve.auth(hook, listen="localhost:http"))  # ValueError
+show(lambda: serve.auth(hook, listen="127.0.0.1:0"))  # ValueError
+show(lambda: serve.auth(hook, listen="127.0.0.1:65536"))  # ValueError
+show(lambda: serve.auth(hook, listen="::1:8080"))  # ValueError: brackets
+show(lambda: serve.auth(hook, listen="/" + "x" * 120))  # ValueError: too long
+show(lambda: serve.auth(hook, listen=sock, timeout=0))  # ValueError
+show(lambda: serve.auth(hook, listen=sock, timeout=2h))  # ValueError
+show(lambda: serve.auth(hook, listen=sock, timeout="1s"))  # TypeError
+show(lambda: serve.auth(hook, listen=sock, on_error="maybe"))  # ValueError
+show(lambda: serve.auth(hook, listen=sock, on_error=false))  # TypeError
+show(lambda: serve.auth(hook, listen="127.0.0.1:8080", mode=0o600))  # ValueError: for a unix socket
+show(lambda: serve.auth(hook, listen=sock, mode=0o1777))  # ValueError
+show(lambda: serve.auth(hook, listen=sock, mode="600"))  # TypeError
+show(lambda: serve.auth(hook))  # ValueError: needs listen= (or systemd socket activation)
+fs.write(sock, "not a socket")
+show(lambda: serve.auth(hook, listen=sock))  # FileExistsError: serve.auth(): DIR/args.sock isn't a socket: File exists
+try:
+    serve.auth(hook, listen="no-such-host.invalid:8080")
+except OSError as e:
+    print(e.kind.name, str(e).startswith("serve.auth(): can't resolve \"no-such-host.invalid\""))  # OSError true
+print(fs.read(sock))  # not a socket

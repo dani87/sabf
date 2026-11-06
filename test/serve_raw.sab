@@ -1,0 +1,31 @@
+# needs: python3
+# serve.auth() at the HTTP level (test/serve/raw.py): keep-alive, pipelining, HTTP/1.0, HEAD, bodies,
+# malformed requests, a TCP listener, and a graceful stop with a request in flight
+sock = fs.join(env["SABF_RUNTIME_DIR"], "raw.sock")
+out = fs.join(env["SABF_RUNTIME_DIR"], "raw.out")
+port = run("python3", "-I", "-c", "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])").out.strip()
+# a socket file left behind by a server that died: replaced
+run("python3", "-I", "-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", sock)
+print(fs.exists(sock))  # true
+run("sh", "-c", "(python3 -I test/serve/raw.py \"$0\" \"$1\" $PPID >\"$2\" 2>&1; touch \"$2.done\") </dev/null >/dev/null 2>&1 &", sock, port, out)
+
+n = 0
+mode = nil
+def hook(r):
+    global n, mode
+    n += 1
+    if mode == nil:
+        mode = fs.stat(sock).mode & 0o777
+        try:
+            serve.auth(hook, listen=sock)
+        except ValueError as e:
+            print(e)  # serve.auth() is already running
+    if r.path == "/body": return {"body": "hello"}
+    if r.path == "/error": return 1 // 0  # allowed: on_error="allow"
+    if r.path == "/echo": return {"body": r.body}
+    return {"headers": {"X-N": n}}
+
+print(serve.auth(hook, listen=[sock, "127.0.0.1:" + port], mode=0o600, on_error="allow"))  # nil
+print(n, "requests; socket mode", oct(mode))  # 14 requests; socket mode 0o600
+wait_for(lambda: fs.exists(out + ".done"), timeout=20s, interval=0.02, what="the client")
+print(fs.read(out), end="")

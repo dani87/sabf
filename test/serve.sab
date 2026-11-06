@@ -1,0 +1,45 @@
+# serve.auth(fn, listen=, timeout=, on_error=): a forward-auth endpoint. test/serve/client.sab (a second
+# sabf) sends requests over a unix socket, then SIGTERM stops the server and serve.auth() returns.
+sock = fs.join(env["SABF_RUNTIME_DIR"], "auth.sock")
+out = fs.join(env["SABF_RUNTIME_DIR"], "client.out")
+run("sh", "-c", "(./sabf test/serve/client.sab \"$0\" >\"$1\" 2>&1; kill -TERM $PPID) </dev/null >/dev/null 2>&1 &", sock, out)
+
+hits = window(1h)
+calls = 0
+
+def hook(r):
+    global calls
+    calls += 1
+    p = r.path
+    if p.startswith("/info"):
+        return {"body": repr([r.method, r.uri, r.path, r.query, r.host, r.proto, r.client, r.body, r.headers.get("cookie")])}
+    if p == "/mask": return {"body": run("grep", "SigBlk", "/proc/self/status").out.strip()}  # commands get the old signal mask
+    if p == "/allow": return true
+    if p == "/deny": return false
+    if p == "/status": return 401
+    if p == "/dict": return {"status": 401, "headers": {"WWW-Authenticate": "Basic realm=\"" + r.uri + "\"", "X-User": ["a", 7]}, "body": "login first"}
+    if p == "/bytes": return {"headers": {"Content-Type": "application/json"}, "body": b"{}"}
+    if p == "/limited": return hits.add(str(r.client)) <= 2 or {"status": 429, "headers": {"Retry-After": 60}}
+    if p == "/error": return 1 // 0
+    if p == "/badstatus": return 99
+    if p == "/badkey": return {"stauts": 200}
+    if p == "/badheader": return {"headers": {"X-A": "a\r\nInjected: 1"}}
+    if p == "/setlength": return {"headers": {"Content-Length": 5}}
+    if p == "/loop":
+        while true: pass
+    if p == "/sleep": sleep(10)
+    if p == "/catch":
+        try:
+            while true: pass
+        except:
+            return true  # never reached: the time limit can't be caught
+    if p == "/run": run("sleep", "10")
+    if p == "/finally":
+        try:
+            while true: pass
+        finally:
+            return true  # a result that comes after the time limit still counts as a timeout
+
+print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
+print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 29 requests; the socket was removed: true
+print(fs.read(out), end="")

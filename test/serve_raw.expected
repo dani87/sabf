@@ -1,0 +1,60 @@
+true
+serve.auth() is already running
+nil
+14 requests; socket mode 0o600
+keep-alive: two requests, one connection
+HTTP/1.1 200 OK | X-N: 1 | Content-Length: 0
+HTTP/1.1 200 OK | X-N: 2 | Content-Length: 0
+pipelined
+HTTP/1.1 200 OK | X-N: 3 | Content-Length: 0
+HTTP/1.1 200 OK | X-N: 4 | Content-Length: 0
+HTTP/1.1 200 OK | X-N: 5 | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.0, with and without keep-alive
+HTTP/1.1 200 OK | X-N: 6 | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 200 OK | X-N: 7 | Content-Length: 0
+bare LF line ends, blank lines first
+HTTP/1.1 200 OK | X-N: 8 | Content-Length: 0 | Connection: close
+  closed after
+HEAD: no body
+HTTP/1.1 200 OK | Content-Length: 5 | Connection: close
+  closed after
+a body in two pieces
+HTTP/1.1 200 OK | Content-Length: 10 | Connection: close | body 'helloworld'
+an error, with on_error="allow"
+HTTP/1.1 200 OK | Content-Length: 0 | Connection: close
+  closed after
+refused
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 505 HTTP Version Not Supported | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 431 Request Header Fields Too Large | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 431 Request Header Fields Too Large | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 413 Content Too Large | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 400 Bad Request | Content-Length: 0 | Connection: close
+  closed after
+HTTP/1.1 501 Not Implemented | Content-Length: 0 | Connection: close
+  closed after
+TCP
+HTTP/1.1 200 OK | X-N: 12 | Content-Length: 0 | Connection: close
+graceful stop: a request in flight finishes, idle connections close
+HTTP/1.1 200 OK | X-N: 13 | Content-Length: 0
+idle connection closed: True
+new connection: refused
+HTTP/1.1 200 OK | X-N: 14 | Content-Length: 0 | Connection: close
+  closed after
+[stderr]
+serve.auth: GET /error: ZeroDivisionError: Floor division by zero on line 24 (allowed)

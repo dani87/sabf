@@ -1,0 +1,5 @@
+# Started by test/serve/activate.py with a socket from "systemd": serve.auth() without listen= takes it
+def hook(r):
+    return {"body": r.path + " " + str([env.get("LISTEN_FDS"), env.get("LISTEN_PID")])}
+serve.auth(hook)
+print("stopped; LISTEN_FDS in the environment of commands:", run("sh", "-c", "echo ${LISTEN_FDS-unset}").out.strip())
