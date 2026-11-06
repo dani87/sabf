@@ -82,6 +82,7 @@ typedef struct {
     int                nparams;
     bool               variadic;  // any number of positional arguments, then keyword-only params
     bool               unset_undef;  // variadic only: keyword parameters not given are VAL_UNDEF, not nil
+    Value              members;      // a namespace of attributes (int.from_bytes, bytes.fromhex), or nil
 } ObjNative;
 
 // One call's local variables. `parent` is the environment the function was defined in, so
@@ -403,6 +404,9 @@ void define_systemd(SabfState *S);  // systemd.c: the systemd namespace
 void define_journal(SabfState *S);  // journal.c: the journal namespace
 void unified_diff(SabfState *S, const char *from, const char *to, const char *a, size_t alen, const char *b,
                   size_t blen);     // diff.c: appends to S->scratch; nothing if a and b are the same
+void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, int.from_bytes, bytes.fromhex, struct
+Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                      const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
 void define_template(SabfState *S); // template.c: the template namespace (after the built-ins it shows)
 Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem

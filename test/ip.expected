@@ -30,5 +30,5 @@ IndexError: Network index out of range
 ValueError: subnets() new_prefix must be from 25 to 32 for a /24
 ValueError: subnets(): a /8 has 2**22 /30 subnets, more than 65536
 OverflowError: A /64 network has 2**64 addresses, too many for an int
-TypeError: net.ip() needs a string, not int
+TypeError: net.ip() needs a string or bytes, not int
 TypeError: Cannot order ip and network

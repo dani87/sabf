@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
-// fw.packets(group, timeout=nil): the packets that rules send to an NFLOG group (log={"group": N}), read
-// from the kernel's nfnetlink_log as dicts: prefix, time, family, iif, oif, src, dst, proto, sport, dport,
-// len, mark. The kernel copies the first COPY_RANGE bytes of each packet, enough for the IP and transport
-// headers. Binding a group needs CAP_NET_ADMIN, and only one socket at a time can have a group. Closing
-// the socket (close(), the end, or collection) unbinds it.
+// fw.packets(group, timeout=nil, copy=256): the packets that rules send to an NFLOG group (log={"group": N}),
+// read from the kernel's nfnetlink_log as dicts: prefix, time, family, iif, oif, src, dst, proto, sport,
+// dport, len, mark, payload. The kernel copies the first `copy` bytes of each packet (COPY_RANGE by
+// default, enough for the IP and transport headers); payload holds them, from the IP header on. Binding a
+// group needs CAP_NET_ADMIN, and only one socket at a time can have a group. Closing the socket (close(),
+// the end, or collection) unbinds it.
 
 #define _XOPEN_SOURCE 700  // if_indextoname, strnlen
 
@@ -36,7 +37,7 @@
 #define CMD_PF_BIND        3
 #define COPY_PACKET        2
 #define COPY_RANGE         256
-#define RECV_BUFFER        65536
+#define RECV_BUFFER        (128 * 1024)  // a whole 64 KB packet, with its attributes
 #ifndef SO_RCVBUFFORCE
 #define SO_RCVBUFFORCE 33
 #endif
@@ -202,6 +203,8 @@ static Value packet_dict(SabfState *S, const uint8_t *m, size_t mlen, int line) 
     put(S, base, "len", line);
     push(S, make_int(at[PKT_MARK] && len[PKT_MARK] >= 4 ? be32(at[PKT_MARK]) : 0));
     put(S, base, "mark", line);
+    push(S, make_bytes(S, pkt ? pkt : (const uint8_t *)"", pkt ? plen : 0));
+    put(S, base, "payload", line);
     return S->stack[--S->sp];
 }
 
@@ -288,9 +291,9 @@ static size_t add_attr(uint8_t *p, size_t off, int type, const void *data, size_
     return off + 4 + ((len + 3) & ~(size_t)3);
 }
 
-// fw.packets(group, timeout=nil)
+// fw.packets(group, timeout=nil, copy=256)
 Value fw_packets(SabfState *S, int argc, Value *args, int line) {
-    expect_argc(S, "fw.packets", argc, 1, 2, line);
+    expect_argc(S, "fw.packets", argc, 1, 3, line);
     if (args[0].type != VAL_INT)
         sabf_raise(S, ERR_TYPE, line, "fw.packets() takes an NFLOG group number (log={\"group\": 5}), not %s",
                    value_type_to_string(args[0].type));
@@ -303,6 +306,14 @@ Value fw_packets(SabfState *S, int argc, Value *args, int line) {
                        value_type_to_string(args[1].type));
         idle = as_float(args[1]);
         if (!(idle > 0 && idle <= 1e9)) sabf_raise(S, ERR_VALUE, line, "fw.packets() timeout must be more than 0");
+    }
+    int copy = COPY_RANGE;
+    if (argc > 2 && args[2].type != VAL_NIL) {
+        if (args[2].type != VAL_INT)
+            sabf_raise(S, ERR_TYPE, line, "fw.packets() copy takes a number of bytes, not %s", value_type_to_string(args[2].type));
+        if (args[2].as.i < 1 || args[2].as.i > 65535)
+            sabf_raise(S, ERR_VALUE, line, "fw.packets() copy must be from 1 to 65535 bytes");
+        copy = (int)args[2].as.i;
     }
     guard_fw_log(S, group, line);
     ObjStream *s = new_stream(S, "fw.packets");
@@ -334,8 +345,8 @@ Value fw_packets(SabfState *S, int argc, Value *args, int line) {
             if (configure(s->fd, 2, 0, attrs, add_attr(attrs, 0, CFG_CMD, &cmd, 1)) == 0) err = EBUSY;
         }
         if (!err) {
-            // copy mode: the first COPY_RANGE bytes of each packet; queue threshold 1: send each one at once
-            uint8_t mode[6] = {0, 0, COPY_RANGE >> 8, COPY_RANGE & 0xff, COPY_PACKET, 0};
+            // copy mode: the first `copy` bytes of each packet; queue threshold 1: send each one at once
+            uint8_t mode[6] = {0, 0, (uint8_t)(copy >> 8), (uint8_t)(copy & 0xff), COPY_PACKET, 0};
             uint8_t one[4] = {0, 0, 0, 1};
             size_t n = add_attr(attrs, 0, CFG_MODE, mode, sizeof(mode));
             err = configure(s->fd, 0, group, attrs, add_attr(attrs, n, CFG_QTHRESH, one, 4));

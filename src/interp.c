@@ -405,6 +405,8 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
         Value v;
         if (stream_attribute(S, object, name, &v)) return v;
     }
+    if (object.type == VAL_NATIVE && AS_NATIVE(object)->members.type == VAL_NAMESPACE)
+        return get_attribute(S, AS_NATIVE(object)->members, name, line);
     if (object.type == VAL_KIND && strcmp(name, "name") == 0) {
         const char *kind_name = AS_KIND(object)->name;
         return make_string(S, kind_name, strlen(kind_name));
@@ -582,6 +584,10 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         Value member = get_attribute(S, target, name, line);
         return call_value(S, member, args, argc, kwnames, kwcount, line);
     }
+    if (target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE)
+        return call_value(S, get_attribute(S, target, name, line), args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_INT || target.type == VAL_BOOL)
+        return call_int_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_STRING || target.type == VAL_BYTES)
         return call_string_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_PATTERN || target.type == VAL_MATCH)
@@ -2157,6 +2163,7 @@ static Value make_native(SabfState *S, const char *name, NativeFn fn) {
     native->nparams = 0;
     native->variadic = false;
     native->unset_undef = false;
+    native->members = make_nil();
     Value v;
     v.type = VAL_NATIVE;
     v.as.obj = &native->obj;
@@ -2292,6 +2299,7 @@ void define_builtins(SabfState *S) {
     define_re(S);
     define_time(S);
     define_net(S);
+    define_binary(S);
     define_http(S);
     define_systemd(S);
     define_journal(S);
