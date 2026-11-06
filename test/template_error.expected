@@ -1,0 +1,5 @@
+user=www
+port=2
+[stderr]
+TypeError: template line 3: Unsupported '+' between types string and int on line 4
+[exit 1]

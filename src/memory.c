@@ -345,6 +345,7 @@ void sabf_collect(SabfState *S) {
     mark_value(S, S->args);
     mark_value(S, S->env);
     for (int i = 0; i < RE_CACHE_SIZE; ++i) mark_value(S, S->re_cache[i]);
+    for (int i = 0; i < TEMPLATE_BUILTINS; ++i) mark_value(S, S->template_builtins[i]);
     for (int i = 0; i < S->constant_count; ++i) mark_value(S, S->constants[i]);
     for (int i = 0; i < ERR_COUNT; ++i)
         if (S->kinds[i]) mark_obj(S, &S->kinds[i]->obj);

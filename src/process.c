@@ -648,6 +648,16 @@ static Value native_sleep(SabfState *S, int argc, Value *args, int line) {
     return make_nil();
 }
 
+// run(*cmd) with every option left at its default (fs.update's validate=); cmd is a rooted list
+Value run_list(SabfState *S, Value cmd, int line) {
+    int base = S->sp;
+    push(S, cmd);
+    for (int i = 0; i < OPT_COUNT; ++i) push(S, make_nil());
+    Value r = native_run(S, 1, &S->stack[base], line);
+    S->sp = base;
+    return r;
+}
+
 void define_process(SabfState *S) {
     define_env(S);
     define_builtin(S, "run", native_run, run_params, OPT_COUNT, true);

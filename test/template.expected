@@ -1,0 +1,79 @@
+server {
+    listen 443;
+    server_name a.example;
+    server_name b.example;
+    ssl_certificate /etc/c.pem;
+}
+server {
+    listen 80;
+}
+"2 AB 2 v 007"
+"nil true 1.5 [1, \"a\"] {\"a\": 1} b\"x\""
+"[4, 6] 11"
+"1 }} %}"
+"yes"
+"no tags at all\n"
+""
+"éüß"
+"2 [1, 3] 4 3, 1"
+"{\"a\": [1, null]} a#b#"
+NameError: template line 1: 'secret' isn't defined (templates see only vars and built-ins)
+NameError: template line 1: 'print' isn't defined (templates see only vars and built-ins)
+"vars come first"
+["big", "medium", "small", "none"]
+"a=1&b=2"
+"1032true3 2121false3 3210false3 "
+"empty"
+"12:1 12:2 "
+"k1k2 012"
+NameError: template line 1: 'loop' isn't defined (templates see only vars and built-ins)
+"mine"
+"6"
+"21 9"
+"{\"k\": 2}"
+NameError: template line 1: 'later' isn't defined (templates see only vars and built-ins)
+"{{ $labels.instance }} {% if %} 1"
+"a\n  b\nc\n"
+"a b\nc\n"
+"x\n"
+"x\r\ny\r\n"
+"a\n\nb\n"
+"ab\nc"
+"[x]"
+"a\n  \nb\n\nc\n"
+user=www
+port=80
+port=443
+TMP/t.conf line 3: 'x' isn't defined (templates see only vars and built-ins)
+"�1"
+TMP/none: No such file or directory
+ZeroDivisionError: Division by zero
+ZeroDivisionError: template line 3: Division by zero
+KeyError: template line 1: "k"
+ValueError: template line 1: Not enough values to unpack (expected 2, got 1)
+TypeError: template.render() vars must be a dict, not int
+TypeError: template.render() vars keys must be strings, not int
+TypeError: template.render() takes the template's text, not int
+TypeError: template.render() takes 1 to 2 arguments, got 0
+117
+SyntaxError: template line 1: {{ isn't closed (expected }})
+SyntaxError: template line 1: {% if %} isn't closed (expected {% endif %})
+SyntaxError: template line 1: {% if %} isn't closed (expected {% endif %})
+SyntaxError: template line 1: {% for %} isn't closed (expected {% endfor %})
+SyntaxError: template line 1: {% endif %} without a matching {% if %}
+SyntaxError: template line 1: {% endfor %} without a matching {% for %}
+SyntaxError: template line 1: {% else %} without a matching {% if %} or {% for %}
+SyntaxError: template line 1: Unknown tag {% foo %} (tags are if, elif, else, endif, for, endfor, set, raw, endraw)
+SyntaxError: template line 1: Empty {% %} tag
+SyntaxError: template line 1: {{ }} has no expression
+SyntaxError: template line 1: {% if %} has no expression
+SyntaxError: template line 1: Expected 'in' but found end of the tag
+SyntaxError: template line 1: Unexpected end of the tag
+SyntaxError: template line 1: Expected '=' but found end of the tag
+SyntaxError: template line 1: Cannot assign to this expression
+SyntaxError: template line 3: Unexpected end of the tag
+SyntaxError: template line 1: {% endif %} takes nothing more
+SyntaxError: template line 1: {# isn't closed (expected #})
+SyntaxError: template line 1: {% raw %} isn't closed (expected {% endraw %})
+SyntaxError: template line 1: {{ isn't closed (expected }})
+SyntaxError: template line 1: Tags nested too deeply (more than 100 levels)

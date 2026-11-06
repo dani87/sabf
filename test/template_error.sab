@@ -1,0 +1,4 @@
+# An error inside a template names the template's line; the "on line" is the call's.
+conf = "user={{ user }}\n{% for p in ports %}\nport={{ p + 1 }}\n{% endfor %}\n"
+print(template.render(conf, {"user": "www", "ports": [1]}), end="")  # user=www / port=2
+template.render(conf, {"user": "www", "ports": ["80"]})  # TypeError: template line 3: Unsupported '+' between types string and int on line 4

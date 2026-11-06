@@ -1,0 +1,9 @@
+Not allowed to write test/fs_update_sandbox.sab (see --allow-write)
+--- a
++++ b
+@@ -1 +1 @@
+-a
++b
+[stderr]
+NotAllowedError: Not allowed to read README.md (see --allow-read) on line 8
+[exit 1]

@@ -23,6 +23,7 @@ typedef struct Scope {
     Names         locals;
     Names         globals;
     Names         nonlocals;
+    bool          tmpl;     // a template's scope: every name nothing else binds is one of its locals
 } Scope;
 
 static int names_find(const Names *n, const char *name) {
@@ -141,15 +142,26 @@ static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl);
 static void resolve_name(SabfState *S, Scope *scope, Expr *e) {
     const char *name = e->as.var.name;
     int depth = 0;
+    Scope *outer = NULL;
     for (Scope *s = scope; s; s = s->parent, depth++) {
+        outer = s;
         if (names_find(&s->globals, name) >= 0) break;
         int index = names_find(&s->locals, name);
         if (index >= 0) {
             e->kind = EXPR_LOCAL;
             e->as.var.depth = depth;
             e->as.var.index = index;
+            if (s->tmpl) e->as.var.slot = TEMPLATE_NAME;
             return;
         }
+    }
+    if (outer && outer->tmpl) {
+        names_add(S, &outer->locals, name);
+        e->kind = EXPR_LOCAL;
+        e->as.var.depth = depth - 1;
+        e->as.var.index = outer->locals.count - 1;
+        e->as.var.slot = TEMPLATE_NAME;
+        return;
     }
     e->kind = EXPR_GLOBAL;
     e->as.var.slot = global_slot(S, name, strlen(name));
@@ -415,4 +427,16 @@ void resolve_program(SabfState *S, Program *program) {
     S->net_check_slot = check ? slot : -1;
     resolve_block(S, NULL, &program->body);
     S->re_check_slot = S->net_check_slot = -1;
+}
+
+// A template's expressions (and its for/set targets) run in one environment of their own, with a slot
+// for every name they use that a lambda or comprehension inside them doesn't bind. Returns those names,
+// in slot order.
+const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames) {
+    Scope scope;
+    memset(&scope, 0, sizeof(scope));
+    scope.tmpl = true;
+    for (int i = 0; i < count; ++i) resolve_expr(S, &scope, exprs[i]);
+    *nnames = scope.locals.count;
+    return scope.locals.items;
 }

@@ -905,6 +905,9 @@ static Value eval_inner(SabfState *S, Expr *e) {
 
         case EXPR_LOCAL: {
             Value v = local_env(S, e)->slots[e->as.var.index];
+            if (v.type == VAL_UNDEF && e->as.var.slot == TEMPLATE_NAME)
+                sabf_raise(S, ERR_NAME, e->line, "'%s' isn't defined (templates see only vars and built-ins)",
+                           e->as.var.name);
             if (v.type == VAL_UNDEF)
                 sabf_raise(S, ERR_NAME, e->line, "Local variable '%s' used before it was assigned", e->as.var.name);
             return v;
@@ -1216,6 +1219,15 @@ static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
             return true;
         }
     }
+}
+
+// For template.c, which runs expressions and assignments itself
+Value eval_expr(SabfState *S, Expr *e) {
+    return eval(S, e);
+}
+
+void assign_target(SabfState *S, Expr *target, Value value, int line) {
+    assign(S, target, value, line);
 }
 
 static ExecStatus exec_for(SabfState *S, Stmt *st) {
@@ -2284,6 +2296,7 @@ void define_builtins(SabfState *S) {
     define_systemd(S);
     define_journal(S);
     define_args(S);
+    define_template(S);
     define_fw(S);
     define_window(S);
 }

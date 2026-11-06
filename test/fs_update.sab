@@ -1,0 +1,103 @@
+# fs.update(path, data, mode=, owner=, group=, validate=, backup=): writes only what differs, returns whether it did
+tmp = run("mktemp", "-d").out.strip()
+p = fs.join(tmp, "app.conf")
+def names():
+    return [n.replace(fs.basename(p), "app.conf") for n in fs.listdir(tmp)]
+
+print(fs.update(p, "port=80\n"), fs.read(p) == "port=80\n")   # true true: a new file
+print(fs.update(p, "port=80\n"))                                # false: the same content
+print(fs.update(p, "port=81\n"), fs.read(p) == "port=81\n")   # true true
+print(fs.update(p, b"port=81\n"))                               # false: bytes compare as bytes
+print(names())                                                  # ["app.conf"]: no temporary files left
+
+# mode= and owner=/group= count as changes too; with the same content the file isn't rewritten
+fs.chmod(p, 0o644)
+ino = run("stat", "-c", "%i", p).out
+print(fs.update(p, "port=81\n", mode=0o640), f"{fs.stat(p).mode & 0o777:o}", run("stat", "-c", "%i", p).out == ino)  # true 640 true
+print(fs.update(p, "port=81\n", mode=0o640))                    # false
+print(fs.update(p, "port=82\n"), f"{fs.stat(p).mode & 0o777:o}")  # true 640: the mode is kept
+me = run("id", "-un").out.strip()
+gid = int(run("id", "-g").out.strip())
+print(fs.update(p, "port=82\n", owner=me, group=gid))          # false: already ours
+print(fs.update(p, "port=83\n", owner=me))                      # true
+
+# a symlink: its target is updated
+link = fs.join(tmp, "link.conf")
+fs.symlink(p, link)
+print(fs.update(link, "port=84\n"), fs.read(p), end="")         # true port=84
+print(fs.isfile(link), fs.readlink(link) == p)                  # true true
+
+# validate=: runs on the new content ("{}" is its temporary file) before it replaces the file
+print(fs.update(p, "port=85\n", validate=["grep", "-q", "^port=[0-9]*$", "{}"]))  # true
+try:
+    fs.update(p, "port=x\n", validate=["grep", "-q", "^port=[0-9]*$", "{}"])
+except CommandError as e:
+    print(str(e).replace(tmp, "TMP"))  # fs.update(): the new TMP/app.conf didn't pass validation: "grep -q '^port=[0-9]*$' {}" failed with exit code 1
+    print(e.code)   # 1
+print(fs.read(p), end="")                                       # port=85
+print(fs.update(p, "port=86\n", validate=["sh", "-c", "test \"$(cat {})\" = port=86"]))  # true: {} inside an argument too
+print(names())                                                  # ["app.conf", "link.conf"]
+
+# backup=true: the old file stays as <path>.<local time>.bak
+print(fs.update(p, "port=87\n", backup=true), fs.update(p, "port=88\n", backup=true))  # true true
+baks = sorted([n for n in fs.listdir(tmp) if n.endswith(".bak")])
+print(len(baks), sorted([fs.read(fs.join(tmp, n)) for n in baks]))  # 2 ["port=86\n", "port=87\n"]
+print(re.fullmatch(r"app\.conf\.\d{8}T\d{6}(\.1)?\.bak", baks[0]) != nil)  # true
+print(fs.update(p, "port=88\n", backup=true), len(fs.glob(p + ".*.bak")))  # false 2: nothing changed, no backup
+print(fs.update(fs.join(tmp, "fresh"), "x", backup=true), len(fs.glob(fs.join(tmp, "fresh.*"))))  # true 0: nothing to back up
+
+# fs.diff(a, b, from_name="a", to_name="b"): a unified diff, "" if the texts are the same
+print(repr(fs.diff("x\n", "x\n")))                              # ""
+print(fs.diff("a\nb\nc\n", "a\nB\nc\nd\n"), end="")
+# --- a
+# +++ b
+# @@ -1,3 +1,4 @@
+#  a
+# -b
+# +B
+#  c
+# +d
+print(fs.diff("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12\n", from_name="old", to_name="new"), end="")
+# --- old
+# +++ new
+# @@ -1,6 +1,6 @@
+#  1
+#  2
+# -3
+# +X
+#  4
+#  5
+#  6
+# @@ -8,5 +8,5 @@
+#  8
+#  9
+#  10
+# -11
+# +Y
+#  12
+print(fs.diff("", "new"), end="")
+# --- a
+# +++ b
+# @@ -0,0 +1 @@
+# +new
+# \ No newline at end of file
+
+# Arguments
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(tmp, "TMP"))
+show(lambda: fs.update(p, 5))                                   # TypeError: fs.update() data must be a string or bytes, not int
+show(lambda: fs.update(p, "x", mode="644"))                     # TypeError: fs.update() mode must be an int, like 0o644
+show(lambda: fs.update(p, "x", owner="no-such-user-here"))      # ValueError: Unknown user "no-such-user-here"
+show(lambda: fs.update(p, "x", group=[]))                       # TypeError: fs.update() group must be a name or an id, not list
+show(lambda: fs.update(p, "x", validate=["true"]))              # TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
+show(lambda: fs.update(p, "x", validate="nginx -t {}"))         # TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
+show(lambda: fs.update(tmp, "x"))                               # IsADirectoryError: TMP: Is a directory
+show(lambda: fs.update(fs.join(tmp, "no/such/dir"), "x"))       # FileNotFoundError: TMP/no/such/dir: No such file or directory
+show(lambda: fs.update(p, "x", validate=["no-such-command-here", "{}"]))  # CommandError: fs.update(): the new TMP/app.conf didn't pass validation: Command not found: "no-such-command-here {}"
+show(lambda: fs.diff("a", 1))                                   # TypeError: fs.diff() compares two strings, not int
+show(lambda: fs.diff("a", "b", from_name="x\ny"))               # TypeError: fs.diff() from_name must be a string without line breaks
+print(fs.read(p), end="")                                       # port=88
+fs.rm(tmp, recursive=true)
