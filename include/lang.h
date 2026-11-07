@@ -745,6 +745,8 @@ static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
+#define FIXED_TEXT 103  // format_fixed()'s buf
+int   format_fixed(double a, int decimals, bool point, char *buf);  // "%.*f" or -1: use snprintf
 int   int_to_text(int64_t n, char *buf);  // decimal, buf >= 21 bytes; returns the length
 double fast_strtod(const char *s, char **end);  // strtod, faster for common decimals
 void  scratch_reset(SabfState *S);
