@@ -38,3 +38,16 @@ true true true true false
 true true true false false
 true true false false
 [3, 1]
+0 4 1 2 5
+3 0 0 6
+3 2 1 0 0 2
+list.index(x): x not in list
+list.index(x): x not in list
+list.index(x): x not in list
+list.index(x): x not in list
+list.index(x): x not in list
+nil [4, 3, 2, 1]
+[1, 2, 3, 4] [] ["x"]
+count() takes 1 argument(s), got 0
+reverse() takes 0 argument(s), got 1
+index() index must be int
