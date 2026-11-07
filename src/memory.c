@@ -225,6 +225,7 @@ Obj *alloc_obj(SabfState *S, size_t size, ValueType type) {
     Obj *obj = sabf_realloc(S, NULL, 0, size);
     obj->type   = type;
     obj->marked = false;
+    obj->hash   = 0;
     obj->next   = S->objects;
     S->objects  = obj;
     return obj;

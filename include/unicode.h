@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define UNI_REPLACEMENT 0xFFFD
 
@@ -20,6 +21,18 @@ int utf8_check(const unsigned char *p, const unsigned char *end, uint32_t *cp);
 uint32_t utf8_next(const char **p);
 
 int    utf8_encode(uint32_t cp, char out[4]);          // returns 1-4
+
+// How many bytes at the start of s are ASCII, checked 8 at a time.
+static inline size_t ascii_prefix(const char *s, size_t len) {
+    size_t i = 0;
+    for (; len - i >= 8; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        if (w & 0x8080808080808080ull) break;
+    }
+    while (i < len && (unsigned char)s[i] < 0x80) i++;
+    return i;
+}
 size_t utf8_count(const char *s, size_t len);          // characters in valid UTF-8
 bool   utf8_valid(const char *s, size_t len, size_t *bad_offset);
 

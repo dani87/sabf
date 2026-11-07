@@ -97,8 +97,14 @@ int utf8_encode(uint32_t cp, char out[4]) {
 }
 
 size_t utf8_count(const char *s, size_t len) {
-    size_t n = 0;
-    for (size_t i = 0; i < len; ++i)
+    size_t n = 0, i = 0;
+    for (; len - i >= 8; i += 8) {  // 8 bytes minus the continuation bytes (10xxxxxx) among them
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        uint64_t cont = (w & ~(w << 1) & 0x8080808080808080ull) >> 7;  // 1 in each continuation byte
+        n += 8 - (size_t)((cont * 0x0101010101010101ull) >> 56);
+    }
+    for (; i < len; ++i)
         if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
     return n;
 }
@@ -106,6 +112,8 @@ size_t utf8_count(const char *s, size_t len) {
 bool utf8_valid(const char *s, size_t len, size_t *bad_offset) {
     const unsigned char *p = (const unsigned char *)s, *end = p + len;
     while (p < end) {
+        p += ascii_prefix((const char *)p, (size_t)(end - p));
+        if (p == end) break;
         uint32_t cp;
         int n = utf8_check(p, end, &cp);
         if (n < 0) {

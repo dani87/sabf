@@ -227,3 +227,18 @@ if n > 1 and not n > 9 or n == 0:
 print(-n, -(-n), -2.5, ~n)  # -5 5 -2.5 -6
 show(lambda: -(-9223372036854775807 - 1))  # OverflowError: Integer overflow
 show(lambda: -"a")  # TypeError: Unsupported unary '-' for type string
+
+# A string's hash is kept after its first dict use; equal text from any source finds the same key
+d = {}
+key = "host-" + str(7)
+d[key] = 1
+d[f"host-{7}"] += 1
+d["host-7"] += 1
+for part in "a,host-7,b".split(","):
+    if part in d: d[part] += 1
+print(d, len(d))  # {"host-7": 4} 1
+d[b"host-7"] = "bytes"
+print(len(d), d["host-7"], d[b"host-7"])  # 2 4 bytes
+long = "abcdefgh" * 3 + "é" + "ijklmnop" * 2
+print(len(long), long[20:30], len(long[23:]), {long: 1}[long[:24] + "é" + long[25:]])  # 41 efghéijklm 18 1
+print(len("12345678é12345678😀"), b"abcdefgh\xff\xfeabcdefgh".decode("utf-8", "replace"))  # 18 abcdefgh��abcdefgh
