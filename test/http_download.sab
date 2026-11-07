@@ -125,3 +125,4 @@ show(lambda: http.get(mtls + "/echo", key="test/http/client-ec.key"))  # ValueEr
 
 run("kill", fs.read(fs.join(tmp, "pid")).strip())
 fs.rm(tmp, recursive=true)
+# needs: full (left out of MODULES=core builds)

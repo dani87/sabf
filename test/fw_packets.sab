@@ -49,3 +49,4 @@ check(lambda: fw.rule(log={"group": "5"}))  # TypeError
 check(lambda: fw.rule(log={"group": 65536}))  # ValueError
 check(lambda: fw.rule(log={"prefix": "x", "snaplen": 64}))  # ValueError: unknown key
 check(lambda: fw.raw([{"log": true, "group": 1, "size": 2}]))  # ValueError
+# needs: full (left out of MODULES=core builds)

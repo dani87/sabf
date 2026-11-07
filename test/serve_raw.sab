@@ -29,3 +29,4 @@ print(serve.auth(hook, listen=[sock, "127.0.0.1:" + port], mode=0o600, on_error=
 print(n, "requests; socket mode", oct(mode))  # 14 requests; socket mode 0o600
 wait_for(lambda: fs.exists(out + ".done"), timeout=20s, interval=0.02, what="the client")
 print(fs.read(out), end="")
+# needs: full (left out of MODULES=core builds)

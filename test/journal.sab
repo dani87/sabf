@@ -35,3 +35,4 @@ s = journal.follow(match=mine, grep="^(hello|followed)", lines=1, timeout=1s)
 print([e["message"] for e in s])  # ["followed"]: the last match, then nothing for a second
 s = journal.follow(match=mine, timeout=0.5s)
 print(list(s))  # []: only what comes from now on
+# needs: full (left out of MODULES=core builds)

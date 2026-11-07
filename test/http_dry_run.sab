@@ -21,3 +21,4 @@ r = http.download("http://127.0.0.1:1/files/app.tar.gz", "/nonexistent/app.tgz",
 print(r.status, r.size, r.path, fs.exists(r.path))  # 200 0 /nonexistent/app.tgz false
 print(http.download("http://127.0.0.1:1/files/app.tar.gz", "/").path)  # /app.tar.gz
 check(lambda: http.download("http://127.0.0.1:1/f", "/x", max_size=-1))  # ValueError: checked first
+# needs: full (left out of MODULES=core builds)

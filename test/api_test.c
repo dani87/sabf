@@ -140,6 +140,7 @@ static void test_permissions(void) {
     CHECK(strcmp(sabf_error(S), "--allow-netcfg: expected a link name (1 to 15 characters, no /, : or spaces), not "
                                 "eth0:1") == 0);
     CHECK(sabf_allow(S, SABF_ALLOW_NETCFG, "eth1") == SABF_OK);
+#ifndef SABF_CORE  // a core build has neither net.link_set nor systemd
     CHECK(sabf_run(S, "net.link_set(\"eth0\", up=true)") == SABF_ERROR);
     CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to change network link eth0 (see --allow-netcfg) on line 1") == 0);
     CHECK(sabf_allow(S, SABF_ALLOW_SYSTEMD, "bad name") == SABF_ERROR);
@@ -147,6 +148,7 @@ static void test_permissions(void) {
     CHECK(sabf_run(S, "systemd.start(\"sshd\")") == SABF_ERROR);
     CHECK(strcmp(sabf_error(S), "NotAllowedError: Not allowed to change systemd unit sshd.service (see --allow-systemd) "
                                 "on line 1") == 0);
+#endif
     CHECK(sabf_allow(S, 9, NULL) == SABF_ERROR);
     sabf_free(S);
 }

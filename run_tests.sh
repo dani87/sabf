@@ -11,6 +11,8 @@
 #   podman run -d --name sd --systemd=always -v "$PWD":/src:ro,Z <image with systemd and a compiler>
 #   podman exec sd sh -c 'cp -r /src /w && cd /w && make && SABF_TEST_SYSTEMD=1 ./run_tests.sh'
 # A test with "# needs: python3" (test servers) is skipped where there's no python3.
+# Tests of fw, net's netlink functions, systemd, journal, http and serve have "# needs: full": a `make
+# MODULES=core` build leaves those out. Tests with "# needs: core" run only in such a build.
 #
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
@@ -53,6 +55,9 @@ run_case() {
   rm -f "$errfile"
 }
 
+# A `make MODULES=core` build skips the tests marked "# needs: full" and runs those marked "# needs: core"
+core=
+./sabf --version | grep -q '(core)' && core=1
 pass=0
 fail=0
 skip=0
@@ -67,6 +72,10 @@ for file in test/*.sab; do
     continue
   fi
   if ! command -v python3 >/dev/null && grep -q '^# needs: python3' "$file"; then
+    skip=$((skip + 1))
+    continue
+  fi
+  if { [ -n "$core" ] && grep -q '^# needs: full' "$file"; } || { [ -z "$core" ] && grep -q '^# needs: core' "$file"; }; then
     skip=$((skip + 1))
     continue
   fi
@@ -95,6 +104,6 @@ if [ $update -eq 1 ]; then
 fi
 
 summary="$pass passed, $fail failed"
-[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft, no python3, or no SABF_TEST_SYSTEMD=1)"
+[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft, no python3, no SABF_TEST_SYSTEMD=1, or not in this build)"
 echo "$summary"
 [ $fail -eq 0 ]

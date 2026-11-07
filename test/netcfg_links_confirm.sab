@@ -121,3 +121,4 @@ print(net.link("ipv0")["kind"])  # ipvlan
 print(net.rollback())  # true
 print(net.link_del("d3"))  # true: nothing waits now
 print(names())
+# needs: full (left out of MODULES=core builds)

@@ -93,3 +93,4 @@ print(net.confirm())  # false
 check(lambda: net.link_set("br0", up=true, mtu=100000, confirm=60s))  # OSError: Invalid argument
 print(net.link("br0")["up"], net.confirm())  # false false
 print(same(before))  # true
+# needs: full (left out of MODULES=core builds)

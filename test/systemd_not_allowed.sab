@@ -15,3 +15,4 @@ check(lambda: systemd.enable("app@2", now=true))  # NotAllowedError
 check(lambda: systemd.stop("backup"))  # NotAllowedError: backup.service isn't backup.timer
 check(lambda: systemd.daemon_reload())  # NotAllowedError
 check(lambda: systemd.mask("nope", user=true))  # NotAllowedError
+# needs: full (left out of MODULES=core builds)

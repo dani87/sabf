@@ -91,3 +91,4 @@ check(lambda: net.neighbor_del("d0", "10.1.0.2"))  # true
 check(lambda: net.neighbor_del("d0", "10.1.0.2"))  # false
 check(lambda: net.neighbor_del("d0", "fd00::2"))  # true
 print(net.neighbors("d0"))  # []
+# needs: full (left out of MODULES=core builds)

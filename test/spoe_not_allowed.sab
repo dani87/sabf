@@ -8,3 +8,4 @@ def show(f):
 
 show(lambda: serve.spoe(lambda m: nil, listen="127.0.0.1:12345"))  # NotAllowedError
 serve.spoe({"check": lambda m: nil}, listen=fs.join(env.get("SABF_RUNTIME_DIR", "/tmp"), "spoe-na.sock"))  # NotAllowedError
+# needs: full (left out of MODULES=core builds)

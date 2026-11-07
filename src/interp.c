@@ -373,6 +373,7 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
         ObjNamespace *ns = AS_NAMESPACE(object);
         for (int i = 0; i < ns->count; ++i)
             if (strcmp(ns->names[i], name) == 0) return ns->values[i];
+        check_built(S, ns, name, line);
         sabf_raise(S, ERR_ATTRIBUTE, line, "%s has no member '%s'", ns->name, name);
     }
     if (object.type == VAL_ERROR) {
@@ -2557,6 +2558,37 @@ static double seconds_param(SabfState *S, const char *what, Value v, double fall
 // wait_for(fn, timeout=60s, interval=1s, what=nil): calls fn() now and then every interval until it
 // returns something truthy, and returns that. At the deadline it raises TimeoutError. An error
 // from fn stops the wait.
+// ---- Modules left out of this build (make MODULES=core) ----
+
+#ifdef SABF_CORE
+static const char *not_built[1];  // the names of a left-out namespace: marks one
+static const char *const net_not_built[] = {
+    "conntrack", "conntrack_drop", "links", "link", "addresses", "routes", "route_to", "neighbors", "sockets",
+    "link_set", "addr_add", "addr_del", "route_add", "route_del", "link_add", "link_del", "neighbor_add",
+    "neighbor_del", "confirm", "rollback"};
+
+void define_missing(SabfState *S, const char *name) {
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace), VAL_NAMESPACE);
+    ns->name = name;
+    ns->count = 0;
+    ns->extra = 0;
+    ns->names = not_built;
+    Value v;
+    v.type = VAL_NAMESPACE;
+    v.as.obj = &ns->obj;
+    define_global(S, name, v);
+}
+
+void check_built(SabfState *S, const ObjNamespace *ns, const char *name, int line) {
+    if (ns->names == not_built)
+        sabf_raise(S, ERR_IMPORT, line, "%s isn't in this build of sabf (built with MODULES=core)", ns->name);
+    if (strcmp(ns->name, "net") != 0) return;
+    for (size_t i = 0; i < sizeof(net_not_built) / sizeof(net_not_built[0]); ++i)
+        if (strcmp(name, net_not_built[i]) == 0)
+            sabf_raise(S, ERR_IMPORT, line, "net.%s isn't in this build of sabf (built with MODULES=core)", name);
+}
+#endif
+
 static Value native_wait_for(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "wait_for", argc, 1, 4, line);
     double timeout = seconds_param(S, "timeout", argc > 1 ? args[1] : make_nil(), 60, true, line);

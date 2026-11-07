@@ -26,3 +26,4 @@ check(lambda: http.get("https://127.0.0.1:1/", ca="test/http/ca.pem", cert="test
 check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/out"))  # OSError: allowed, nothing listens
 check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/other"))  # NotAllowedError: writing the file
 check(lambda: http.download("http://127.0.0.1:2/x", "/nonexistent/out"))  # NotAllowedError: the host
+# needs: full (left out of MODULES=core builds)

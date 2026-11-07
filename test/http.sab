@@ -162,3 +162,4 @@ print([r.status for r in rs], rs[1].json()["method"])  # [200, 200] GET
 
 run("kill", fs.read(fs.join(tmp, "pid")).strip())
 fs.rm(tmp, recursive=true)
+# needs: full (left out of MODULES=core builds)

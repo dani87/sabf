@@ -81,6 +81,12 @@ static bool option(const char *arg, const char *name, const char **value) {
     return true;
 }
 
+// Frees the state before main() returns early (an option error, --help, --version), so leak checkers stay quiet
+static int finish(SabfState *S, int code) {
+    sabf_free(S);
+    return code;
+}
+
 int main(int argc, char **argv) {
     static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env",
                                          "--allow-net", "--allow-fw", "--allow-sys", "--allow-netcfg",
@@ -104,11 +110,11 @@ int main(int argc, char **argv) {
         for (int k = 0; k < 9; ++k)
             if (option(argv[i], allow[k], &value)) what = k;
         if (what >= 0) {
-            if (allow_option(S, what, value) != SABF_OK) return 1;
+            if (allow_option(S, what, value) != SABF_OK) return finish(S, 1);
         } else if (strcmp(argv[i], "--dry-run") == 0) {
             dry_run = true;
         } else if (strcmp(argv[i], "--sandbox") == 0) {
-            if (sabf_restrict(S) != SABF_OK) return 1;
+            if (sabf_restrict(S) != SABF_OK) return finish(S, 1);
         } else if (option(argv[i], "--audit", &value) && value && *value) {
             audit = value;
         } else if (strcmp(argv[i], "--confirm") == 0 || strcmp(argv[i], "--fw-confirm") == 0) {
@@ -116,14 +122,18 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--rollback") == 0 || strcmp(argv[i], "--fw-rollback") == 0) {
             fw_command = "--rollback";
         } else if (strcmp(argv[i], "--version") == 0) {
+#ifdef SABF_CORE
+            printf("sabf %s (core)\n", SABF_VERSION);
+#else
             printf("sabf %s\n", SABF_VERSION);
-            return 0;
+#endif
+            return finish(S, 0);
         } else if (strcmp(argv[i], "--help") == 0) {
             fputs(usage, stdout);
-            return 0;
+            return finish(S, 0);
         } else {
             fprintf(stderr, "sabf: unknown option %s\n\n%s", argv[i], usage);
-            return 1;
+            return finish(S, 1);
         }
     }
     // --confirm and --rollback (and the older --fw-confirm, --fw-rollback) run a small script of their own
@@ -139,7 +149,7 @@ int main(int argc, char **argv) {
         "if not done:\n    sys.exit(\"sabf: no change is waiting for confirmation\")\n";
     if (fw_command ? i < argc : i >= argc) {
         fputs(usage, stderr);
-        return 1;
+        return finish(S, 1);
     }
     const char *script = fw_command ? fw_command : argv[i];
     char *code = NULL;
@@ -148,14 +158,15 @@ int main(int argc, char **argv) {
         code = malloc(strlen(text) + 1);
         if (!code) {
             fprintf(stderr, "Out of memory\n");
-            return 1;
+            return finish(S, 1);
         }
         strcpy(code, text);
     }
     sabf_set_dry_run(S, dry_run);
     if (sabf_set_audit(S, audit, script) != SABF_OK) {
         fprintf(stderr, "sabf: %s\n", sabf_error(S));
-        return 1;
+        free(code);
+        return finish(S, 1);
     }
     int status = fw_command ? SABF_OK : sabf_set_args(S, argc - i - 1, (const char *const *)argv + i + 1);
     if (status == SABF_OK) status = fw_command ? sabf_run(S, code) : sabf_run_file(S, script);

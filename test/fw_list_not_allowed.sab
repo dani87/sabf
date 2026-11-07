@@ -12,3 +12,4 @@ check(lambda: fw.list(42))
 check(lambda: fw.list("ip:other"))
 check(lambda: fw.diff([fw.table("other", [])]))
 fw.list()  # listing every table needs --allow-fw without a name
+# needs: full (left out of MODULES=core builds)

@@ -41,33 +41,6 @@
 #include "serve.h"
 
 
-// ---- Hook time limits (used by interp.c, process.c, http.c, ...) ----
-
-void deadline_check(SabfState *S, int line) {
-    S->deadline_ticks = 0;
-    if (S->deadline == 0) return;
-    if (S->deadline > 0 && monotonic_seconds() < S->deadline) return;
-    S->deadline = -1;  // past it: every later check raises again, and except can't catch it
-    char limit[32];
-    format_duration(limit, sizeof(limit), S->deadline_limit);
-    sabf_raise(S, ERR_TIMEOUT, line, "the %s() hook ran past its time limit (%s)", S->serve ? S->serve->name : "serve.auth",
-               limit);
-}
-
-double limit_seconds(SabfState *S, double seconds, int line) {
-    if (S->deadline == 0) return seconds;
-    deadline_check(S, line);
-    double left = S->deadline - monotonic_seconds();
-    if (left < 0.001) left = 0.001;
-    return seconds <= 0 || left < seconds ? left : seconds;
-}
-
-double limit_deadline(SabfState *S, double deadline, int line) {
-    if (S->deadline == 0) return deadline;
-    deadline_check(S, line);
-    return deadline == 0 || S->deadline < deadline ? S->deadline : deadline;
-}
-
 // In a forked child (async-signal-safe only): the signal mask from before serve.auth(), and none of the
 // server's sockets, so a command neither ignores SIGTERM nor keeps a port open after the server ends
 void serve_child(SabfState *S) {

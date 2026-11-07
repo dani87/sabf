@@ -10,3 +10,4 @@ check(lambda: net.conntrack())  # NotAllowedError
 check(lambda: net.conntrack(dport=22))  # NotAllowedError
 check(lambda: net.conntrack_drop(src="203.0.113.7"))  # NotAllowedError
 check(lambda: net.conntrack_drop(all=true))  # NotAllowedError
+# needs: full (left out of MODULES=core builds)

@@ -7,3 +7,4 @@ print(run("python3", "-I", "test/serve/activate.py", sock, "test/serve/activated
 # HTTP/1.1 200 OK /second [nil, nil]
 # stopped; LISTEN_FDS in the environment of commands: unset
 # sabf exited with 0 and the socket is still there: True
+# needs: full (left out of MODULES=core builds)

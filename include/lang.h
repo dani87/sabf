@@ -442,32 +442,40 @@ void define_fs(SabfState *S);       // fs.c: the fs namespace
 void define_json(SabfState *S);     // json.c: the json namespace
 Value json_parse_text(SabfState *S, const char *text, size_t len, const char *what, int line);
 void  json_encode(SabfState *S, const char *fname, Value v, int line);  // one line of JSON to S->scratch
+#ifndef SABF_CORE
 void  define_http(SabfState *S);     // http.c: the http namespace
 void  http_free(SabfState *S);
 bool  http_is_response(Value v);     // a response namespace, which has r.json()
 Value http_response_json(SabfState *S, Value v, int argc, int line);  // r.json(); v rooted
+#endif
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
 void define_args(SabfState *S);     // args.c: the args namespace
+#ifndef SABF_CORE
 void define_fw(SabfState *S);       // fw.c: the fw namespace
 void define_systemd(SabfState *S);  // systemd.c: the systemd namespace
 void define_journal(SabfState *S);  // journal.c: the journal namespace
+#endif
 void unified_diff(SabfState *S, const char *from, const char *to, const char *a, size_t alen, const char *b,
                   size_t blen);     // diff.c: appends to S->scratch; nothing if a and b are the same
 void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, int.from_bytes, bytes.fromhex, struct
 Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                       const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
+#ifndef SABF_CORE
 void define_serve(SabfState *S);     // serve.c: the serve namespace (serve.auth, serve.spoe)
+#endif
 // module.c: where a line is ("line 7", or "line 7 in lib/m.sab" outside the main script), and its file
 // (NULL for the main script)
 void        line_text(const SabfState *S, int line, char *buf, size_t size);
 const char *line_file(const SabfState *S, int line);
 int         builtin_index(const SabfState *S, const char *name);  // in S->builtins, or -1
 void        set_builtin(SabfState *S, const char *name, Value v);  // a built-in global and its snapshot
-void deadline_check(SabfState *S, int line);  // serve.c: TimeoutError once a hook is past its time limit
+void deadline_check(SabfState *S, int line);  // process.c: TimeoutError once a hook is past its time limit
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
+#ifndef SABF_CORE
 void serve_child(SabfState *S);      // serve.c: in a forked child, the signal mask from before serve.auth()
+#endif
 Value ip_from_text(SabfState *S, const char *s, size_t len);  // ip.c: an address, or nil if s isn't one
 // Between statements and loop steps: a hook past its time limit stops (cheap while no hook runs)
 #define DEADLINE_TICK(S, line) \
@@ -478,7 +486,35 @@ void define_template(SabfState *S); // template.c: the template namespace (after
 Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
 const char *systemd_unit_name(const char *name, bool glob, char *out);
+#ifndef SABF_CORE
 void fw_free(SabfState *S);
+#endif
+
+// `make MODULES=core` (SABF_CORE) leaves out fw, systemd, journal, http, serve and net's netlink members. Their
+// names stay, as namespaces whose every use raises ImportError "fw isn't in this build of sabf", so a script
+// fails where it uses one, with a reason.
+#ifdef SABF_CORE
+void define_missing(SabfState *S, const char *name);  // interp.c: a namespace left out of this build
+// interp.c: raises that ImportError if ns is a left-out namespace, or name a left-out member of it
+void check_built(SabfState *S, const ObjNamespace *ns, const char *name, int line);
+static inline void define_http(SabfState *S) { define_missing(S, "http"); }
+static inline void define_fw(SabfState *S) { define_missing(S, "fw"); }
+static inline void define_systemd(SabfState *S) { define_missing(S, "systemd"); }
+static inline void define_journal(SabfState *S) { define_missing(S, "journal"); }
+static inline void define_serve(SabfState *S) { define_missing(S, "serve"); }
+static inline void http_free(SabfState *S) { (void)S; }
+static inline void fw_free(SabfState *S) { (void)S; }
+static inline void serve_child(SabfState *S) { (void)S; }
+static inline bool http_is_response(Value v) { (void)v; return false; }
+static inline Value http_response_json(SabfState *S, Value v, int argc, int line) {
+    (void)S, (void)argc, (void)line;
+    return v;
+}
+#else
+static inline void check_built(SabfState *S, const ObjNamespace *ns, const char *name, int line) {
+    (void)S, (void)ns, (void)name, (void)line;
+}
+#endif
 // ip.c: IP addresses and networks
 Value   native_net_ip(SabfState *S, int argc, Value *args, int line);
 Value   native_net_cidr(SabfState *S, int argc, Value *args, int line);

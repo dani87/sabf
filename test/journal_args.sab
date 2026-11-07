@@ -42,3 +42,4 @@ check(lambda: journal.send("x", fields={"A": {}}))  # TypeError
 # without journalctl
 env["PATH"] = "/nonexistent"
 check(lambda: journal.read())  # OSError
+# needs: full (left out of MODULES=core builds)

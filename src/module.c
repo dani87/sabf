@@ -304,6 +304,7 @@ static void load_block(SabfState *S, Block *body, const char *dir, const Chain *
                 ObjNamespace *ns = AS_NAMESPACE(n->builtin);
                 bool has = false;
                 for (int k = 0; k < ns->count && !has; ++k) has = strcmp(ns->names[k], n->member) == 0;
+                if (!has) check_built(S, ns, n->member, st->line);
                 if (!has)
                     sabf_raise(S, ERR_IMPORT, st->line, "Cannot import name '%s' from '%s' (a built-in namespace)",
                                n->member, n->module);

@@ -55,3 +55,4 @@ check(lambda: http.check(u, proxy=1))  # TypeError
 check(lambda: http.check(u))  # false: nothing listens
 check(lambda: http.get(u).json())  # OSError
 check(lambda: http.json)  # AttributeError
+# needs: full (left out of MODULES=core builds)

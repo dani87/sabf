@@ -9,6 +9,17 @@ VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null),unknow
 LIB_SRC = src/api.c src/lexer.c src/parser.c src/resolve.c src/interp.c src/value.c src/dict.c src/strings.c src/unicode.c src/process.c src/parallel.c src/fs.c src/json.c src/regex.c src/re.c src/time.c src/net.c src/http.c src/ip.c src/fw.c src/nflog.c src/conntrack.c src/netinfo.c src/netcfg.c src/confirm.c src/dbus.c src/systemd.c src/journal.c src/window.c src/args.c src/template.c src/diff.c src/binary.c src/serve.c src/spoe.c src/module.c src/guard.c src/memory.c
 HDR = $(wildcard include/*.h) src/unicode_tables.h
 
+# `make MODULES=core`: without the system-administration modules (fw, net's netlink functions, systemd, journal),
+# http and Mbed TLS, and serve, for embedding. Their names stay and raise ImportError when used.
+MODULES ?= all
+CORE_LEFT_OUT = fw nflog conntrack netinfo netcfg confirm dbus systemd journal http serve spoe
+ifeq ($(MODULES),core)
+LIB_SRC := $(filter-out $(patsubst %,src/%.c,$(CORE_LEFT_OUT)),$(LIB_SRC))
+CPPFLAGS += -DSABF_CORE
+else ifneq ($(MODULES),all)
+$(error MODULES is all (the default) or core)
+endif
+
 # Size and speed. The files below run once per script, or mostly wait on the kernel, the network or fork(), so
 # they're built for size: COLD_FLAGS comes after CFLAGS. The rest keep CFLAGS' level. BUILD_FLAGS apply to every
 # object, Mbed TLS's too: no unwind tables (errors are longjmp), a section per function and variable so that
@@ -25,7 +36,7 @@ flags_for = $(CFLAGS) $(BUILD_FLAGS) $(if $(filter $(1),$(COLD)),$(COLD_FLAGS))
 # the warning flags: -Werror is for our code. -isystem keeps its headers quiet in ours too. Its objects are
 # linked directly: an archive of LTO objects would need gcc-ar or llvm-ar.
 TLS_DIR = third_party/mbedtls
-TLS_OBJ = $(patsubst $(TLS_DIR)/library/%.c,build/mbedtls/%.o,$(wildcard $(TLS_DIR)/library/*.c))
+TLS_OBJ = $(if $(filter core,$(MODULES)),,$(patsubst $(TLS_DIR)/library/%.c,build/mbedtls/%.o,$(wildcard $(TLS_DIR)/library/*.c)))
 TLS_CFLAGS = $(filter-out -W%,$(CFLAGS)) -w $(COLD_FLAGS) $(BUILD_FLAGS)
 TLS_CPPFLAGS = -isystem $(TLS_DIR)/include -DMBEDTLS_CONFIG_FILE='"sabf_mbedtls_config.h"'
 

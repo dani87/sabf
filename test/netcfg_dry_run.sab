@@ -19,3 +19,4 @@ print(net.neighbor_add("d0", "10.1.0.2", "02:00:00:00:00:02"))  # true
 print(net.neighbor_del("d0", "10.1.0.2"))  # false
 print(net.link("d0")["name"])  # d0
 print(net.confirm())  # false
+# needs: full (left out of MODULES=core builds)

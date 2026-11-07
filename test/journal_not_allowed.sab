@@ -9,3 +9,4 @@ def check(f):
 check(lambda: journal.read("nginx"))  # NotAllowedError
 check(lambda: journal.follow())  # NotAllowedError
 check(lambda: journal.read(priority=9))  # ValueError: arguments are checked first
+# needs: full (left out of MODULES=core builds)

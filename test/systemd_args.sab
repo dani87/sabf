@@ -24,3 +24,4 @@ check(lambda: systemd.start("x", now=true))  # TypeError
 check(lambda: systemd.enable("x", now="yes"))  # TypeError
 check(lambda: systemd.stop(nil))  # TypeError
 check(lambda: systemd.daemon_reload("x"))  # TypeError
+# needs: full (left out of MODULES=core builds)
