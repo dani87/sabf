@@ -34,6 +34,8 @@
 #include <limits.h>
 #include <math.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -122,6 +124,7 @@ typedef struct {
     bool        tls;            // TLS is up on fd
     bool        tls_ready;      // ssl and conf are initialized
     int         io_errno;
+    int         send_errno;  // EPIPE / ECONNRESET from a send: we go on reading, as the answer may say why
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config  conf;
     Buf         out;            // the request head
@@ -709,7 +712,13 @@ static void connect_to(Req *r, const char *host, int port, bool proxy) {
         if (r->fd != fd) close(fd);
     }
     freeaddrinfo(list);
-    if (r->fd >= 0) return;
+    if (r->fd >= 0) {
+        // TLS writes its handshake in several small records: with Nagle on, the second waits for the server's
+        // delayed ACK (40 ms on Linux) on every connection
+        int one = 1;
+        setsockopt(r->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        return;
+    }
     if (late) timed_out(r);
     fail(r, ERR_OS, "can't connect to %s%s port %d: %s", proxy ? "the proxy " : "", host, port, strerror(err));
 }
@@ -742,9 +751,16 @@ static void connect_unix(Req *r) {
 
 static int bio_send(void *context, const unsigned char *data, size_t len) {
     Req *r = context;
+    if (r->send_errno) return (int)len;
     ssize_t n = send(r->fd, data, len, MSG_NOSIGNAL);
     if (n >= 0) return (int)n;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    // The server closed while we were still sending: it may have answered first (a TLS alert refusing our
+    // certificate, a 413 for a body it won't take), so the rest is dropped and the reading goes on
+    if (errno == EPIPE || errno == ECONNRESET) {
+        r->send_errno = errno;
+        return (int)len;
+    }
     r->io_errno = errno;
     return IO_FAILED;
 }
@@ -800,6 +816,10 @@ static const char *alert_text(Req *r, char *other, size_t size) {
 
 static void SABF_NORETURN io_failed(Req *r, int code) {
     const char *host = r->url.host;
+    if (r->send_errno && (code == IO_FAILED || code == MBEDTLS_ERR_SSL_CONN_EOF)) {  // nothing told us why
+        r->io_errno = r->send_errno;
+        code = IO_FAILED;
+    }
     if (code == IO_FAILED) fail(r, ERR_OS, "connection to %s failed: %s", host, strerror(r->io_errno));
     if (r->tls_ready && !r->tls) {  // during the handshake
         uint32_t flags = mbedtls_ssl_get_verify_result(&r->ssl);
@@ -1011,6 +1031,7 @@ static void read_head(Req *r) {
             if (len) break;
             if (avail > HEAD_MAX) bad_response(r, "the headers are too long");
             if (!fill(r)) {
+                if (avail == 0 && r->send_errno) io_failed(r, IO_FAILED);
                 if (avail == 0) fail(r, ERR_OS, "%s closed the connection without answering", r->url.host);
                 bad_response(r, "the connection closed in the middle of the headers");
             }
