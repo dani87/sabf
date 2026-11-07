@@ -5,17 +5,19 @@
 // argument of run() is exactly one argv entry, so spaces and quotes in values can't split or
 // inject anything.
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE  // clone
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -292,32 +294,106 @@ static void last_line(const char *s, size_t len, char *out, size_t size) {
     out[n] = '\0';
 }
 
-enum { STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
+enum { STAGE_NONE = -1, STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
 
-// In the child after fork(): only async-signal-safe calls from here to exec.
-// parent: a parallel() worker's pid (0 otherwise), so the command is killed if the worker is.
-static void SABF_NORETURN start_child(int stage_fd, int in, int out, int err, bool stream, const char *cwd,
-                                      const char *program, char **argv, char **envp, pid_t parent) {
-    int report[2] = {STAGE_STDIN, 0};
-    if (parent && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent)) _exit(127);
-    if (!stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
-    struct sigaction dfl;
+#define CHILD_STACK  65536           // the child's own stack until exec (it uses a few KB)
+#define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // when the child's environment has no PATH, as musl's execvp
+
+// A command to start. The child shares our memory until it execs or exits (spawn()), so it writes nothing but
+// `stage` and `error`, and only calls functions that are async-signal-safe.
+typedef struct {
+    const SabfState *S;
+    int         in, out, err;  // the child's ends of the pipes, or -1 (in: /dev/null unless stream)
+    bool        stream;        // inherit our stdin/stdout/stderr and process group
+    const char *cwd;
+    const char *program;       // a full path to execve, or NULL to search `path` for argv[0]
+    const char *path;          // PATH from the child's environment, or NULL
+    char      **argv, **envp;
+    pid_t       parent;        // a parallel() worker's pid (0 otherwise), so the command is killed if the worker is
+    sigset_t    mask;          // our signal mask before spawn() blocked everything
+    int         stage, error;  // set by the child if it fails before exec: STAGE_* and errno
+} Spawn;
+
+// argv[0] searched in `path` as execvp does (empty entries are the current directory), but with the child's PATH
+// and environment: execvp would read ours. Returns the errno that decides the failure.
+static int exec_search(const char *file, char **argv, char **envp, const char *path) {
+    if (strchr(file, '/')) {
+        execve(file, argv, envp);
+        return errno;
+    }
+    size_t k = strlen(file);
+    if (k == 0) return ENOENT;
+    if (k > NAME_MAX) return ENAMETOOLONG;
+    char buf[PATH_MAX];
+    bool denied = false;
+    for (const char *p = path ? path : DEFAULT_PATH;; ++p) {
+        const char *z = p;
+        while (*z && *z != ':') z++;
+        size_t l = (size_t)(z - p);
+        if (l + 1 + k < sizeof(buf)) {
+            memcpy(buf, p, l);
+            if (l) buf[l++] = '/';
+            memcpy(buf + l, file, k + 1);
+            execve(buf, argv, envp);
+            if (errno == EACCES) denied = true;
+            else if (errno != ENOENT && errno != ENOTDIR) return errno;
+        }
+        if (!*z) break;
+        p = z;
+    }
+    return denied ? EACCES : ENOENT;
+}
+
+// The child, on its own stack. Signal handlers we have would run on our memory, so every signal that has one is
+// reset before the mask is restored; ignored ones stay ignored across exec, except SIGPIPE.
+static int child_main(void *arg) {
+    Spawn *sp = arg;
+    struct sigaction dfl, old;
     memset(&dfl, 0, sizeof(dfl));
     dfl.sa_handler = SIG_DFL;
-    sigaction(SIGPIPE, &dfl, NULL);  // ignored handlers survive exec; commands expect the default
-    if (in < 0 && !stream) in = open("/dev/null", O_RDONLY);
-    if ((in >= 0 && dup2(in, 0) < 0) || (!stream && (dup2(out, 1) < 0 || dup2(err, 2) < 0))) goto fail;
-    report[0] = STAGE_CWD;
-    if (cwd && chdir(cwd) != 0) goto fail;
-    report[0] = STAGE_EXEC;
-    environ = envp;
-    if (program) execv(program, argv);  // already looked up (and allowed) by guard_run()
-    else execvp(argv[0], argv);
+    for (int sig = 1; sig < _NSIG; ++sig)
+        if (sig != SIGKILL && sig != SIGSTOP && sigaction(sig, NULL, &old) == 0 && old.sa_handler != SIG_DFL &&
+            (old.sa_handler != SIG_IGN || sig == SIGPIPE))
+            sigaction(sig, &dfl, NULL);  // SIGPIPE: we ignore it while feeding input; commands expect the default
+    if (sp->parent && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != sp->parent)) _exit(127);
+    if (!sp->stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
+    sigprocmask(SIG_SETMASK, &sp->mask, NULL);
+    serve_child(sp->S);  // the signal mask from before serve.auth(), and none of its sockets
+    int stage = STAGE_STDIN, in = sp->in;
+    if (in < 0 && !sp->stream) in = open("/dev/null", O_RDONLY);
+    if ((in >= 0 && dup2(in, 0) < 0) || (!sp->stream && (dup2(sp->out, 1) < 0 || dup2(sp->err, 2) < 0))) goto fail;
+    stage = STAGE_CWD;
+    if (sp->cwd && chdir(sp->cwd) != 0) goto fail;
+    stage = STAGE_EXEC;
+    if (sp->program) {
+        execve(sp->program, sp->argv, sp->envp);  // already looked up (and allowed) by guard_run()
+    } else {
+        errno = exec_search(sp->argv[0], sp->argv, sp->envp, sp->path);
+    }
 fail:
-    report[1] = errno;
-    ssize_t ignored = write(stage_fd, report, sizeof(report));
-    (void)ignored;
+    sp->error = errno;
+    sp->stage = stage;
     _exit(127);
+}
+
+// Starts the child without copying our address space, as posix_spawn does: with CLONE_VFORK we wait here until
+// it has exec'd or exited, so its stack can go right after, and afterwards sp->stage says whether exec failed.
+// fork() would copy the page tables and make every page copy-on-write, which costs milliseconds per command
+// once the heap is large. Returns the pid, or -1 with errno set.
+static pid_t spawn(Spawn *sp) {
+    sp->stage = STAGE_NONE;
+    sp->error = 0;
+    void *stack = mmap(NULL, CHILD_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+    if (stack == MAP_FAILED) return -1;
+    sigset_t all;
+    sigfillset(&all);
+    sigprocmask(SIG_SETMASK, &all, &sp->mask);
+    pid_t pid = clone(child_main, (char *)stack + CHILD_STACK, CLONE_VM | CLONE_VFORK | SIGCHLD, sp);
+    int saved = errno;
+    sigprocmask(SIG_SETMASK, &sp->mask, NULL);
+    munmap(stack, CHILD_STACK);
+    errno = saved;
+    return pid;
 }
 
 static bool make_pipe(int fds[2]) {
@@ -340,36 +416,28 @@ int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *
     for (int i = 0; i < nenv; ++i, e += strlen(e) + 1) envp[i] = (char *)e;
     envp[nenv] = NULL;
     // nothing raises from here on
-    int report[2] = {-1, -1}, o[2] = {-1, -1}, r[2] = {-1, -1};
+    int o[2] = {-1, -1}, r[2] = {-1, -1};
     pid_t pid = -1;
-    if (make_pipe(report) && make_pipe(o) && make_pipe(r)) {
+    Spawn sp = {.S = S, .in = -1, .out = -1, .err = -1, .program = program, .argv = argv, .envp = envp,
+                .parent = S->worker ? getpid() : 0};
+    if (make_pipe(o) && make_pipe(r)) {
         fflush(stdout);
         fflush(stderr);
-        pid_t worker = S->worker ? getpid() : 0;
-        pid = fork();
-        if (pid == 0) {
-            serve_child(S);
-            start_child(report[1], -1, o[1], r[1], false, NULL, program, argv, envp, worker);
-        }
+        sp.out = o[1];
+        sp.err = r[1];
+        pid = spawn(&sp);
         if (pid > 0) setpgid(pid, pid);  // the child does it too; whichever comes first
     }
     int saved = errno;
     free(envp);
     S->sp = base;
-    close_fd(&report[1]);
     close_fd(&o[1]);
     close_fd(&r[1]);
-    if (pid > 0) {  // the child reports a failure before exec through `report`; on success exec closes it
-        int failure[2];
-        ssize_t got;
-        while ((got = read(report[0], failure, sizeof(failure))) < 0 && errno == EINTR) {}
-        if (got == (ssize_t)sizeof(failure)) {
-            saved = failure[1];
-            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-            pid = -1;
-        }
+    if (pid > 0 && sp.stage != STAGE_NONE) {  // it failed before exec, and has exited
+        saved = sp.error;
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        pid = -1;
     }
-    close_fd(&report[0]);
     if (pid <= 0) {
         close_fd(&o[0]);
         close_fd(&r[0]);
@@ -513,22 +581,18 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     Child c;
     memset(&c, 0, sizeof(c));
     c.in = c.out = c.err = -1;
-    int report[2] = {-1, -1}, in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
     bool feed = input.type != VAL_NIL;
-    bool ok = make_pipe(report) && (!feed || make_pipe(in)) && (stream || (make_pipe(out) && make_pipe(err)));
+    bool ok = (!feed || make_pipe(in)) && (stream || (make_pipe(out) && make_pipe(err)));
     fflush(stdout);
     fflush(stderr);
-    pid_t worker = S->worker ? getpid() : 0;
-    if (ok) c.pid = fork();
+    Spawn sp = {.S = S, .in = in[0], .out = out[1], .err = err[1], .stream = stream, .cwd = cwd_text,
+                .program = allowed > 0 ? program : NULL, .path = path_var, .argv = argv, .envp = envp,
+                .parent = S->worker ? getpid() : 0};
+    if (ok) c.pid = spawn(&sp);
     c.group = !stream;
     if (c.pid > 0 && c.group) setpgid(c.pid, c.pid);  // the child does it too; whichever comes first
-    if (c.pid == 0 && ok) {
-        serve_child(S);  // the signal mask from before serve.auth(), and none of its sockets
-        start_child(report[1], in[0], out[1], err[1], stream, cwd_text, allowed > 0 ? program : NULL, argv, envp,
-                    worker);
-    }
     int saved = errno;
-    close_fd(&report[1]);
     close_fd(&in[0]);
     close_fd(&out[1]);
     close_fd(&err[1]);
@@ -537,18 +601,14 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     c.err = err[0];
     if (!ok || c.pid < 0) {
         c.pid = 0;
-        close_fd(&report[0]);
         abandon(&c);
         command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't start \"%s\": %s", cmd,
                       strerror(saved));
     }
 
-    // The child reports a failure before exec through `report`; on success exec closes it.
-    int failure[2];
-    ssize_t got;
-    while ((got = read(report[0], failure, sizeof(failure))) < 0 && errno == EINTR) {}
-    close_fd(&report[0]);
-    if (got == (ssize_t)sizeof(failure)) {
+    // A failure before exec (the child has exited).
+    int failure[2] = {sp.stage, sp.error};
+    if (sp.stage != STAGE_NONE) {
         abandon(&c);
         if (failure[0] == STAGE_EXEC && failure[1] == ENOENT)
             command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Command not found: \"%s\"", cmd);

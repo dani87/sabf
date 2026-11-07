@@ -41,16 +41,16 @@
 #include "serve.h"
 
 
-// In a forked child (async-signal-safe only): the signal mask from before serve.auth(), and none of the
-// server's sockets, so a command neither ignores SIGTERM nor keeps a port open after the server ends
-void serve_child(SabfState *S) {
-    Serve *sv = S->serve;
+// In a child: the signal mask from before serve.auth(), and none of the server's sockets, so a command neither
+// ignores SIGTERM nor keeps a port open after the server ends. Async-signal-safe only, and it writes nothing:
+// run()'s children share our memory until they exec.
+void serve_child(const SabfState *S) {
+    const Serve *sv = S->serve;
     if (!sv) return;
     sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
     if (sv->sfd >= 0) close(sv->sfd);
     for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
     for (int i = 0; i < sv->nconns; ++i) close(sv->conns[i].fd);
-    S->serve = NULL;
 }
 
 // ---- Setting up and tearing down ----

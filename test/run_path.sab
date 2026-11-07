@@ -1,0 +1,72 @@
+# run() finds commands in the PATH of the command's own environment (env and env=), as execvp would with it.
+# The child is started without copying our memory (clone with CLONE_VM | CLONE_VFORK), so this also checks
+# that it leaves our state alone: the signal mask, env and the heap.
+
+tmp = run("mktemp", "-d").out.strip()
+bin1 = fs.join(tmp, "bin1")
+bin2 = fs.join(tmp, "bin2")
+fs.mkdir(bin1)
+fs.mkdir(bin2)
+fs.write(fs.join(bin1, "sabf-tool"), "#!/bin/sh\necho bin1 \"$@\"\n", mode=0o755)
+fs.write(fs.join(bin2, "sabf-tool"), "#!/bin/sh\necho bin2 \"$@\"\n", mode=0o755)
+fs.write(fs.join(bin1, "sabf-plain"), "not executable\n", mode=0o644)
+fs.write(fs.join(bin2, "sabf-plain"), "#!/bin/sh\necho bin2 plain\n", mode=0o755)
+fs.write(fs.join(bin1, "sabf-noexec"), "not executable\n", mode=0o644)
+fs.write(fs.join(bin1, "sabf-noshebang"), "echo no shebang\n", mode=0o755)
+fs.mkdir(fs.join(bin1, "sabf-dir"))
+path = env["PATH"]
+
+def show(f):
+    try:
+        print(f())
+    except CommandError as e:
+        print("CommandError:", e)
+
+# env= and env decide, in that order
+show(lambda: run("sabf-tool", "a", env={"PATH": bin1 + ":" + bin2}).out.strip())   # bin1 a
+show(lambda: run("sabf-tool", env={"PATH": bin2 + ":" + bin1}).out.strip())        # bin2
+env["PATH"] = bin2 + ":" + path
+show(lambda: run("sabf-tool").out.strip())                                         # bin2
+del env["PATH"]
+show(lambda: run("sabf-tool", env={"PATH": bin1}).out.strip())                     # bin1
+env["PATH"] = path
+show(lambda: run("sabf-tool"))                     # Command not found: "sabf-tool"
+
+# an entry that can't be run (no x bit, a directory) is skipped; if nothing else is found, it's EACCES
+show(lambda: run("sabf-plain", env={"PATH": bin1 + ":" + bin2}).out.strip())       # bin2 plain
+show(lambda: run("sabf-noexec", env={"PATH": bin1 + ":" + bin2}))                  # Permission denied
+show(lambda: run("sabf-dir", env={"PATH": bin1}))                                  # Permission denied
+show(lambda: run("sabf-tool", env={"PATH": "/no/such:" + bin1 + "/sabf-tool:" + bin2}).out.strip())  # bin2
+
+# an empty entry is the current directory (cwd=), and a name with a slash isn't searched
+show(lambda: run("sabf-tool", cwd=bin1, env={"PATH": "/no/such:"}).out.strip())    # bin1
+show(lambda: run("sabf-tool", cwd=bin2, env={"PATH": "::/no/such"}).out.strip())   # bin2
+show(lambda: run("./sabf-tool", cwd=bin2, env={"PATH": bin1}).out.strip())         # bin2
+show(lambda: run(fs.join(bin1, "sabf-tool"), env={"PATH": ""}).out.strip())        # bin1
+show(lambda: run("sabf-tool", env={"PATH": ""}))   # not found: PATH is set, but empty means the current directory
+
+# never a shell: a script without #! isn't run with /bin/sh
+show(lambda: run("sabf-noshebang", env={"PATH": bin1}))   # Exec format error
+show(lambda: run(""))                                     # Command not found: ""
+try:
+    run("x" * 300)
+except CommandError as e:
+    print("too long" in str(e))                           # true (glibc and musl word ENAMETOOLONG differently)
+
+# the child starts with our signal mask, not with everything blocked, and ours is the same afterwards
+def blocked(text):
+    for line in text.splitlines():
+        if line.startswith("SigBlk:"): return line.split()[1]
+before = blocked(fs.read("/proc/self/status"))
+print(blocked(run("cat", "/proc/self/status").out) == before)   # true
+print(blocked(fs.read("/proc/self/status")) == before)          # true
+print([run("sh", "-c", "yes | head -c 4").out])                # ["y\ny\n"]: yes gets the default SIGPIPE
+
+# many commands with a large heap, while the GC runs
+big = [str(i) for i in range(200000)]
+n = 0
+for i in range(50):
+    n += len(run("echo", i).out)
+print(n, len(big), big[-1])                       # 140 200000 199999
+
+fs.rm(tmp, recursive=true)

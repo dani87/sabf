@@ -474,7 +474,7 @@ void deadline_check(SabfState *S, int line);  // process.c: TimeoutError once a 
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
 #ifndef SABF_CORE
-void serve_child(SabfState *S);      // serve.c: in a forked child, the signal mask from before serve.auth()
+void serve_child(const SabfState *S);  // serve.c: in a child, the mask from before serve.auth(), its fds closed
 #endif
 Value ip_from_text(SabfState *S, const char *s, size_t len);  // ip.c: an address, or nil if s isn't one
 // Between statements and loop steps: a hook past its time limit stops (cheap while no hook runs)
@@ -504,7 +504,7 @@ static inline void define_journal(SabfState *S) { define_missing(S, "journal"); 
 static inline void define_serve(SabfState *S) { define_missing(S, "serve"); }
 static inline void http_free(SabfState *S) { (void)S; }
 static inline void fw_free(SabfState *S) { (void)S; }
-static inline void serve_child(SabfState *S) { (void)S; }
+static inline void serve_child(const SabfState *S) { (void)S; }
 static inline bool http_is_response(Value v) { (void)v; return false; }
 static inline Value http_response_json(SabfState *S, Value v, int argc, int line) {
     (void)S, (void)argc, (void)line;

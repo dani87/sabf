@@ -1,0 +1,21 @@
+bin1 a
+bin2
+bin2
+bin1
+CommandError: Command not found: "sabf-tool"
+bin2 plain
+CommandError: Can't run "sabf-noexec": Permission denied
+CommandError: Can't run "sabf-dir": Permission denied
+bin2
+bin1
+bin2
+bin2
+bin1
+CommandError: Command not found: "sabf-tool"
+CommandError: Can't run "sabf-noshebang": Exec format error
+CommandError: Command not found: "''"
+true
+true
+true
+["y\ny\n"]
+140 200000 199999
