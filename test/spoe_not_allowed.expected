@@ -1,0 +1,4 @@
+NotAllowedError: Not allowed to listen on 127.0.0.1:12345 (see --allow-net)
+[stderr]
+NotAllowedError: Not allowed to listen on /tmp/spoe-na.sock (see --allow-net) on line 10
+[exit 1]

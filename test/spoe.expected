@@ -1,0 +1,83 @@
+check {"ip": 10.1.2.3, "v6": 2001:db8::1, "path": "/admin", "n": -5, "u": 7, "i": -3, "yes": true, "no": false, "blob": b"\x00\xff", "nothing": nil, 10: "unnamed", "big": 1099511627776}
+check {"ip": 192.168.0.1}
+nil
+health check: AGENT-HELLO, then closed
+  AGENT-HELLO version='2.0' max-frame-size=16380 capabilities='pipelining'
+  closed
+hello with a larger max-frame-size: capped at 1 MiB
+  AGENT-HELLO version='2.0' max-frame-size=1048576 capabilities='pipelining'
+every type of argument
+  ACK 7/300 set txn.ip='ip 10.1.2.3' set txn.seen=12
+every type of answer, scopes, unset
+  ACK 8/1 set txn.score=42 set txn.neg=-1 set txn.on=True set txn.user='bob' set txn.raw=b'\x01\x02' set txn.addr='ip ::1' set sess.who='x' set req.r=1 set res.r=2 set proc.p=3 set txn.t=4 set txn.a.b_c=5 unset txn.gone
+nil and {}: no actions; a message without a handler: ignored
+  ACK 9/2 (no actions)
+several messages in one frame, one failing: its variables dropped, error set
+  ACK 10/3 set txn.ip='ip 192.168.0.1' set txn.seen=1 set txn.score=42 set txn.neg=-1 set txn.on=True set txn.user='bob' set txn.raw=b'\x01\x02' set txn.addr='ip ::1' set sess.who='x' set req.r=1 set res.r=2 set proc.p=3 set txn.t=4 set txn.a.b_c=5 unset txn.gone set txn.error=1
+wrong answers: error
+  ACK 11/4 set txn.error=1
+  ACK 11/4 set txn.error=1
+  ACK 11/4 set txn.error=1
+  ACK 11/4 set txn.error=1
+  ACK 11/4 set txn.error=1
+  ACK 11/5 set txn.error=1
+pipelined: two frames sent before reading; answered in order
+  ACK 12/1 set txn.n=1
+  ACK 13/1 set txn.n=2
+an answer past max-frame-size: error
+  ACK 1/1 set txn.error=1
+protocol errors: AGENT-DISCONNECT, then closed
+  NOTIFY first
+  AGENT-DISCONNECT status-code=4 message='the first frame must be HAPROXY-HELLO'
+  closed
+  version 1.0 only
+  AGENT-DISCONNECT status-code=8 message="HAProxy doesn't offer SPOP version 2.0"
+  closed
+  versions offered
+  AGENT-DISCONNECT status-code=8 message="HAProxy doesn't offer SPOP version 2.0"
+  closed
+  no FIN (fragmented)
+  AGENT-DISCONNECT status-code=10 message='fragmentation is not supported'
+  closed
+  max-frame-size 100
+  AGENT-DISCONNECT status-code=9 message="HAProxy's max-frame-size is below 256"
+  closed
+  HTTP
+  AGENT-DISCONNECT status-code=3 message='frame too big'
+  closed
+  a frame past max-frame-size
+  AGENT-DISCONNECT status-code=3 message='frame too big'
+  a broken NOTIFY
+  AGENT-DISCONNECT status-code=4 message='invalid NOTIFY frame'
+  unknown frame types are ignored
+  ACK 1/1 (no actions)
+HAPROXY-DISCONNECT: answered and closed; an error is reported
+  AGENT-DISCONNECT status-code=0 message=''
+  closed
+  AGENT-DISCONNECT status-code=0 message=''
+  closed
+stop: idle connections get AGENT-DISCONNECT
+  AGENT-DISCONNECT status-code=0 message='agent is stopping'
+  closed
+one function for every message
+  ACK 1/1 set txn.name='first' set txn.args=1 unset txn.first set txn.name='second' set txn.args=2 set txn.first='x'
+  AGENT-DISCONNECT status-code=0 message='agent is stopping'
+false
+[stderr]
+serve.spoe: message fail: ZeroDivisionError: Floor division by zero on line 38 (error set)
+serve.spoe: message float: TypeError: serve.spoe(): variable "x" can't be float (bool, int, string, bytes, net.ip or nil to unset) on line 49 (error set)
+serve.spoe: message badname: ValueError: serve.spoe(): "a-b" isn't a valid variable name (letters, digits, '_' and '.') on line 49 (error set)
+serve.spoe: message badkey: TypeError: serve.spoe(): variable names must be strings, not int on line 49 (error set)
+serve.spoe: message list: TypeError: serve.spoe(): a handler must return a dict of variables or nil, not list on line 49 (error set)
+serve.spoe: message timeout: TimeoutError: the serve.spoe() hook ran past its time limit (300ms) on line 31 (error set)
+serve.spoe: message check: OverflowError: serve.spoe(): HAProxy sent 9223372036854775808, past the int range on line 49 (error set)
+serve.spoe: the answer is larger than HAProxy's max-frame-size (417 bytes, at most 300) (error set)
+serve.spoe: closing a connection from HAProxy: the first frame must be HAPROXY-HELLO (status 4)
+serve.spoe: closing a connection from HAProxy: HAProxy doesn't offer SPOP version 2.0 (status 8)
+serve.spoe: closing a connection from HAProxy: HAProxy doesn't offer SPOP version 2.0 (status 8)
+serve.spoe: closing a connection from HAProxy: fragmentation is not supported (status 10)
+serve.spoe: closing a connection from HAProxy: HAProxy's max-frame-size is below 256 (status 9)
+serve.spoe: closing a connection from HAProxy: frame too big (status 3)
+serve.spoe: closing a connection from HAProxy: frame too big (status 3)
+serve.spoe: closing a connection from HAProxy: invalid NOTIFY frame (status 4)
+serve.spoe: HAProxy closed a connection: timeout (status 2)

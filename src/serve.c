@@ -16,6 +16,9 @@
 // SIGTERM and SIGINT are blocked and read from a signalfd (no handlers, no globals): the server stops
 // accepting, finishes the requests it has, and serve.auth() returns nil. Children started meanwhile get
 // the old signal mask back (serve_child). With listen=nil the sockets come from systemd socket activation.
+//
+// serve.spoe() (spoe.c, HAProxy's SPOP) shares all of this through include/serve.h: the listening, the loop
+// (Serve.spoe picks the protocol per connection), the stop and the hook calls (serve_protected, serve_call).
 
 #define _GNU_SOURCE  // accept4, SOCK_NONBLOCK, signalfd, strcasecmp
 #include <errno.h>
@@ -35,47 +38,8 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include "lang.h"
+#include "serve.h"
 
-enum {
-    LISTEN_MAX = 16,        // sockets (addresses a name resolves to, or systemd's)
-    CONN_MAX = 1024,        // connections at once; more wait in the backlog
-    HEAD_MAX = 64 * 1024,   // request line + headers (431 past it)
-    HEADERS_MAX = 100,      // header lines (431 past it)
-    BODY_MAX = 1024 * 1024  // request body (413 past it)
-};
-#define PARTIAL_SECONDS 10.0  // a request must arrive within this, once it began
-#define IDLE_SECONDS 60.0     // a kept-alive connection with nothing to do is closed after this
-#define WRITE_SECONDS 10.0    // a response must be taken within this
-
-typedef struct {
-    int    fd;
-    char  *in;          // what arrived and wasn't handled yet: in[0..len)
-    size_t len, cap;
-    char  *out;         // what's left to send: out[off..out_len)
-    size_t out_len, out_off, out_cap;
-    double until;       // monotonic: closed if nothing happens by then
-    bool   close_after; // close once out is sent
-} Conn;
-
-struct Serve {
-    sigset_t old_mask;
-    int      sfd;  // signalfd for SIGTERM / SIGINT
-    int      listen[LISTEN_MAX];
-    int      nlisten;
-    char     unix_path[sizeof(((struct sockaddr_un *)0)->sun_path)];  // our socket file, removed at the end
-    dev_t    unix_dev;
-    ino_t    unix_ino;
-    Conn    *conns;
-    int      nconns;
-    struct pollfd *fds;
-    short   *revents;  // what poll() said about each connection
-    char    *buf;      // a response being built
-    size_t   buf_len, buf_cap;
-    double   accept_after;  // out of file descriptors: accept() again from then on
-    bool     stopping;
-};
-typedef struct Serve Serve;
 
 // ---- Hook time limits (used by interp.c, process.c, http.c, ...) ----
 
@@ -86,7 +50,8 @@ void deadline_check(SabfState *S, int line) {
     S->deadline = -1;  // past it: every later check raises again, and except can't catch it
     char limit[32];
     format_duration(limit, sizeof(limit), S->deadline_limit);
-    sabf_raise(S, ERR_TIMEOUT, line, "the serve.auth() hook ran past its time limit (%s)", limit);
+    sabf_raise(S, ERR_TIMEOUT, line, "the %s() hook ran past its time limit (%s)", S->serve ? S->serve->name : "serve.auth",
+               limit);
 }
 
 double limit_seconds(SabfState *S, double seconds, int line) {
@@ -148,7 +113,7 @@ static void free_serve(SabfState *S, Serve *sv) {
 static void add_listener(SabfState *S, Serve *sv, int fd, const char *what, int line) {
     if (sv->nlisten == LISTEN_MAX) {
         close(fd);
-        sabf_raise(S, ERR_VALUE, line, "serve.auth(): more than %d sockets to listen on (%s)", LISTEN_MAX, what);
+        sabf_raise(S, ERR_VALUE, line, "%s(): more than %d sockets to listen on (%s)", sv->name, LISTEN_MAX, what);
     }
     sv->listen[sv->nlisten++] = fd;
 }
@@ -159,30 +124,30 @@ static void listen_unix(SabfState *S, Serve *sv, const char *path, Value mode, i
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof(addr.sun_path))
-        sabf_raise(S, ERR_VALUE, line, "serve.auth(): the socket path is too long (at most %zu bytes)",
+        sabf_raise(S, ERR_VALUE, line, "%s(): the socket path is too long (at most %zu bytes)", sv->name,
                    sizeof(addr.sun_path) - 1);
-    if (sv->unix_path[0]) sabf_raise(S, ERR_VALUE, line, "serve.auth(): only one unix socket can be given");
+    if (sv->unix_path[0]) sabf_raise(S, ERR_VALUE, line, "%s(): only one unix socket can be given", sv->name);
     guard_listen(S, NULL, 0, path, line);
     memcpy(addr.sun_path, path, strlen(path));
 
     struct stat st;
     if (lstat(path, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode)) os_error(S, line, EEXIST, "serve.auth(): %s isn't a socket", path);
+        if (!S_ISSOCK(st.st_mode)) os_error(S, line, EEXIST, "%s(): %s isn't a socket", sv->name, path);
         int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (probe < 0) os_error(S, line, errno, "serve.auth(): %s", path);
+        if (probe < 0) os_error(S, line, errno, "%s(): %s", sv->name, path);
         bool live = connect(probe, (struct sockaddr *)&addr, sizeof(addr)) == 0;
         int err = errno;
         close(probe);
-        if (live) os_error(S, line, EADDRINUSE, "serve.auth(): another server is listening on %s", path);
-        if (err != ECONNREFUSED) os_error(S, line, err, "serve.auth(): %s", path);
-        if (unlink(path) != 0 && errno != ENOENT) os_error(S, line, errno, "serve.auth(): can't remove the old %s", path);
+        if (live) os_error(S, line, EADDRINUSE, "%s(): another server is listening on %s", sv->name, path);
+        if (err != ECONNREFUSED) os_error(S, line, err, "%s(): %s", sv->name, path);
+        if (unlink(path) != 0 && errno != ENOENT) os_error(S, line, errno, "%s(): can't remove the old %s", sv->name, path);
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) os_error(S, line, errno, "serve.auth(): %s", path);
+    if (fd < 0) os_error(S, line, errno, "%s(): %s", sv->name, path);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         int err = errno;
         close(fd);
-        os_error(S, line, err, "serve.auth(): can't listen on %s", path);
+        os_error(S, line, err, "%s(): can't listen on %s", sv->name, path);
     }
     if (lstat(path, &st) == 0) {
         memcpy(sv->unix_path, path, strlen(path) + 1);
@@ -192,12 +157,12 @@ static void listen_unix(SabfState *S, Serve *sv, const char *path, Value mode, i
     if (mode.type == VAL_INT && chmod(path, (mode_t)mode.as.i) != 0) {
         int err = errno;
         close(fd);
-        os_error(S, line, err, "serve.auth(): can't set the mode of %s", path);
+        os_error(S, line, err, "%s(): can't set the mode of %s", sv->name, path);
     }
     if (listen(fd, SOMAXCONN) != 0) {
         int err = errno;
         close(fd);
-        os_error(S, line, err, "serve.auth(): can't listen on %s", path);
+        os_error(S, line, err, "%s(): can't listen on %s", sv->name, path);
     }
     add_listener(S, sv, fd, path, line);
 }
@@ -219,7 +184,7 @@ static void listen_tcp(SabfState *S, Serve *sv, const char *text, int line) {
     if (!colon || hlen == 0 || hlen >= sizeof(host) || colon[1] < '0' || colon[1] > '9' || *end || port < 1 ||
         port > 65535)
         sabf_raise(S, ERR_VALUE, line,
-                   "serve.auth() listen must be \"host:port\", \"[ipv6]:port\" or a unix socket \"/path\", not \"%.200s\"",
+                   "%s() listen must be \"host:port\", \"[ipv6]:port\" or a unix socket \"/path\", not \"%.200s\"", sv->name,
                    text);
     memcpy(host, h, hlen);
     host[hlen] = '\0';
@@ -235,7 +200,7 @@ static void listen_tcp(SabfState *S, Serve *sv, const char *text, int line) {
     fflush(stdout);
     int status = getaddrinfo(host, service, &hints, &list);
     if (status != 0)
-        sabf_raise(S, ERR_OS, line, "serve.auth(): can't resolve \"%s\": %s", host,
+        sabf_raise(S, ERR_OS, line, "%s(): can't resolve \"%s\": %s", sv->name, host,
                    status == EAI_SYSTEM ? strerror(errno) : gai_strerror(status));
     // Every address it resolves to; one the system can't have (no IPv6) is skipped if another works
     int err = 0, bound = 0;
@@ -265,7 +230,7 @@ static void listen_tcp(SabfState *S, Serve *sv, const char *text, int line) {
         bound++;
     }
     freeaddrinfo(list);
-    if (!bound) os_error(S, line, err ? err : EADDRNOTAVAIL, "serve.auth(): can't listen on %s", text);
+    if (!bound) os_error(S, line, err ? err : EADDRNOTAVAIL, "%s(): can't listen on %s", sv->name, text);
 }
 
 // systemd socket activation: LISTEN_PID is us, LISTEN_FDS sockets from fd 3 on. The variables are removed
@@ -273,13 +238,13 @@ static void listen_tcp(SabfState *S, Serve *sv, const char *text, int line) {
 static void listen_systemd(SabfState *S, Serve *sv, int line) {
     const char *pid = getenv("LISTEN_PID"), *fds = getenv("LISTEN_FDS");
     if (!pid || !fds || atol(pid) != (long)getpid() || atoi(fds) < 1)
-        sabf_raise(S, ERR_VALUE, line, "serve.auth() needs listen= (or sockets from systemd socket activation)");
+        sabf_raise(S, ERR_VALUE, line, "%s() needs listen= (or sockets from systemd socket activation)", sv->name);
     int n = atoi(fds);
     for (int fd = 3; fd < 3 + n; ++fd) {
         int listening = 0;
         socklen_t size = sizeof(listening);
         if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &size) != 0 || !listening)
-            sabf_raise(S, ERR_VALUE, line, "serve.auth(): systemd's fd %d isn't a listening socket", fd);
+            sabf_raise(S, ERR_VALUE, line, "%s(): systemd's fd %d isn't a listening socket", sv->name, fd);
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
         add_listener(S, sv, fd, "systemd's sockets", line);
@@ -321,6 +286,7 @@ static void close_conn(Serve *sv, int i) {
 }
 
 static void accept_all(Serve *sv, int lfd) {
+    double now = monotonic_seconds();
     while (sv->nconns < CONN_MAX) {
         int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (fd < 0 && errno == EINTR) continue;
@@ -330,11 +296,12 @@ static void accept_all(Serve *sv, int lfd) {
         Conn *c = &sv->conns[sv->nconns++];
         memset(c, 0, sizeof(*c));
         c->fd = fd;
-        c->until = monotonic_seconds() + IDLE_SECONDS;
+        c->started = now;
+        c->until = now + (sv->spoe ? PARTIAL_SECONDS : IDLE_SECONDS);
     }
 }
 
-static bool grow(char **p, size_t *cap, size_t need) {
+bool serve_grow(char **p, size_t *cap, size_t need) {
     if (need <= *cap) return true;
     size_t n = *cap ? *cap : 4096;
     while (n < need) n *= 2;
@@ -346,7 +313,7 @@ static bool grow(char **p, size_t *cap, size_t need) {
 }
 
 // Sends what it can; false if the connection broke
-static bool flush_conn(Conn *c) {
+bool serve_flush(Conn *c) {
     while (c->out_off < c->out_len) {
         ssize_t n = send(c->fd, c->out + c->out_off, c->out_len - c->out_off, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
@@ -360,8 +327,8 @@ static bool flush_conn(Conn *c) {
     return true;
 }
 
-static void queue(Conn *c, const char *data, size_t len) {
-    if (!grow(&c->out, &c->out_cap, c->out_len + len)) {
+void serve_queue(Conn *c, const char *data, size_t len) {
+    if (!serve_grow(&c->out, &c->out_cap, c->out_len + len)) {
         c->close_after = true;  // nothing more can be sent
         return;
     }
@@ -393,7 +360,7 @@ static void plain_response(Conn *c, int status) {
     char head[160];
     int n = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status,
                      reason(status));
-    queue(c, head, (size_t)n);
+    serve_queue(c, head, (size_t)n);
     c->close_after = true;
     c->len = 0;
 }
@@ -728,11 +695,13 @@ static Value make_request(SabfState *S, Conn *c, const Request *rq) {
 
 // ---- Responses ----
 
-static void buf_add(SabfState *S, Serve *sv, const char *s, size_t len) {
-    if (!grow(&sv->buf, &sv->buf_cap, sv->buf_len + len)) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
-    memcpy(sv->buf + sv->buf_len, s, len);
+void serve_buf(SabfState *S, Serve *sv, const void *data, size_t len) {
+    if (!serve_grow(&sv->buf, &sv->buf_cap, sv->buf_len + len)) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
+    memcpy(sv->buf + sv->buf_len, data, len);
     sv->buf_len += len;
 }
+
+static void buf_add(SabfState *S, Serve *sv, const char *s, size_t len) { serve_buf(S, sv, s, len); }
 
 static void buf_text(SabfState *S, Serve *sv, const char *s) { buf_add(S, sv, s, strlen(s)); }
 
@@ -853,13 +822,6 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
 
 // ---- The hook ----
 
-typedef struct {
-    Value fn;
-    double timeout;
-    bool allow_on_error;
-    int line;
-} Options;
-
 static void report(SabfState *S, const Value *request, bool allowed) {
     if (request->type != VAL_NAMESPACE) {  // making it failed (out of memory)
         fflush(stdout);
@@ -887,71 +849,104 @@ static void report(SabfState *S, const Value *request, bool allowed) {
     fflush(stderr);
 }
 
+// Runs body(S, ctx) under its own error handler (see serve.h)
+int serve_protected(SabfState *S, void (*body)(SabfState *, void *), void *ctx) {
+    volatile int base = S->sp, depth = S->depth, frames = S->frame_count, line = S->line;
+    jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
+    Value handling = S->handling;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) == 0) {
+        body(S, ctx);
+        S->error_jmp = outer;
+        S->sp = base;
+        return 1;
+    }
+    S->error_jmp = outer;
+    S->deadline = 0;
+    S->sp = base;
+    S->depth = depth;
+    S->frame_count = frames;
+    S->line = line;
+    S->handling = handling;
+    S->return_value = make_nil();
+    S->err_details = make_nil();
+    return S->exiting ? -1 : 0;
+}
+
+Value serve_call(SabfState *S, const ServeOptions *o, Value fn, Value *arg) {
+    S->deadline = monotonic_seconds() + o->timeout;
+    S->deadline_limit = o->timeout;
+    S->deadline_ticks = 0;
+    Value result = sabf_call(S, fn, arg, 1, o->line);
+    deadline_check(S, o->line);  // a result that came too late still counts as a timeout
+    S->deadline = 0;
+    return result;
+}
+
+void serve_error_text(SabfState *S, char *buf, size_t size) {
+    const char *kind = S->err_kind ? S->err_kind->name : "Error";
+    if (S->err_line > 0) snprintf(buf, size, "%s: %s on line %d", kind, S->err_message, S->err_line);
+    else snprintf(buf, size, "%s: %s", kind, S->err_message);
+}
+
+typedef struct {
+    Serve *sv;
+    Conn *c;
+    const Request *rq;
+    const ServeOptions *o;
+    int slot;  // the request's stack slot
+    bool head_only, closing;
+} Handling;
+
+static void handle_body(SabfState *S, void *ctx) {
+    Handling *h = ctx;
+    S->stack[h->slot] = make_request(S, h->c, h->rq);
+    Value result = serve_call(S, h->o, h->o->fn, &S->stack[h->slot]);
+    push(S, result);
+    build_response(S, h->sv, result, h->head_only, h->closing, h->o->line);
+}
+
 // Runs the hook for one request and queues the response. sys.exit() in the hook ends the server: false.
-static bool handle(SabfState *S, Serve *sv, Conn *c, const Request *rq, const Options *o) {
+static bool handle(SabfState *S, Serve *sv, Conn *c, const Request *rq, const ServeOptions *o) {
     bool head_only = rq->method_len == 4 && memcmp(rq->method, "HEAD", 4) == 0;
     bool closing = !rq->keep_alive || sv->stopping;
     int base = S->sp;
     push(S, make_nil());  // the request, once made
-
-    jmp_buf on_error;
-    jmp_buf *volatile outer = S->error_jmp;
-    volatile int depth = S->depth, frames = S->frame_count, line = S->line;
-    Value handling = S->handling;
-    S->error_jmp = &on_error;
-    if (setjmp(on_error) == 0) {
-        S->stack[base] = make_request(S, c, rq);
-        S->deadline = monotonic_seconds() + o->timeout;
-        S->deadline_limit = o->timeout;
-        S->deadline_ticks = 0;
-        Value result = sabf_call(S, o->fn, &S->stack[base], 1, o->line);
-        S->sp = base + 1;
-        push(S, result);
-        deadline_check(S, o->line);  // a result that came too late still counts as a timeout
-        S->deadline = 0;
-        build_response(S, sv, result, head_only, closing, o->line);
-        S->error_jmp = outer;
-    } else {
-        S->error_jmp = outer;
-        S->deadline = 0;
-        S->sp = base + 1;
-        S->depth = depth;
-        S->frame_count = frames;
-        S->line = line;
-        S->handling = handling;
-        S->return_value = make_nil();
-        S->err_details = make_nil();
-        if (S->exiting) {
-            S->sp = base;
-            return false;
-        }
+    Handling h = {sv, c, rq, o, base, head_only, closing};
+    int r = serve_protected(S, handle_body, &h);
+    if (r < 0) {
+        S->sp = base;
+        return false;
+    }
+    if (r == 0) {
         report(S, &S->stack[base], o->allow_on_error);
         build_response(S, sv, make_int(o->allow_on_error ? 200 : 500), head_only, closing, o->line);  // can't fail
     }
     fflush(stdout);  // what the hook printed, now rather than when a buffer fills
     S->sp = base;
-    queue(c, sv->buf, sv->buf_len);
+    serve_queue(c, sv->buf, sv->buf_len);
     if (closing) c->close_after = true;
     return true;
 }
 
 // ---- The loop ----
 
-static double option_seconds(SabfState *S, Value v, double fallback, int line) {
+static double option_seconds(SabfState *S, const char *fname, Value v, double fallback, int line) {
     if (v.type == VAL_NIL) return fallback;
     if (!is_number(v) || v.type == VAL_BOOL)
-        sabf_raise(S, ERR_TYPE, line, "serve.auth() timeout must be a number of seconds, not %s",
+        sabf_raise(S, ERR_TYPE, line, "%s() timeout must be a number of seconds, not %s", fname,
                    value_type_to_string(v.type));
     double s = as_float(v);
-    if (!(s > 0) || s > 3600) sabf_raise(S, ERR_VALUE, line, "serve.auth() timeout must be more than 0 and at most 1h");
+    if (!(s > 0) || s > 3600) sabf_raise(S, ERR_VALUE, line, "%s() timeout must be more than 0 and at most 1h", fname);
     return s;
 }
 
 // Reads what the connection has and handles every request that's complete; false if it should close now
-static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const Options *o, bool readable, bool *exiting) {
+static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, bool readable, bool *exiting) {
     if (readable && !c->close_after) {
         for (;;) {
-            if (!grow(&c->in, &c->cap, c->len + 16384 + 1)) return false;
+            if (!serve_grow(&c->in, &c->cap, c->len + 16384 + 1)) return false;
             ssize_t n = recv(c->fd, c->in + c->len, c->cap - c->len - 1, 0);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
@@ -978,17 +973,21 @@ static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const Options *o, bool 
         c->len -= used;
         c->until = monotonic_seconds() + (c->len ? PARTIAL_SECONDS : IDLE_SECONDS);
     }
-    if (!flush_conn(c)) return false;
+    if (!serve_flush(c)) return false;
     return !(c->close_after && c->out_len == 0);
 }
 
-static void serve_loop(SabfState *S, Serve *sv, const Options *o) {
+static void serve_loop(SabfState *S, Serve *sv, const ServeOptions *o) {
     bool exiting = false;
     for (;;) {
         double now = monotonic_seconds();
         if (sv->stopping) {
-            for (int i = sv->nconns - 1; i >= 0; --i)  // idle kept-alive connections: nothing in flight
-                if (sv->conns[i].len == 0 && sv->conns[i].out_len == 0) close_conn(sv, i);
+            for (int i = sv->nconns - 1; i >= 0; --i) {  // idle connections: nothing in flight
+                Conn *c = &sv->conns[i];
+                if (c->len || c->out_len) continue;
+                if (sv->spoe && c->frame_max && !c->close_after) spoe_stop(c);  // HAProxy is told first
+                else close_conn(sv, i);
+            }
             if (sv->nconns == 0) return;
         }
         int n = 0;
@@ -1006,12 +1005,13 @@ static void serve_loop(SabfState *S, Serve *sv, const Options *o) {
             Conn *c = &sv->conns[i];
             short events = c->out_len > c->out_off ? POLLOUT : POLLIN;
             sv->fds[n++] = (struct pollfd){c->fd, events, 0};
+            if (c->until == 0) continue;  // no time limit
             double left = c->until > now ? c->until - now : 0;
             if (wait < 0 || left < wait) wait = left;
         }
         int ms = wait < 0 ? -1 : wait > 3600 ? 3600000 : (int)(wait * 1000) + 1;
         if (poll(sv->fds, (nfds_t)n, ms) < 0 && errno != EINTR)
-            sabf_raise(S, ERR_OS, o->line, "serve.auth(): %s", strerror(errno));
+            sabf_raise(S, ERR_OS, o->line, "%s(): %s", sv->name, strerror(errno));
 
         if (sv->fds[0].revents) {
             struct signalfd_siginfo si;
@@ -1037,8 +1037,10 @@ static void serve_loop(SabfState *S, Serve *sv, const Options *o) {
             Conn *c = &sv->conns[i];
             bool keep;
             if (revents[i] & (POLLERR | POLLNVAL)) keep = false;
-            else if (revents[i]) keep = serve_conn(S, sv, c, o, (revents[i] & (POLLIN | POLLHUP)) != 0, &exiting);
-            else keep = now < c->until;
+            else if (revents[i]) {
+                bool readable = (revents[i] & (POLLIN | POLLHUP)) != 0;
+                keep = sv->spoe ? spoe_conn(S, sv, c, o, readable, &exiting) : serve_conn(S, sv, c, o, readable, &exiting);
+            } else keep = c->until == 0 || now < c->until;
             if (!keep && !exiting) close_conn(sv, i);
         }
         if (exiting) sabf_rethrow(S);  // sys.exit() in a hook
@@ -1048,7 +1050,7 @@ static void serve_loop(SabfState *S, Serve *sv, const Options *o) {
 typedef struct {
     Value   listen, mode;  // rooted: serve.auth()'s arguments
     int     count;         // listen items; 0 = systemd's sockets
-    Options o;
+    ServeOptions o;
 } Setup;
 
 // Listens, blocks the stop signals, then serves until stopped
@@ -1071,7 +1073,7 @@ static void run_server(SabfState *S, Serve *sv, const Setup *u) {
     if (sv->sfd < 0) {
         int err = errno;
         sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
-        os_error(S, line, err, "serve.auth(): signalfd");
+        os_error(S, line, err, "%s(): signalfd", sv->name);
     }
     S->serve = sv;
     audit_end(S, AUDIT_NO_CODE);
@@ -1079,51 +1081,75 @@ static void run_server(SabfState *S, Serve *sv, const Setup *u) {
     serve_loop(S, sv, &u->o);
 }
 
-// serve.auth(fn, listen=nil, timeout=1s, on_error="deny", mode=nil)
-static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
-    expect_argc(S, "serve.auth", argc, 1, 5, line);
+static bool is_callable(Value v) { return v.type == VAL_FUNCTION || v.type == VAL_NATIVE; }
+
+// serve.spoe's handlers: a function, or a dict of message name -> function
+static void check_handlers(SabfState *S, Value fn, int line) {
+    if (is_callable(fn)) return;
+    if (fn.type != VAL_DICT)
+        sabf_raise(S, ERR_TYPE, line, "serve.spoe() needs a function or a dict of message name -> function, not %s",
+                   value_type_to_string(fn.type));
+    ObjDict *d = AS_DICT(fn);
+    if (d->count == 0) sabf_raise(S, ERR_VALUE, line, "serve.spoe() got an empty dict of handlers");
+    for (int i = 0; i < d->used; ++i) {
+        DictEntry *e = &d->entries[i];
+        if (e->key.type == VAL_UNDEF) continue;
+        if (e->key.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "serve.spoe() message names must be strings, not %s",
+                       value_type_to_string(e->key.type));
+        if (!is_callable(e->value))
+            sabf_raise(S, ERR_TYPE, line, "serve.spoe() handler for \"%.100s\" must be a function, not %s",
+                       AS_STRING(e->key)->chars, value_type_to_string(e->value.type));
+    }
+}
+
+// serve.auth(fn, listen=nil, timeout=1s, on_error="deny", mode=nil) and
+// serve.spoe(fn, listen=nil, timeout=1s, mode=nil), whose args come as serve.auth's (on_error nil)
+static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, Value *args, int line) {
     Value listen = argc > 1 ? args[1] : make_nil(), on_error = argc > 3 ? args[3] : make_nil();
     Value mode = argc > 4 ? args[4] : make_nil();
-    Options o = {args[0], option_seconds(S, argc > 2 ? args[2] : make_nil(), 1, line), false, line};
-    if (args[0].type != VAL_FUNCTION && args[0].type != VAL_NATIVE)
-        sabf_raise(S, ERR_TYPE, line, "serve.auth() needs a function, not %s", value_type_to_string(args[0].type));
+    ServeOptions o = {args[0], option_seconds(S, fname, argc > 2 ? args[2] : make_nil(), 1, line), false, line};
+    if (spoe) check_handlers(S, args[0], line);
+    else if (!is_callable(args[0]))
+        sabf_raise(S, ERR_TYPE, line, "%s() needs a function, not %s", fname, value_type_to_string(args[0].type));
     if (on_error.type != VAL_NIL) {
         if (on_error.type != VAL_STRING)
-            sabf_raise(S, ERR_TYPE, line, "serve.auth() on_error must be \"deny\" or \"allow\", not %s",
+            sabf_raise(S, ERR_TYPE, line, "%s() on_error must be \"deny\" or \"allow\", not %s", fname,
                        value_type_to_string(on_error.type));
         if (strcmp(AS_STRING(on_error)->chars, "allow") == 0) o.allow_on_error = true;
         else if (strcmp(AS_STRING(on_error)->chars, "deny") != 0)
-            sabf_raise(S, ERR_VALUE, line, "serve.auth() on_error must be \"deny\" or \"allow\", not \"%.100s\"",
+            sabf_raise(S, ERR_VALUE, line, "%s() on_error must be \"deny\" or \"allow\", not \"%.100s\"", fname,
                        AS_STRING(on_error)->chars);
     }
     int count = 0;
     if (listen.type == VAL_STRING) count = 1;
     else if (listen.type == VAL_LIST) count = AS_LIST(listen)->count;
     else if (listen.type != VAL_NIL)
-        sabf_raise(S, ERR_TYPE, line, "serve.auth() listen must be a string or a list of them, not %s",
+        sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not %s", fname,
                    value_type_to_string(listen.type));
-    if (listen.type == VAL_LIST && count == 0) sabf_raise(S, ERR_VALUE, line, "serve.auth() listen is an empty list");
+    if (listen.type == VAL_LIST && count == 0) sabf_raise(S, ERR_VALUE, line, "%s() listen is an empty list", fname);
     bool unix_given = false;
     for (int i = 0; i < count; ++i) {
         Value item = listen.type == VAL_LIST ? AS_LIST(listen)->items[i] : listen;
         if (item.type != VAL_STRING)
-            sabf_raise(S, ERR_TYPE, line, "serve.auth() listen must be a string or a list of them, not a list holding %s",
+            sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not a list holding %s", fname,
                        value_type_to_string(item.type));
         if (memchr(AS_STRING(item)->chars, '\0', AS_STRING(item)->len) || AS_STRING(item)->len == 0)
-            sabf_raise(S, ERR_VALUE, line, "serve.auth() listen is empty or holds a NUL character");
+            sabf_raise(S, ERR_VALUE, line, "%s() listen is empty or holds a NUL character", fname);
         if (AS_STRING(item)->chars[0] == '/') unix_given = true;
     }
     if (mode.type != VAL_NIL) {
         if (mode.type != VAL_INT)
-            sabf_raise(S, ERR_TYPE, line, "serve.auth() mode must be an int (0o660), not %s", value_type_to_string(mode.type));
+            sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int (0o660), not %s", fname, value_type_to_string(mode.type));
         if (mode.as.i < 0 || mode.as.i > 0777)
-            sabf_raise(S, ERR_VALUE, line, "serve.auth() mode must be 0 to 0o777");
-        if (!unix_given) sabf_raise(S, ERR_VALUE, line, "serve.auth() mode is for a unix socket (listen=\"/path\")");
+            sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o777", fname);
+        if (!unix_given) sabf_raise(S, ERR_VALUE, line, "%s() mode is for a unix socket (listen=\"/path\")", fname);
     }
-    if (S->serve || S->deadline != 0) sabf_raise(S, ERR_VALUE, line, "serve.auth() is already running");
-    if (S->worker) sabf_raise(S, ERR_VALUE, line, "serve.auth() can't run inside parallel()");
+    if (S->serve || S->deadline != 0)
+        sabf_raise(S, ERR_VALUE, line, "%s() is already running", S->serve ? S->serve->name : fname);
+    if (S->worker) sabf_raise(S, ERR_VALUE, line, "%s() can't run inside parallel()", fname);
 
-    audit_begin(S, "serve.auth", line);
+    audit_begin(S, fname, line);
     for (int i = 0; i < count; ++i) {
         Value item = listen.type == VAL_LIST ? AS_LIST(listen)->items[i] : listen;
         audit_arg(S, AS_STRING(item)->chars, AS_STRING(item)->len);
@@ -1145,6 +1171,8 @@ static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
     sv->fds = fds;
     sv->revents = revents;
     sv->sfd = -1;
+    sv->name = fname;
+    sv->spoe = spoe;
 
     // Everything after setjmp() goes through u (in memory), so longjmp can't clobber what it needs
     Setup u = {listen, mode, count, o};
@@ -1163,11 +1191,26 @@ static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
     return make_nil();
 }
 
+static Value serve_auth(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "serve.auth", argc, 1, 5, line);
+    return serve_start(S, "serve.auth", false, argc, args, line);
+}
+
+// serve.spoe(fn, listen=nil, timeout=1s, mode=nil): an agent for HAProxy's SPOE (spoe.c)
+static Value serve_spoe(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "serve.spoe", argc, 1, 4, line);
+    Value a[5] = {args[0], argc > 1 ? args[1] : make_nil(), argc > 2 ? args[2] : make_nil(), make_nil(),
+                  argc > 3 ? args[3] : make_nil()};
+    return serve_start(S, "serve.spoe", true, 5, a, line);
+}
+
 static const char *const auth_params[] = {NULL, "listen", "timeout", "on_error", "mode"};
+static const char *const spoe_params[] = {NULL, "listen", "timeout", "mode"};
 
 void define_serve(SabfState *S) {
     static const BuiltinSpec specs[] = {
         {"auth", serve_auth, auth_params, 5, false},
+        {"spoe", serve_spoe, spoe_params, 4, false},
     };
-    define_namespace(S, "serve", specs, 1, NULL, 0);
+    define_namespace(S, "serve", specs, 2, NULL, 0);
 }

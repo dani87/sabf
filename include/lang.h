@@ -348,7 +348,7 @@ struct SabfState {
     double   deadline;        // serve.c: when the running hook must end (monotonic; 0 = none, -1 = past it)
     double   deadline_limit;  // the hook's time limit, for the error
     unsigned deadline_ticks;  // statements and loop steps since the clock was last read
-    struct Serve *serve;      // serve.c: the server while serve.auth() runs, NULL otherwise
+    struct Serve *serve;      // serve.c: the server while serve.auth() / serve.spoe() runs, NULL otherwise
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
     double   net_watch_seconds;
@@ -411,7 +411,7 @@ void unified_diff(SabfState *S, const char *from, const char *to, const char *a,
 void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, int.from_bytes, bytes.fromhex, struct
 Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                       const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
-void define_serve(SabfState *S);     // serve.c: the serve namespace (serve.auth)
+void define_serve(SabfState *S);     // serve.c: the serve namespace (serve.auth, serve.spoe)
 void deadline_check(SabfState *S, int line);  // serve.c: TimeoutError once a hook is past its time limit
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
