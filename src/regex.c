@@ -1033,10 +1033,37 @@ typedef struct {
 
 #define ALIGN_UP(n) (((n) + 15) & ~(size_t)15)
 
-size_t regex_work_size(const Regex *re) {
-    size_t ncap = 2 * (size_t)(re->ngroups + 1), n = (size_t)re->ninst;
+// The backtracker (see backtrack()) needs a visited bit per (instruction, position) and a job stack. Texts
+// where instructions * (bytes left + 1) is more than BT_BITS use the Pike VM. The job stack is sized from the
+// text too (bt_jobs); when it runs out, the Pike VM takes over.
+#define BT_BITS     (128 * 1024)  // 16 KB
+#define BT_JOBS_MAX 8192          // 64 KB
+
+typedef struct {
+    int32_t  pc;   // >= 0: try pc at pos; < 0: restore capture slot -1 - pc to pos
+    uint32_t pos;  // relative to where the search starts; BT_UNSET for a capture slot that's unset
+} Job;
+
+#define BT_UNSET UINT32_MAX
+
+// The backtracker's room for a text of `width` positions: the visited bitmap's bytes (16-aligned) and the
+// number of jobs. Both only grow with width, so room made for a scan suits every search within it.
+static size_t bt_bitmap(const Regex *re, size_t width) {
+    size_t bits = (size_t)re->ninst * width;
+    return ALIGN_UP((bits < BT_BITS ? bits : BT_BITS) / 64 * 8 + 8);
+}
+
+static size_t bt_jobs(const Regex *re, size_t width) {
+    size_t jobs = 4 * width + 64, bound = (size_t)re->ninst * width + 1;  // each pair pushes at most one job
+    if (jobs > bound) jobs = bound;
+    return jobs < BT_JOBS_MAX ? jobs : BT_JOBS_MAX;
+}
+
+size_t regex_work_size(const Regex *re, size_t text_len) {
+    size_t ncap = 2 * (size_t)(re->ngroups + 1), n = (size_t)re->ninst, width = text_len + 1;
     size_t list = ALIGN_UP(sizeof(size_t) * n * ncap) + ALIGN_UP(sizeof(int32_t) * n) * 2;
-    return 16 + 2 * list + ALIGN_UP(sizeof(Entry) * (n + 1)) + ALIGN_UP(sizeof(size_t) * ncap);
+    return 16 + 2 * list + ALIGN_UP(sizeof(Entry) * (n + 1)) + ALIGN_UP(sizeof(size_t) * ncap) +
+           bt_bitmap(re, width) + sizeof(Job) * bt_jobs(re, width);
 }
 
 typedef struct {
@@ -1133,6 +1160,115 @@ static void add_thread(VM *vm, List *list, int32_t pc0, size_t pos) {
     }
 }
 
+// One attempt of the backtracker from position p0 (relative to base). Returns 1 on a match (caps set), 0 if
+// none starts at p0, -1 if the job stack ran out.
+static int backtrack_at(const VM *vm, uint64_t *visited, Job *jobs, int njobs, size_t base, size_t width,
+                        size_t p0, int mode, size_t not_empty_at, uint32_t *cap, size_t *caps) {
+    const Regex *re = vm->re;
+    const Inst *prog = vm->prog;
+    size_t len = vm->len, ncap = (size_t)vm->ncap;
+    int top = 0;
+    jobs[top++] = (Job){0, (uint32_t)p0};
+    while (top > 0) {
+        Job job = jobs[--top];
+        if (job.pc < 0) {
+            cap[-1 - job.pc] = job.pos;
+            continue;
+        }
+        int32_t pc = job.pc;
+        size_t pos = job.pos;  // relative
+        for (;;) {
+            size_t k = (size_t)pc * width + pos;
+            uint64_t bit = (uint64_t)1 << (k & 63);
+            if (visited[k >> 6] & bit) break;  // tried before, with higher priority: it failed
+            visited[k >> 6] |= bit;
+            const Inst *in = &prog[pc];
+            if (in->op == OP_JMP) {
+                pc = in->x;
+            } else if (in->op == OP_SPLIT) {
+                if (top == njobs) return -1;
+                jobs[top++] = (Job){in->y, (uint32_t)pos};
+                pc = in->x;
+            } else if (in->op == OP_SAVE) {
+                if (top == njobs) return -1;
+                jobs[top++] = (Job){-1 - in->x, cap[in->x]};
+                cap[in->x] = (uint32_t)pos;
+                pc++;
+            } else if (in->op == OP_ASSERT) {
+                if (!assertion(vm, in, base + pos)) break;
+                pc++;
+            } else if (in->op == OP_MATCH) {
+                if (mode == RE_FULLMATCH && base + pos != len) break;
+                if (cap[0] == pos && base + pos == not_empty_at) break;
+                for (size_t j = 0; j < ncap; ++j) caps[j] = cap[j] == BT_UNSET ? (size_t)-1 : base + cap[j];
+                return 1;
+            } else {
+                if (base + pos >= len) break;
+                size_t next;
+                uint32_t c = char_at(vm, base + pos, &next);
+                bool ok;
+                if (in->op == OP_CHAR) {
+                    if (in->fold == FOLD_NONE) ok = c == (uint32_t)in->x;
+                    else ok = fold_char(c, in->fold == FOLD_ASCII || re->bytes ? FOLD_ASCII : FOLD_UNICODE) ==
+                              (uint32_t)in->x;
+                } else if (in->op == OP_ANY) {
+                    ok = c != '\n';
+                } else if (in->op == OP_ANY_NL) {
+                    ok = true;
+                } else {
+                    const Class *cl = &classes_of(re)[in->x];
+                    ok = c < 0x80 ? (cl->map[c >> 3] >> (c & 7)) & 1 : class_match(re, cl, c, in->fold);
+                }
+                if (!ok) break;
+                pc = in->y;
+                pos = next - base;
+            }
+        }
+    }
+    return 0;
+}
+
+// A bounded backtracker (RE2's BitState), for short texts: much faster there than the Pike VM, which copies
+// every thread's captures at every character. It explores in the Pike VM's priority order, so the first match
+// it reaches is the same leftmost-first match with the same captures, and a pair (instruction, position) is
+// never tried twice, so it stays linear. The visited bits aren't cleared between starting positions: a pair
+// that failed from an earlier start fails again (captures don't decide anything, and the not_empty_at check
+// only rejects a match starting there). Returns 1 / 0 as regex_exec, or -1 to leave it to the Pike VM.
+static int backtrack(const VM *vm, unsigned char *w, size_t start, int mode, size_t not_empty_at, uint32_t *cap,
+                     size_t *caps) {
+    const Regex *re = vm->re;
+    size_t len = vm->len, ncap = (size_t)vm->ncap, width = len - start + 1;
+    if ((size_t)re->ninst * width > BT_BITS) return -1;
+    uint64_t *visited = (uint64_t *)w;
+    Job *jobs = (Job *)(w + bt_bitmap(re, width));
+    int njobs = (int)bt_jobs(re, width);
+    memset(visited, 0, ((size_t)re->ninst * width + 63) / 64 * sizeof(uint64_t));
+    const char *lit = literal_of(re);
+    size_t lit_len = (size_t)re->lit_len, p = start;
+    for (;;) {
+        if (mode == RE_SEARCH) {  // the Pike VM's skipping ahead
+            if (re->lit_prefix && lit_len > 1) {
+                const char *hit = sabf_memmem((const char *)vm->s + p, len - p, lit, lit_len);
+                if (!hit) return 0;
+                p = (size_t)((const unsigned char *)hit - vm->s);
+            } else if (re->first_byte >= 0) {
+                const unsigned char *hit = p < len ? memchr(vm->s + p, re->first_byte, len - p) : NULL;
+                if (!hit) return 0;
+                p = (size_t)(hit - vm->s);
+            } else if (re->use_start) {
+                while (p < len && !(re->start[vm->s[p] >> 3] & (1 << (vm->s[p] & 7)))) p++;
+                if (p >= len) return 0;
+            }
+        }
+        for (size_t k = 0; k < ncap; ++k) cap[k] = BT_UNSET;
+        int r = backtrack_at(vm, visited, jobs, njobs, start, width, p - start, mode, not_empty_at, cap, caps);
+        if (r != 0 || mode != RE_SEARCH || p >= len) return r < 0 ? -1 : r;
+        size_t next;
+        char_at(vm, p, &next);
+        p = next;
+    }
+}
+
 bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mode, size_t not_empty_at,
                 void *work, size_t *caps) {
     size_t ncap = 2 * (size_t)(re->ngroups + 1), n = (size_t)re->ninst;
@@ -1146,15 +1282,20 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
         lists[k].dense = (int32_t *)w;
         w += ALIGN_UP(sizeof(int32_t) * n);
         lists[k].count = 0;
-        memset(lists[k].sparse, 0, sizeof(int32_t) * n);
     }
     VM vm = {re, insts_of(re), (const unsigned char *)s, len, (int)ncap, (Entry *)w, NULL};
     w += ALIGN_UP(sizeof(Entry) * (n + 1));
     size_t *fresh = (size_t *)w;  // the captures of a thread starting a new match
+    w += ALIGN_UP(sizeof(size_t) * ncap);
 
     const char *lit = literal_of(re);
     size_t lit_len = (size_t)re->lit_len;
     if (lit_len && (start > len || !sabf_memmem(s + start, len - start, lit, lit_len))) return false;
+    if (start <= len) {
+        int r = backtrack(&vm, w, start, mode, not_empty_at, (uint32_t *)fresh, caps);
+        if (r >= 0) return r == 1;
+    }
+    for (int k = 0; k < 2; ++k) memset(lists[k].sparse, 0, sizeof(int32_t) * n);
 
     List *clist = &lists[0], *nlist = &lists[1];
     bool matched = false;

@@ -146,3 +146,20 @@ print(re.search(r"(?i)k", "K") != nil)       # true
 print(re.findall(r"x(\d)y", "x1y x2 x3y"))        # ["1", "3"]
 print(re.search(b"ab+c", b"zzabbbc").span())      # [2, 7]
 print(re.sub(r"(a)(bc)", "<\\2>", "abc-abc"))     # <bc>-<bc>
+
+# Short texts use a backtracker, long ones the Pike VM; a backtracker that runs out of jobs hands over to it.
+# The results are the same either way.
+line = '10.1.2.3 - - [04/Nov/2026] "GET /api/v1/item/5?q=1 HTTP/1.1" 200'
+print(re.search(r'"(GET|POST) (\S+)', line).groups())  # ["GET", "/api/v1/item/5?q=1"]
+print(re.search(r"(a|ab)(c|bcd)(d*)", "abcd").groups())  # ["a", "bcd", ""]
+print(re.search(r"(a*)*b", "aaab").span(), re.search(r"(a*)+$", "aa").groups())  # [0, 4] [""]
+print(re.findall(r"(x)?y|z", "zyxyz"))  # ["", "", "x", ""]
+many = "a" * 5000 + "b"
+m = re.search(r"(a)*b", many)
+print(m.span(), m.groups())  # [0, 5001] ["a"]
+long = "ab " * 30000 + "abc"
+m = re.search(r"(a|b)+c", long)
+print(m.span(), m[1])  # [90000, 90003] b
+p = re.compile(r"(\w)(\w*)")
+print(p.sub(lambda m: p.sub(lambda k: k[1].upper() + k[2], m[0]), "nested scans here"))  # Nested Scans Here
+print(p.search("xx ab cd", 3, 5).span(), p.findall("one two three", 4, 11))  # [3, 5] [["t", "wo"], ["t", "hr"]]
