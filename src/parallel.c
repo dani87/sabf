@@ -549,6 +549,7 @@ static bool start_worker(SabfState *S, Pool *P, Worker *w, int index, double tim
     pid_t pid = fork();
     if (pid == 0) {
         serve_child(S);
+        S->serve = NULL;  // the worker isn't the server
         close(o[0]);
         close(r[0]);
         w->out = w->res = -1;
