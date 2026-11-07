@@ -40,14 +40,15 @@ int         regex_groups(const Regex *re);              // capture groups, not c
 int         regex_flags(const Regex *re);               // including (?aimsx) at the start
 const char *regex_group_name(const Regex *re, int group);  // NULL if unnamed
 int         regex_group_index(const Regex *re, const char *name, size_t len);  // -1 if none
-size_t      regex_work_size(const Regex *re);           // bytes of work memory regex_exec needs
+size_t      regex_work_size(const Regex *re, size_t text_len);  // work memory for searches in text_len bytes
 
 enum { RE_SEARCH, RE_MATCH, RE_FULLMATCH };
 
 // Looks for a match in s[0..len) from byte offset start. caps gets 2 * (groups + 1) byte
 // offsets, (size_t)-1 for a group that didn't take part. An empty match starting at
 // not_empty_at is passed over ((size_t)-1 for none), which is how findall/sub/split move past
-// an empty match. work is regex_work_size() bytes, any alignment. Never fails.
+// an empty match. work is at least regex_work_size(re, n) bytes, any alignment, where n >= len - start.
+// Never fails.
 bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mode, size_t not_empty_at,
                 void *work, size_t *caps);
 

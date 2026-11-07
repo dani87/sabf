@@ -131,7 +131,7 @@ typedef struct {
     int         ncap;
 } Scan;
 
-#define WORK_KEEP (64 * 1024)  // work memory up to this size is kept with the pattern for the next scan
+#define WORK_KEEP (128 * 1024)  // work memory up to this size is kept with the pattern for the next scan
 
 // Checks the subject and pushes the engine's work memory (callers restore S->sp).
 static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern, Value subject, Value pos,
@@ -160,12 +160,14 @@ static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern,
     sc->end = endpos.type == VAL_INT ? byte_at(text, endpos.as.i) : text->len;
     sc->not_empty = (size_t)-1;
     // A pattern lends its work memory to one scan at a time (run_op() gives it back); a scan
-    // started meanwhile (from a sub() callback) or after an error makes its own.
-    if (p->work.type == VAL_BYTES) {
+    // started meanwhile (from a sub() callback) or after an error, or one that needs more room for
+    // a longer text, makes its own.
+    size_t size = sizeof(size_t) * (size_t)sc->ncap + 8 +
+                  regex_work_size(sc->re, sc->end > sc->pos ? sc->end - sc->pos : 0);
+    if (p->work.type == VAL_BYTES && AS_STRING(p->work)->len >= size) {
         sc->work_value = p->work;
         p->work = make_nil();
     } else {
-        size_t caps = sizeof(size_t) * (size_t)sc->ncap, size = caps + 8 + regex_work_size(sc->re);
         sc->work_value = object_value(&new_string(S, VAL_BYTES, size, size)->obj, VAL_BYTES);
     }
     push(S, sc->work_value);
