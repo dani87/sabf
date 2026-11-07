@@ -7,34 +7,60 @@ LDLIBS = -lm
 VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null),unknown)
 
 LIB_SRC = src/api.c src/lexer.c src/parser.c src/resolve.c src/interp.c src/value.c src/dict.c src/strings.c src/unicode.c src/process.c src/parallel.c src/fs.c src/json.c src/regex.c src/re.c src/time.c src/net.c src/http.c src/ip.c src/fw.c src/nflog.c src/conntrack.c src/netinfo.c src/netcfg.c src/confirm.c src/dbus.c src/systemd.c src/journal.c src/window.c src/args.c src/template.c src/diff.c src/binary.c src/serve.c src/spoe.c src/module.c src/guard.c src/memory.c
-SRC = src/main.c $(LIB_SRC)
 HDR = $(wildcard include/*.h) src/unicode_tables.h
 
-# Mbed TLS (third_party/mbedtls, trimmed to what an HTTPS client needs) is built into its own archive with our
-# CFLAGS minus the warning flags: -Werror is for our code. -isystem keeps its headers quiet in ours too. A
-# change of compiler or flags (say, a sanitizer build) rebuilds it, through the flags file.
+# Size and speed. The files below run once per script, or mostly wait on the kernel, the network or fork(), so
+# they're built for size: COLD_FLAGS comes after CFLAGS. The rest keep CFLAGS' level. BUILD_FLAGS apply to every
+# object, Mbed TLS's too: no unwind tables (errors are longjmp), a section per function and variable so that
+# LINK_FLAGS can drop the unused ones, and LTO, which inlines the small helpers across files.
+COLD = main api lexer parser resolve process guard args fw nflog conntrack netinfo netcfg confirm dbus systemd net \
+       window http parallel journal diff module
+COLD_FLAGS = -Os
+BUILD_FLAGS = -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -flto=auto
+LINK_FLAGS = -Wl,--gc-sections
+LIB_OBJ = $(patsubst src/%.c,build/%.o,$(LIB_SRC))
+flags_for = $(CFLAGS) $(BUILD_FLAGS) $(if $(filter $(1),$(COLD)),$(COLD_FLAGS))
+
+# Mbed TLS (third_party/mbedtls, trimmed to what an HTTPS client needs), built for size with our CFLAGS minus
+# the warning flags: -Werror is for our code. -isystem keeps its headers quiet in ours too. Its objects are
+# linked directly: an archive of LTO objects would need gcc-ar or llvm-ar.
 TLS_DIR = third_party/mbedtls
 TLS_OBJ = $(patsubst $(TLS_DIR)/library/%.c,build/mbedtls/%.o,$(wildcard $(TLS_DIR)/library/*.c))
-TLS_LIB = build/libmbedtls.a
-TLS_CFLAGS = $(filter-out -W%,$(CFLAGS)) -w
+TLS_CFLAGS = $(filter-out -W%,$(CFLAGS)) -w $(COLD_FLAGS) $(BUILD_FLAGS)
 TLS_CPPFLAGS = -isystem $(TLS_DIR)/include -DMBEDTLS_CONFIG_FILE='"sabf_mbedtls_config.h"'
 
-sabf: $(SRC) $(HDR) $(TLS_LIB)
-	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) -DSABF_VERSION='"$(VERSION)"' $(CFLAGS) -o sabf $(SRC) $(TLS_LIB) $(LDFLAGS) $(LDLIBS)
+sabf: build/main.o $(LIB_OBJ) $(TLS_OBJ)
+	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-api_test: test/api_test.c $(LIB_SRC) $(HDR) $(TLS_LIB)
-	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) -o api_test test/api_test.c $(LIB_SRC) $(TLS_LIB) $(LDFLAGS) $(LDLIBS)
+api_test: build/api_test.o $(LIB_OBJ) $(TLS_OBJ)
+	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-build/mbedtls/flags: FORCE
-	@mkdir -p build/mbedtls
-	@echo '$(CC) $(TLS_CFLAGS)' | cmp -s - $@ || echo '$(CC) $(TLS_CFLAGS)' > $@
+# Every object depends on every header and on the flags it was built with (a stamp file that changes only
+# when they do), so changing a struct or switching to a sanitizer build rebuilds what it must
+build/main.o: src/main.c $(HDR) build/flags build/version
+	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) -DSABF_VERSION='"$(VERSION)"' $(call flags_for,main) -c $< -o $@
+
+build/%.o: src/%.c $(HDR) build/flags
+	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(call flags_for,$*) -c $< -o $@
+
+build/api_test.o: test/api_test.c $(HDR) build/flags
+	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -c $< -o $@
 
 build/mbedtls/%.o: $(TLS_DIR)/library/%.c build/mbedtls/flags $(wildcard $(TLS_DIR)/include/*.h)
 	$(CC) $(TLS_CPPFLAGS) $(TLS_CFLAGS) -c $< -o $@
 
-$(TLS_LIB): $(TLS_OBJ)
-	rm -f $@
-	$(AR) rcs $@ $(TLS_OBJ)
+build/flags: FORCE
+	@mkdir -p build
+	@echo '$(CC) $(CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) $(COLD_FLAGS) $(COLD)' | cmp -s - $@ || \
+	 echo '$(CC) $(CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) $(COLD_FLAGS) $(COLD)' > $@
+
+build/version: FORCE
+	@mkdir -p build
+	@echo '$(VERSION)' | cmp -s - $@ || echo '$(VERSION)' > $@
+
+build/mbedtls/flags: FORCE
+	@mkdir -p build/mbedtls
+	@echo '$(CC) $(TLS_CFLAGS)' | cmp -s - $@ || echo '$(CC) $(TLS_CFLAGS)' > $@
 
 test: sabf api_test
 	./run_tests.sh

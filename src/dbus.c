@@ -509,6 +509,13 @@ int bus_wait_job(Bus *b, const char *path, char *result, size_t size) {
 }
 
 // The path in a bus address ("unix:path=/run/dbus/system_bus_socket,guid=..."), the first that has one
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static bool address_path(const char *address, char *out, size_t size) {
     for (const char *p = address; p && *p;) {
         const char *end = strchr(p, ';');
@@ -520,9 +527,8 @@ static bool address_path(const char *address, char *out, size_t size) {
                 if (stop - k > 5 && strncmp(k, "path=", 5) == 0) {
                     size_t o = 0;
                     for (const char *c = k + 5; c < stop && o + 1 < size; ++c) {  // %XX escapes
-                        unsigned v;
-                        if (*c == '%' && stop - c >= 3 && sscanf(c + 1, "%2x", &v) == 1) {
-                            out[o++] = (char)v;
+                        if (*c == '%' && stop - c >= 3 && hex_value(c[1]) >= 0 && hex_value(c[2]) >= 0) {
+                            out[o++] = (char)(hex_value(c[1]) << 4 | hex_value(c[2]));
                             c += 2;
                         } else {
                             out[o++] = *c;
