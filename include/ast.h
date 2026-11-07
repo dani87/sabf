@@ -65,6 +65,12 @@ typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
 // The parser sets fn to eval_generic / exec_generic, which make the pick.
 typedef Value (*EvalFn)(SabfState *S, struct Expr *e);
 
+// A call's keyword arguments as parameter indexes of decl (-1: it has no such parameter), made on the first call
+typedef struct KwCache {
+    struct FuncDecl *decl;
+    int              index[];
+} KwCache;
+
 struct Expr {
     ExprKind kind;
     int      line;
@@ -86,8 +92,9 @@ struct Expr {
         struct { Expr *object, *start, *end, *step; } slice;             // start/end/step may be NULL
         struct { Expr *cond, *then, *otherwise; } ternary;
         // args holds argc positional arguments, then the values of kwcount keyword arguments,
-        // whose names are in kwnames.
-        struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount; } call;
+        // whose names are in kwnames. kwcache (interp.c): their parameter indexes in the function last called.
+        struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount;
+                 struct KwCache *kwcache; } call;
         struct { Expr *object; const char *name; Expr **args; int argc; const char **kwnames; int kwcount; } method;
         struct { Expr *object; const char *name; } attr;
         struct FuncDecl *lambda;
@@ -111,6 +118,8 @@ typedef struct FuncDecl {
     Block        body;
     const char **local_names;  // filled by resolve.c: parameters first, then other locals
     int          local_count;
+    bool         inner;        // resolve.c: a def or lambda inside it could keep a call's environment alive,
+                               // so its calls can't reuse environments (interp.c, call_function)
 } FuncDecl;
 
 typedef enum {

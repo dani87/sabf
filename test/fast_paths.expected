@@ -27,3 +27,31 @@ while ended at 5
 RecursionError: Maximum recursion depth exceeded
 NameError: Undefined variable: later
 NameError: Local variable 'v' used before it was assigned
+1
+NameError: Local variable 'v' used before it was assigned
+ZeroDivisionError: Floor division by zero
+3
+[4, 3, 2, 1] [2, 1]
+[0, 1, 4, 9] [0, 1]
+[20, 20, 20] [20, 20, 20]
+3 1
+["ab", 1, 2] ["ba", 1, 2] ["ab", 1, 2] 
+["ab", 1, 2]
+TypeError: only_a() got an unexpected keyword argument 'b'
+TypeError: ab() got multiple values for argument 'a'
+1 [3, 2, 1]
+3 ab
+NameError: Undefined variable: undefined_name
+21
+10 30 3 6 é 97 {"a": 3, "b": [5, 6]}
+IndexError: List index out of range: 3 (size: 3)
+TypeError: List index must be an integer
+KeyError: "zz"
+TypeError: A int can't be indexed
+bad ValueError [] [[1, 2], [], {}]
+[10, 21, 30] 6
+default  2 0 true false
+in range
+-5 5 -2.5 -6
+OverflowError: Integer overflow
+TypeError: Unsupported unary '-' for type string

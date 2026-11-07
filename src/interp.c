@@ -702,9 +702,16 @@ static ObjEnv *local_env(SabfState *S, Expr *e) {
     return env;
 }
 
-// fn and args are rooted by the caller. Keyword values follow the positional args.
+static int param_index(const FuncDecl *decl, const char *name) {
+    for (int k = 0; k < decl->param_count; ++k)
+        if (strcmp(decl->params[k], name) == 0) return k;
+    return -1;
+}
+
+// fn and args are rooted by the caller. Keyword values follow the positional args; kwindex, if not NULL, holds
+// their parameter indexes (param_index()).
 static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc, const char *const *kwnames,
-                           int kwcount, int line) {
+                           int kwcount, const int *kwindex, int line) {
     FuncDecl *decl = fn->decl;
     if (argc > decl->param_count || (kwcount == 0 && argc < decl->required)) {
         if (decl->required == decl->param_count)
@@ -714,12 +721,21 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     }
     if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
 
-    ObjEnv *env = new_env(S, decl->local_count, fn->closure);  // its slots start as VAL_UNDEF
+    // A new environment, its slots VAL_UNDEF. One from a finished call of a function without a def or lambda
+    // inside: nothing can hold on to those once the call returns.
+    bool reuse = !decl->inner && decl->local_count <= SPARE_ENV_SLOTS;
+    ObjEnv *env = reuse ? S->spare_envs[decl->local_count] : NULL;
+    if (env) {
+        S->spare_envs[decl->local_count] = env->parent;
+        env->parent = fn->closure;
+        for (int i = 0; i < env->count; ++i) env->slots[i].type = VAL_UNDEF;
+    } else {
+        env = new_env(S, decl->local_count, fn->closure);
+    }
     for (int i = 0; i < argc; ++i) env->slots[i] = args[i];
     for (int j = 0; j < kwcount; ++j) {
-        int k = 0;
-        while (k < decl->param_count && strcmp(decl->params[k], kwnames[j]) != 0) k++;
-        if (k == decl->param_count)
+        int k = kwindex ? kwindex[j] : param_index(decl, kwnames[j]);
+        if (k < 0)
             sabf_raise(S, ERR_TYPE, line, "%s() got an unexpected keyword argument '%s'", decl->name, kwnames[j]);
         if (k < argc)
             sabf_raise(S, ERR_TYPE, line, "%s() got multiple values for argument '%s'", decl->name, kwnames[j]);
@@ -737,6 +753,10 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     ExecStatus status = exec_block(S, &decl->body);
     S->frame_count--;
     S->line = saved_line;
+    if (reuse) {  // not after an error: the environment is then left to the collector
+        env->parent = S->spare_envs[decl->local_count];
+        S->spare_envs[decl->local_count] = env;
+    }
 
     Value result = status == EXEC_RETURN ? S->return_value : make_nil();
     S->return_value = make_nil();
@@ -779,7 +799,7 @@ static Value call_value(SabfState *S, Value callee, Value *args, int argc, const
             return native->fn(S, argc, args, line);
         }
         case VAL_FUNCTION:
-            return call_function(S, AS_FUNCTION(callee), args, argc, kwnames, kwcount, line);
+            return call_function(S, AS_FUNCTION(callee), args, argc, kwnames, kwcount, NULL, line);
         case VAL_KIND: {  // ValueError("message") makes an error to raise
             ObjKind *kind = AS_KIND(callee);
             if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", kind->name);
@@ -880,31 +900,6 @@ static Value eval_inner(SabfState *S, Expr *e) {
         case EXPR_FSTRING:
             return eval_fstring(S, e);
 
-        case EXPR_LIST: {
-            Value v = new_list(S, e->as.list.count);
-            push(S, v);
-            for (int i = 0; i < e->as.list.count; ++i) {
-                push(S, eval(S, e->as.list.items[i]));
-                list_append(S, AS_LIST(v), S->stack[S->sp - 1]);
-                pop(S, 1);
-            }
-            pop(S, 1);
-            return v;
-        }
-
-        case EXPR_DICT: {
-            Value v = new_dict(S);
-            push(S, v);
-            for (int i = 0; i < e->as.dict.count; ++i) {
-                push(S, eval(S, e->as.dict.keys[i]));
-                push(S, eval(S, e->as.dict.values[i]));
-                dict_set(S, AS_DICT(v), S->stack[S->sp - 2], S->stack[S->sp - 1], e->as.dict.keys[i]->line);
-                pop(S, 2);
-            }
-            pop(S, 1);
-            return v;
-        }
-
         case EXPR_COMP:
             return eval_comprehension(S, e);
 
@@ -913,9 +908,6 @@ static Value eval_inner(SabfState *S, Expr *e) {
 
         case EXPR_VAR:
             sabf_raise(S, ERR_ERROR, e->line, "Internal error: unresolved name '%s'", e->as.var.name);
-
-        case EXPR_UNARY:
-            return eval_unary(S, e->as.unary.op, eval(S, e->as.unary.operand), e->line);
 
         case EXPR_COMPARE: {  // a chain: a single comparison has its own function
             // a < b < c means a < b and b < c, evaluating b once and stopping at the first false
@@ -935,44 +927,11 @@ static Value eval_inner(SabfState *S, Expr *e) {
             return make_bool(1);
         }
 
-        case EXPR_LOGICAL: {
-            // As in Python, the result is the operand that decided it: "" or "default" is "default"
-            Value left = eval(S, e->as.binary.left);
-            bool truthy = is_truthy(left);
-            if (e->as.binary.op == TOK_AND ? !truthy : truthy) return left;
-            return eval(S, e->as.binary.right);
-        }
-
-        case EXPR_INDEX: {
-            push(S, eval(S, e->as.index.object));
-            push(S, eval(S, e->as.index.index));
-            Value result = eval_index(S, S->stack[S->sp - 2], S->stack[S->sp - 1], e->line);
-            pop(S, 2);
-            return result;
-        }
-
         case EXPR_SLICE: {
             push(S, eval(S, e->as.slice.object));
             push_slice_bounds(S, e);
             Value result = get_slice(S, S->stack[S->sp - 4], S->stack + S->sp - 3, e->line);
             pop(S, 4);
-            return result;
-        }
-
-        case EXPR_METHOD: {
-            int base = S->sp;
-            push(S, eval(S, e->as.method.object));
-            Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
-            Value result = call_method(S, args[-1], e->as.method.name, args, e->as.method.argc,
-                                       e->as.method.kwnames, e->as.method.kwcount, e->line);
-            S->sp = base;
-            return result;
-        }
-
-        case EXPR_ATTR: {
-            push(S, eval(S, e->as.attr.object));
-            Value result = get_attribute(S, S->stack[S->sp - 1], e->as.attr.name, e->line);
-            pop(S, 1);
             return result;
         }
 
@@ -1554,14 +1513,6 @@ static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
     S->line = st->line;
     DEADLINE_TICK(S, st->line);
     switch (st->kind) {
-        case STMT_ASSIGN: {
-            // Evaluate the value first, then the target, as Python does.
-            push(S, eval(S, st->as.assign.value));
-            assign(S, st->as.assign.target, S->stack[S->sp - 1], st->line);
-            pop(S, 1);
-            return EXEC_NORMAL;
-        }
-
         case STMT_AUGASSIGN:
             exec_augassign(S, st);
             return EXEC_NORMAL;
@@ -1732,10 +1683,15 @@ static int compare_test(SabfState *S, Expr *e) {
 }
 
 static Value ev_compare(SabfState *S, Expr *e) { return make_bool(compare_test(S, e)); }
+static Value ev_logical(SabfState *S, Expr *e);
+static Value ev_not(SabfState *S, Expr *e);
 
 // A condition's truth (if, while, the ternary), without making a bool for a comparison
+static bool test_logical(SabfState *S, Expr *e);
+
 static inline bool test(SabfState *S, Expr *e) {
     if (e->fn == ev_compare) return compare_test(S, e);
+    if (e->fn == ev_logical || e->fn == ev_not) return test_logical(S, e);
     Value v = eval(S, e);
     if (v.type == VAL_BOOL || v.type == VAL_INT) return v.as.i != 0;
     return is_truthy(v);
@@ -1748,15 +1704,134 @@ static Value ev_ternary(SabfState *S, Expr *e) {
     return v;
 }
 
+// The parameter indexes of a call's keyword arguments in fn, worked out once per call site and function.
+// Not inlined: it would double ev_call's stack frame, which every recursive call goes through.
+static SABF_NOINLINE const int *keyword_indexes(SabfState *S, Expr *e, ObjFunction *fn) {
+    KwCache *c = e->as.call.kwcache;
+    if (c && c->decl == fn->decl) return c->index;
+    if (!c) c = e->as.call.kwcache = arena_alloc(S, sizeof(KwCache) + sizeof(int) * (size_t)e->as.call.kwcount);
+    c->decl = fn->decl;
+    for (int j = 0; j < e->as.call.kwcount; ++j) c->index[j] = param_index(fn->decl, e->as.call.kwnames[j]);
+    return c->index;
+}
+
 static Value ev_call(SabfState *S, Expr *e) {
     depth_in(S, e);
     int base = S->sp;
     push(S, eval(S, e->as.call.callee));
-    Value *args = eval_args(S, e->as.call.args, e->as.call.argc + e->as.call.kwcount);
-    Value result = call_value(S, args[-1], args, e->as.call.argc, e->as.call.kwnames, e->as.call.kwcount, e->line);
+    int argc = e->as.call.argc, kwcount = e->as.call.kwcount;
+    Value *args = eval_args(S, e->as.call.args, argc + kwcount), result;
+    if (args[-1].type == VAL_FUNCTION) {
+        ObjFunction *fn = AS_FUNCTION(args[-1]);
+        result = call_function(S, fn, args, argc, e->as.call.kwnames, kwcount,
+                               kwcount ? keyword_indexes(S, e, fn) : NULL, e->line);
+    } else {
+        result = call_value(S, args[-1], args, argc, e->as.call.kwnames, kwcount, e->line);
+    }
     S->sp = base;
     S->depth--;
     return result;
+}
+
+// As a condition, `and` / `or` / `not` only need the truth of their operands
+static SABF_NOINLINE bool test_logical(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    bool result;
+    if (e->fn == ev_not) result = !test(S, e->as.unary.operand);
+    else if (e->as.binary.op == TOK_AND) result = test(S, e->as.binary.left) && test(S, e->as.binary.right);
+    else result = test(S, e->as.binary.left) || test(S, e->as.binary.right);
+    S->depth--;
+    return result;
+}
+
+static Value ev_logical(SabfState *S, Expr *e) {
+    // As in Python, the result is the operand that decided it: "" or "default" is "default"
+    depth_in(S, e);
+    Value v = eval(S, e->as.binary.left);
+    bool truthy = v.type == VAL_BOOL ? v.as.i != 0 : is_truthy(v);
+    if (e->as.binary.op == TOK_AND ? truthy : !truthy) v = eval(S, e->as.binary.right);
+    S->depth--;
+    return v;
+}
+
+static Value ev_not(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    Value v = make_bool(!test(S, e->as.unary.operand));
+    S->depth--;
+    return v;
+}
+
+static Value ev_unary(SabfState *S, Expr *e) {  // - + ~
+    depth_in(S, e);
+    Value v = eval(S, e->as.unary.operand);
+    if (e->as.unary.op == TOK_MINUS && v.type == VAL_INT && v.as.i != INT64_MIN) v.as.i = -v.as.i;
+    else v = eval_unary(S, e->as.unary.op, v, e->line);
+    S->depth--;
+    return v;
+}
+
+static Value ev_index(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    push(S, eval(S, e->as.index.object));
+    Value object = S->stack[S->sp - 1], index = eval(S, e->as.index.index), result;
+    if (object.type == VAL_LIST && index.type == VAL_INT) {
+        result = list_get(S, AS_LIST(object), index.as.i, e->line);
+    } else {
+        push(S, index);
+        result = eval_index(S, object, index, e->line);
+        pop(S, 1);
+    }
+    pop(S, 1);
+    S->depth--;
+    return result;
+}
+
+static Value ev_attr(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    push(S, eval(S, e->as.attr.object));
+    Value result = get_attribute(S, S->stack[S->sp - 1], e->as.attr.name, e->line);
+    pop(S, 1);
+    S->depth--;
+    return result;
+}
+
+static Value ev_method(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    int base = S->sp;
+    push(S, eval(S, e->as.method.object));
+    Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
+    Value result = call_method(S, args[-1], e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
+                               e->as.method.kwcount, e->line);
+    S->sp = base;
+    S->depth--;
+    return result;
+}
+
+static Value ev_list(SabfState *S, Expr *e) {  // the items go on the stack, then into a list of that size
+    depth_in(S, e);
+    int count = e->as.list.count;
+    Value *items = eval_args(S, e->as.list.items, count);
+    Value v = new_list(S, count);
+    if (count) memcpy(AS_LIST(v)->items, items, sizeof(Value) * (size_t)count);
+    AS_LIST(v)->count = count;
+    pop(S, count);
+    S->depth--;
+    return v;
+}
+
+static Value ev_dict(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    Value v = new_dict(S);
+    push(S, v);
+    for (int i = 0; i < e->as.dict.count; ++i) {
+        push(S, eval(S, e->as.dict.keys[i]));
+        push(S, eval(S, e->as.dict.values[i]));
+        dict_set(S, AS_DICT(v), S->stack[S->sp - 2], S->stack[S->sp - 1], e->as.dict.keys[i]->line);
+        pop(S, 2);
+    }
+    pop(S, 1);
+    S->depth--;
+    return v;
 }
 
 Value eval_generic(SabfState *S, Expr *e) {
@@ -1774,6 +1849,13 @@ Value eval_generic(SabfState *S, Expr *e) {
         case EXPR_COMPARE: if (e->as.compare.count == 2) fn = ev_compare; break;
         case EXPR_TERNARY: fn = ev_ternary; break;
         case EXPR_CALL:    fn = ev_call; break;
+        case EXPR_LOGICAL: fn = ev_logical; break;
+        case EXPR_UNARY:   fn = e->as.unary.op == TOK_NOT ? ev_not : ev_unary; break;
+        case EXPR_INDEX:   fn = ev_index; break;
+        case EXPR_ATTR:    fn = ev_attr; break;
+        case EXPR_METHOD:  fn = ev_method; break;
+        case EXPR_LIST:    fn = ev_list; break;
+        case EXPR_DICT:    fn = ev_dict; break;
         default:           break;
     }
     e->fn = fn;
@@ -1804,6 +1886,22 @@ static ExecStatus st_assign_global(SabfState *S, Stmt *st) {
 }
 
 // x op= value for a name x in the current call that holds an int; anything else goes to exec_stmt
+static ExecStatus st_assign(SabfState *S, Stmt *st) {  // to x[i], x.a[b:c], a list of targets, ...
+    S->line = st->line;
+    DEADLINE_TICK(S, st->line);
+    push(S, eval(S, st->as.assign.value));  // the value first, then the target, as in Python
+    assign(S, st->as.assign.target, S->stack[S->sp - 1], st->line);
+    pop(S, 1);
+    return EXEC_NORMAL;
+}
+
+static inline Value *name_slot(SabfState *S, Expr *e) {  // where an EXPR_LOCAL or EXPR_GLOBAL lives
+    if (e->kind == EXPR_GLOBAL) return &S->globals[e->as.var.slot];
+    return &(e->as.var.depth == 0 ? current_env(S) : local_env(S, e))->slots[e->as.var.index];
+}
+
+// name op= value for a name holding an int; anything else (an unset name too) goes to exec_augassign.
+// st_augassign_local is the same for a name in the current call.
 static ExecStatus st_augassign_local(SabfState *S, Stmt *st) {
     int index = st->as.assign.target->as.var.index;
     Value current = current_env(S)->slots[index];
@@ -1814,6 +1912,19 @@ static ExecStatus st_augassign_local(SabfState *S, Stmt *st) {
     if (right.type != VAL_INT || !int_op(S, st->as.assign.op, current.as.i, right.as.i, st->line, &result))
         result = rooted_binary(S, st->as.assign.op, current, right, st->line);
     current_env(S)->slots[index] = result;
+    return EXEC_NORMAL;
+}
+
+static ExecStatus st_augassign_name(SabfState *S, Stmt *st) {
+    Expr *target = st->as.assign.target;
+    Value current = *name_slot(S, target);
+    if (current.type != VAL_INT) return exec_stmt(S, st);
+    S->line = st->line;
+    DEADLINE_TICK(S, st->line);
+    Value right = eval(S, st->as.assign.value), result;
+    if (right.type != VAL_INT || !int_op(S, st->as.assign.op, current.as.i, right.as.i, st->line, &result))
+        result = rooted_binary(S, st->as.assign.op, current, right, st->line);
+    *name_slot(S, target) = result;
     return EXEC_NORMAL;
 }
 
@@ -1855,9 +1966,12 @@ ExecStatus exec_generic(SabfState *S, Stmt *st) {
         case STMT_ASSIGN:
             if (current_name(st->as.assign.target)) fn = st_assign_local;
             else if (st->as.assign.target->kind == EXPR_GLOBAL) fn = st_assign_global;
+            else fn = st_assign;
             break;
         case STMT_AUGASSIGN:
             if (current_name(st->as.assign.target)) fn = st_augassign_local;
+            else if (st->as.assign.target->kind == EXPR_LOCAL || st->as.assign.target->kind == EXPR_GLOBAL)
+                fn = st_augassign_name;
             break;
         case STMT_IF:     fn = st_if; break;
         case STMT_WHILE:  fn = st_while; break;

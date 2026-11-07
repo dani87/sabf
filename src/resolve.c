@@ -20,6 +20,7 @@ typedef struct {
 
 typedef struct Scope {
     struct Scope *parent;   // enclosing function, or NULL for a top-level function
+    FuncDecl     *decl;     // the function, or NULL for a comprehension, template or module
     Names         locals;
     Names         globals;
     Names         nonlocals;
@@ -392,9 +393,18 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
 
 // parent is the enclosing function's scope, or NULL when the function is defined at module level.
 static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl) {
+    // A function defined inside another one keeps that call's environment as its closure (through
+    // comprehensions, whose own environment has the call's as its parent)
+    for (Scope *s = parent; s && !s->module && !s->tmpl; s = s->parent) {
+        if (s->decl) {
+            s->decl->inner = true;
+            break;
+        }
+    }
     Scope scope;
     memset(&scope, 0, sizeof(scope));
     scope.parent = parent;
+    scope.decl = decl;
 
     collect_declarations(S, &scope, &decl->body);
     for (int i = 0; i < decl->param_count; ++i) {
