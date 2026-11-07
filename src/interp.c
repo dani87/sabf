@@ -541,49 +541,138 @@ static void sort_list(SabfState *S, ObjList *lst, Value key, bool reverse, int l
     S->sp = base;
 }
 
-static Value call_dict_method(SabfState *S, ObjDict *d, const char *name, Value *args, int argc,
-                              int line) {
+// List and dict methods by index, so that a call site can keep the index it found (ev_method). The order of
+// each names table is that of its enum.
+enum { LM_APPEND, LM_REMOVE, LM_EXTEND, LM_INSERT, LM_POP, LM_CLEAR, LM_COPY, LM_INDEX, LM_COUNT, LM_REVERSE,
+       LM_SORT, LM_COUNT_ALL };
+static const char *const list_methods[] = {"append", "remove", "extend", "insert", "pop", "clear", "copy",
+                                           "index", "count", "reverse", "sort"};
+enum { DM_GET, DM_KEYS, DM_VALUES, DM_ITEMS, DM_POP, DM_SETDEFAULT, DM_UPDATE, DM_CLEAR, DM_COPY, DM_COUNT_ALL };
+static const char *const dict_methods[] = {"get", "keys", "values", "items", "pop", "setdefault", "update",
+                                           "clear", "copy"};
+
+static int name_index(const char *const *names, int count, const char *name) {
+    for (int i = 0; i < count; ++i)
+        if (strcmp(names[i], name) == 0) return i;
+    return -1;
+}
+
+// The method's index for target's type (string, bytes, list or dict), or -1: no such method, or another type.
+static int method_index(Value target, const char *name) {
+    switch (target.type) {
+        case VAL_STRING: return string_method_index(name, false);
+        case VAL_BYTES:  return string_method_index(name, true);
+        case VAL_LIST:   return name_index(list_methods, LM_COUNT_ALL, name);
+        case VAL_DICT:   return name_index(dict_methods, DM_COUNT_ALL, name);
+        default:         return -1;
+    }
+}
+
+static Value call_dict_method(SabfState *S, ObjDict *d, int index, Value *args, int argc, int line) {
+    const char *name = dict_methods[index];
     Value v;
-    if (strcmp(name, "get") == 0) {
-        expect_argc(S, name, argc, 1, 2, line);
-        check_key(S, args[0], line);
-        if (dict_get(S, d, args[0], &v)) return v;
-        return argc == 2 ? args[1] : make_nil();
+    switch (index) {
+        case DM_GET:
+            expect_argc(S, name, argc, 1, 2, line);
+            check_key(S, args[0], line);
+            if (dict_get(S, d, args[0], &v)) return v;
+            return argc == 2 ? args[1] : make_nil();
+        case DM_KEYS:
+        case DM_VALUES:
+        case DM_ITEMS:
+            expect_argc(S, name, argc, 0, 0, line);
+            return dict_list(S, d, index == DM_KEYS ? DICT_KEYS : index == DM_VALUES ? DICT_VALUES : DICT_ITEMS);
+        case DM_POP:
+            expect_argc(S, name, argc, 1, 2, line);
+            check_key(S, args[0], line);
+            if (dict_remove(S, d, args[0], &v)) return v;
+            if (argc == 2) return args[1];
+            key_error(S, args[0], line);
+        case DM_SETDEFAULT:
+            expect_argc(S, name, argc, 1, 2, line);
+            check_key(S, args[0], line);
+            if (dict_get(S, d, args[0], &v)) return v;
+            v = argc == 2 ? args[1] : make_nil();
+            dict_set(S, d, args[0], v, line);
+            return v;
+        case DM_UPDATE:
+            expect_argc(S, name, argc, 1, 1, line);
+            dict_update(S, d, args[0], line);
+            return make_nil();
+        case DM_CLEAR:
+            expect_argc(S, name, argc, 0, 0, line);
+            dict_clear(S, d);
+            return make_nil();
+        default:  // DM_COPY
+            expect_argc(S, name, argc, 0, 0, line);
+            return dict_copy(S, d);
     }
-    if (strcmp(name, "keys") == 0 || strcmp(name, "values") == 0 || strcmp(name, "items") == 0) {
+}
+
+static Value call_list_method(SabfState *S, ObjList *lst, int index, Value *args, int argc,
+                              const char *const *kwnames, int kwcount, int line) {
+    const char *name = list_methods[index];
+    if (index == LM_SORT) {
+        static const char *const names[] = {"key", "reverse"};
+        bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
         expect_argc(S, name, argc, 0, 0, line);
-        return dict_list(S, d, name[0] == 'k' ? DICT_KEYS : name[0] == 'v' ? DICT_VALUES : DICT_ITEMS);
-    }
-    if (strcmp(name, "pop") == 0) {
-        expect_argc(S, name, argc, 1, 2, line);
-        check_key(S, args[0], line);
-        if (dict_remove(S, d, args[0], &v)) return v;
-        if (argc == 2) return args[1];
-        key_error(S, args[0], line);
-    }
-    if (strcmp(name, "setdefault") == 0) {
-        expect_argc(S, name, argc, 1, 2, line);
-        check_key(S, args[0], line);
-        if (dict_get(S, d, args[0], &v)) return v;
-        v = argc == 2 ? args[1] : make_nil();
-        dict_set(S, d, args[0], v, line);
-        return v;
-    }
-    if (strcmp(name, "update") == 0) {
-        expect_argc(S, name, argc, 1, 1, line);
-        dict_update(S, d, args[0], line);
+        sort_list(S, lst, args[0], is_truthy(args[1]), line);
         return make_nil();
     }
-    if (strcmp(name, "clear") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        dict_clear(S, d);
-        return make_nil();
+    if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+    switch (index) {
+        case LM_APPEND:
+            expect_argc(S, name, argc, 1, 1, line);
+            list_append(S, lst, args[0]);
+            break;
+        case LM_REMOVE:
+            expect_argc(S, name, argc, 1, 1, line);
+            list_remove(S, lst, args[0], line);
+            break;
+        case LM_EXTEND:
+            expect_argc(S, name, argc, 1, 1, line);
+            list_extend(S, lst, args[0], line);
+            break;
+        case LM_INSERT:
+            expect_argc(S, name, argc, 2, 2, line);
+            list_insert(S, lst, expect_int_arg(S, name, args[0], line), args[1]);
+            break;
+        case LM_POP:
+            expect_argc(S, name, argc, 0, 1, line);
+            return list_pop(S, lst, argc ? expect_int_arg(S, name, args[0], line) : -1, line);
+        case LM_CLEAR:
+            expect_argc(S, name, argc, 0, 0, line);
+            list_clear(lst);
+            break;
+        case LM_COPY:
+            expect_argc(S, name, argc, 0, 0, line);
+            return list_copy(S, lst);
+        case LM_INDEX: {
+            expect_argc(S, name, argc, 1, 3, line);
+            int64_t start = argc > 1 ? expect_int_arg(S, name, args[1], line) : 0;
+            int64_t stop = argc > 2 ? expect_int_arg(S, name, args[2], line) : INT64_MAX;
+            return make_int(list_index(S, lst, args[0], start, stop, line));
+        }
+        case LM_COUNT:
+            expect_argc(S, name, argc, 1, 1, line);
+            return make_int(list_count(lst, args[0]));
+        default:  // LM_REVERSE
+            expect_argc(S, name, argc, 0, 0, line);
+            list_reverse(lst);
+            break;
     }
-    if (strcmp(name, "copy") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        return dict_copy(S, d);
+    return make_nil();
+}
+
+// Calls the method method_index() found for target's type. Arguments as for call_method.
+static Value call_method_at(SabfState *S, Value target, int index, Value *args, int argc,
+                            const char *const *kwnames, int kwcount, int line) {
+    if (target.type == VAL_LIST) return call_list_method(S, AS_LIST(target), index, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_DICT) {
+        if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", dict_methods[index]);
+        return call_dict_method(S, AS_DICT(target), index, args, argc, line);
     }
-    sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown dict method '%s'", name);
+    return call_string_method_at(S, index, target, args, argc, kwnames, kwcount, line);
 }
 
 // target and args are rooted by the caller.
@@ -610,57 +699,15 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_WINDOW) return call_window_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_STREAM) return call_stream_method(S, target, name, args, argc, kwcount, line);
-    if (target.type == VAL_LIST && strcmp(name, "sort") == 0) {
-        static const char *const names[] = {"key", "reverse"};
-        bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
-        expect_argc(S, name, argc, 0, 0, line);
-        sort_list(S, AS_LIST(target), args[0], is_truthy(args[1]), line);
-        return make_nil();
-    }
-    if (kwcount > 0 && (target.type == VAL_DICT || target.type == VAL_LIST))
-        sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
-    if (target.type == VAL_DICT) return call_dict_method(S, AS_DICT(target), name, args, argc, line);
-    if (target.type != VAL_LIST)
+    if (target.type != VAL_LIST && target.type != VAL_DICT)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
-    ObjList *lst = AS_LIST(target);
-
-    if (strcmp(name, "append") == 0) {
-        expect_argc(S, name, argc, 1, 1, line);
-        list_append(S, lst, args[0]);
-    } else if (strcmp(name, "remove") == 0) {
-        expect_argc(S, name, argc, 1, 1, line);
-        list_remove(S, lst, args[0], line);
-    } else if (strcmp(name, "extend") == 0) {
-        expect_argc(S, name, argc, 1, 1, line);
-        list_extend(S, lst, args[0], line);
-    } else if (strcmp(name, "insert") == 0) {
-        expect_argc(S, name, argc, 2, 2, line);
-        list_insert(S, lst, expect_int_arg(S, name, args[0], line), args[1]);
-    } else if (strcmp(name, "pop") == 0) {
-        expect_argc(S, name, argc, 0, 1, line);
-        return list_pop(S, lst, argc ? expect_int_arg(S, name, args[0], line) : -1, line);
-    } else if (strcmp(name, "clear") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        list_clear(lst);
-    } else if (strcmp(name, "copy") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        return list_copy(S, lst);
-    } else if (strcmp(name, "index") == 0) {
-        expect_argc(S, name, argc, 1, 3, line);
-        int64_t start = argc > 1 ? expect_int_arg(S, name, args[1], line) : 0;
-        int64_t stop = argc > 2 ? expect_int_arg(S, name, args[2], line) : INT64_MAX;
-        return make_int(list_index(S, lst, args[0], start, stop, line));
-    } else if (strcmp(name, "count") == 0) {
-        expect_argc(S, name, argc, 1, 1, line);
-        return make_int(list_count(lst, args[0]));
-    } else if (strcmp(name, "reverse") == 0) {
-        expect_argc(S, name, argc, 0, 0, line);
-        list_reverse(lst);
-    } else {
-        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown list method '%s'", name);
+    int index = method_index(target, name);
+    if (index < 0) {
+        if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", target.type == VAL_LIST ? "list" : "dict", name);
     }
-    return make_nil();
+    return call_method_at(S, target, index, args, argc, kwnames, kwcount, line);
 }
 
 // Evaluates args onto the stack and returns a pointer to the first one. Caller pops argc.
@@ -1815,8 +1862,20 @@ static Value ev_method(SabfState *S, Expr *e) {
     int base = S->sp;
     push(S, eval(S, e->as.method.object));
     Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
-    Value result = call_method(S, args[-1], e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
-                               e->as.method.kwcount, e->line);
+    Value target = args[-1], result;
+    if (target.type + 1 != e->as.method.cache_type) {  // find the method by name, and keep its index if any
+        int index = method_index(target, e->as.method.name);
+        if (index < 0) {
+            result = call_method(S, target, e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
+                                 e->as.method.kwcount, e->line);
+            goto done;
+        }
+        e->as.method.cache_type = (uint8_t)(target.type + 1);
+        e->as.method.cache_index = (int16_t)index;
+    }
+    result = call_method_at(S, target, e->as.method.cache_index, args, e->as.method.argc, e->as.method.kwnames,
+                            e->as.method.kwcount, e->line);
+done:
     S->sp = base;
     S->depth--;
     return result;

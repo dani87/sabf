@@ -807,6 +807,9 @@ const char *parse_format_spec(const char *spec, size_t len, FormatSpec *out);  /
 Value format_with_spec(SabfState *S, Value v, const FormatSpec *spec, int line);
 Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          const char *const *kwnames, int kwcount, int line);
+int   string_method_index(const char *name, bool bytes);
+Value call_string_method_at(SabfState *S, int index, Value target, Value *args, int argc,
+                            const char *const *kwnames, int kwcount, int line);
 Value string_index(SabfState *S, Value str, int64_t index, int line);
 Value string_slice(SabfState *S, Value str, int64_t start, int64_t step, int64_t count);  // str rooted
 bool  string_contains(SabfState *S, Value item, Value container, int line);
