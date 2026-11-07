@@ -21,21 +21,46 @@ static inline int float_eq(double a, double b) {
 
 #define FLOAT_EQ(a,b) float_eq((a),(b))
 
-// Portable memmem (glibc only declares it with _GNU_SOURCE, musl does by default).
-static inline void *sabf_memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
-    if (!needlelen) return (void*)haystack; // trivially match empty needle
-    if (needlelen > haystacklen) return NULL;
+// memchr, inlined and 8 bytes at a time: most searches here end within a few bytes (the next space, the next
+// '"'), where a call into musl's memchr costs more than the search. Little-endian x86/ARM; else memchr.
+static inline const unsigned char *find_byte(const unsigned char *p, unsigned char c, size_t n) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const uint64_t ones = 0x0101010101010101ull, highs = 0x8080808080808080ull, pattern = ones * c;
+    for (; n >= 8; p += 8, n -= 8) {
+        uint64_t w;
+        memcpy(&w, p, 8);
+        w ^= pattern;
+        uint64_t zero = (w - ones) & ~w & highs;  // the lowest set bit marks the first byte equal to c
+        if (zero) return p + (__builtin_ctzll(zero) >> 3);
+    }
+    for (; n; ++p, --n)
+        if (*p == c) return p;
+    return NULL;
+#else
+    return (const unsigned char *)memchr(p, c, n);
+#endif
+}
 
-    // jump between occurrences of the first byte, then compare the rest
-    const unsigned char *p = (const unsigned char *)haystack, *first = (const unsigned char *)needle;
-    const unsigned char *last = p + haystacklen - needlelen;
+// memmem that jumps between occurrences of needle[at] (pick a byte that's rare in the haystack), then compares
+// the whole needle; still finds the first occurrence.
+static inline void *memmem_at(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen,
+                              size_t at) {
+    if (!needlelen) return (void *)haystack;  // trivially match empty needle
+    if (needlelen > haystacklen) return NULL;
+    const unsigned char *h = (const unsigned char *)haystack, *n = (const unsigned char *)needle;
+    const unsigned char *p = h + at, *last = h + (haystacklen - needlelen) + at;
     while (p <= last) {
-        p = (const unsigned char *)memchr(p, *first, (size_t)(last - p) + 1);
+        p = find_byte(p, n[at], (size_t)(last - p) + 1);
         if (!p) return NULL;
-        if (memcmp(p + 1, first + 1, needlelen - 1) == 0) return (void *)p;
+        if (memcmp(p - at, n, needlelen) == 0) return (void *)(p - at);
         p++;
     }
     return NULL;
+}
+
+// Portable memmem (glibc only declares it with _GNU_SOURCE, musl does by default).
+static inline void *sabf_memmem(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen) {
+    return memmem_at(haystack, haystacklen, needle, needlelen, 0);
 }
 
 #endif // SABF_UTILS_H

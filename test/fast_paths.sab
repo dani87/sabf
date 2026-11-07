@@ -242,3 +242,29 @@ print(len(d), d["host-7"], d[b"host-7"])  # 2 4 bytes
 long = "abcdefgh" * 3 + "é" + "ijklmnop" * 2
 print(len(long), long[20:30], len(long[23:]), {long: 1}[long[:24] + "é" + long[25:]])  # 41 efghéijklm 18 1
 print(len("12345678é12345678😀"), b"abcdefgh\xff\xfeabcdefgh".decode("utf-8", "replace"))  # 18 abcdefgh��abcdefgh
+
+# Ints print without snprintf; float() and json.parse read common decimals without strtod; all as Python 3.14
+print(-9223372036854775807 - 1, 9223372036854775807, 0, -1, 10 ** 18, [-42, 7])  # -9223372036854775808 9223372036854775807 0 -1 1000000000000000000 [-42, 7]
+print(float("0.1"), float("1e22"), float("1e23"), float("123456789012345678901234"))  # 0.1 1e+22 1e+23 1.2345678901234569e+23
+print(float("9007199254740993"), float("  -0.0 "), float("000000000000000000000.5"), float("3.14159265358979323846"))  # 9007199254740992.0 -0.0 0.5 3.141592653589793
+print(float("-12.5e-3"), float(".5"), float("5."), float("1e400"), float("1E5"), float("+7.25"), float("1e-22"))  # -0.0125 0.5 5.0 inf 100000.0 7.25 1e-22
+print(float("2.2250738585072014e-308"), float("1.7976931348623157e308"))  # 2.2250738585072014e-308 1.7976931348623157e+308
+print(json.parse("[0.1, 1e23, -2.5e-7, 9007199254740993.0, 123.456]"))  # [0.1, 1e+23, -2.5e-07, 9007199254740992.0, 123.456]
+# Subnormal floats print in their shortest form too
+print(float("4.9e-324"), 1e-320, 2.5e-310, -1e-310)  # 5e-324 1e-320 2.5e-310 -1e-310
+print(int("ff", 16), int(" 42 "), int("-0"))  # 255 42 0
+show(lambda: int("zz", 16))  # ValueError: Invalid literal for int() with base 16: "zz"
+
+# Literal searches start from the literal's rarest byte; overlapping and repeated text still finds the first match
+text = "aaab Zebra aZebra xyzZ end"
+for lit in ["aab", "Zebra", "aZebra", "zZ", "end", "aaab", "Zebrb"]:
+    m = re.search(lit, text)
+    print(lit, m.span() if m else nil, re.findall(lit, text))
+# aab [1, 4] ["aab"]
+# Zebra [5, 10] ["Zebra", "Zebra"]
+# aZebra [11, 17] ["aZebra"]
+# zZ [20, 22] ["zZ"]
+# end [23, 26] ["end"]
+# aaab [0, 4] ["aaab"]
+# Zebrb nil []
+print(re.findall(r"[0-9]+ms", "took 15ms, 7 s, 300ms"), "a,b,,c".split(","), "x--y--".split("--"))  # ["15ms", "300ms"] ["a", "b", "", "c"] ["x", "y", ""]
