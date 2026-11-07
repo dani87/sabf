@@ -62,11 +62,11 @@ print(blocked(run("cat", "/proc/self/status").out) == before)   # true
 print(blocked(fs.read("/proc/self/status")) == before)          # true
 print([run("sh", "-c", "yes | head -c 4").out])                # ["y\ny\n"]: yes gets the default SIGPIPE
 
-# many commands with a large heap, while the GC runs
-big = [str(i) for i in range(200000)]
+# many commands with a heap, while the GC runs (kept small: GC-stress builds collect on every allocation)
+big = [str(i) for i in range(10000)]
 n = 0
 for i in range(50):
     n += len(run("echo", i).out)
-print(n, len(big), big[-1])                       # 140 200000 199999
+print(n, len(big), big[-1])                       # 140 10000 9999
 
 fs.rm(tmp, recursive=true)
