@@ -116,7 +116,7 @@ bool string_contains(SabfState *S, Value item, Value container, int line) {
     ObjString *hay = AS_STRING(container);
     if (container.type == VAL_BYTES && (item.type == VAL_INT || item.type == VAL_BOOL)) {
         if (item.as.i < 0 || item.as.i > 255) sabf_raise(S, ERR_VALUE, line, "A byte must be in range(0, 256)");
-        return memchr(hay->chars, (int)item.as.i, hay->len) != NULL;
+        return find_byte((const unsigned char *)hay->chars, (unsigned char)item.as.i, hay->len) != NULL;
     }
     if (item.type != container.type)
         sabf_raise(S, ERR_TYPE, line, "Can't look for %s %s in %s %s", article(item), type_name(item),
@@ -186,6 +186,10 @@ static bool is_space(const Call *c, uint32_t cp) {
 }
 
 // is_space for a byte below 0x80, which is a whole character in UTF-8 too: str adds the separators 0x1C-0x1F
+static inline bool text_space(unsigned char ch) {  // uni_isspace() below 0x80
+    return ch == ' ' || (ch >= '\t' && ch <= '\r') || (ch >= 0x1C && ch <= 0x1F);
+}
+
 static inline bool space_byte(const Call *c, unsigned char ch) {
     return ch == ' ' || (ch >= '\t' && ch <= '\r') || (!c->bytes && ch >= 0x1C && ch <= 0x1F);
 }
@@ -323,12 +327,13 @@ static Value m_splitlines(Call *c) {
     bool keepends = c->argc > 0 && is_truthy(c->args[0]);
     push(c->S, new_list(c->S, 0));
     const char *p = start_of(c), *end = end_of(c);
+    bool ascii = c->s->length == c->s->len;  // bytes or ASCII text: a byte is a character
     while (p < end) {
         const char *line = p, *eol = NULL, *next = end;
         while (p < end) {
             const char *q = p;
-            uint32_t cp = next_char(c, &q);
-            if (is_line_break(c, cp)) {
+            uint32_t cp = ascii ? (unsigned char)*q++ : next_char(c, &q);
+            if ((cp <= 0x1E || (!ascii && cp >= 0x85)) && is_line_break(c, cp)) {
                 eol = p;
                 next = cp == '\r' && q < end && *q == '\n' ? q + 1 : q;
                 break;
@@ -552,16 +557,32 @@ static bool final_sigma(const Call *c, const char *at, const char *after) {
     return true;
 }
 
+// Changes the case of ASCII letters in n bytes, 8 at a time; bytes from 0x80 up stay as they are. Per byte:
+// adding 0x80 - 'a' sets the top bit from 'a' up, adding 0x80 - 'z' - 1 from past 'z' up; no carry reaches
+// the next byte, as every byte of a word on the fast path is below 0x80.
+static void ascii_case(char *out, const char *in, size_t n, bool upper) {
+    const uint64_t ones = 0x0101010101010101ull, highs = ones * 0x80;
+    char first = upper ? 'a' : 'A', last = upper ? 'z' : 'Z';
+    uint64_t from = ones * (uint64_t)(0x80 - first), past = ones * (uint64_t)(0x80 - last - 1);
+    size_t i = 0;
+    for (; n - i >= 8; i += 8) {
+        uint64_t w;
+        memcpy(&w, in + i, 8);
+        if (w & highs) break;
+        w ^= ((w + from) & ~(w + past) & highs) >> 2;  // 0x20 where the byte is a letter to change
+        memcpy(out + i, &w, 8);
+    }
+    for (; i < n; ++i) {
+        char ch = in[i];
+        out[i] = ch >= first && ch <= last ? (char)(ch ^ 0x20) : ch;
+    }
+}
+
 static Value change_case(Call *c, bool upper) {
     SabfState *S = c->S;
     if (c->s->length == c->s->len) {  // bytes or ASCII text: one byte each way
         ObjString *out = new_string(S, c->self.type, c->s->len, c->s->len);
-        for (size_t i = 0; i < c->s->len; ++i) {
-            char ch = c->s->chars[i];
-            if (upper && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
-            else if (!upper && ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
-            out->chars[i] = ch;
-        }
+        ascii_case(out->chars, c->s->chars, c->s->len, upper);
         return string_value(out);
     }
     scratch_reset(S);
@@ -928,6 +949,13 @@ Value call_string_method(SabfState *S, Value target, const char *name, Value *ar
 void number_text(SabfState *S, Value text) {
     ObjString *s = AS_STRING(text);
     const char *p = s->chars, *end = p + s->len;
+    if (s->length == s->len) {  // ASCII: only trimming to do
+        while (p < end && text_space((unsigned char)*p)) p++;
+        while (end > p && text_space((unsigned char)end[-1])) end--;
+        scratch_reset(S);
+        scratch_append(S, p, (size_t)(end - p));
+        return;
+    }
     while (p < end) {
         const char *q = p;
         if (!uni_isspace(utf8_next(&q))) break;

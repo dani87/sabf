@@ -45,3 +45,13 @@ print("héllo".encode(), "héllo".encode("latin-1"), "héllo".encode("ascii", "r
 print(b"h\xc3\xa9llo".decode(), b"\xe9t\xe9".decode("latin-1"))  # héllo été
 print(b"ok\xff\xe2\x82!".decode("utf-8", "replace"), b"ok\xff!".decode("utf-8", "ignore"))  # ok��! ok!
 print(b"\x00\x7f\xff".hex())                  # 007fff
+
+# upper()/lower() change ASCII 8 bytes at a time: the letters' neighbours @ [ ` { stay, as do bytes from 0x80
+print("@AZ[`az{ hello WORLD 0123456789 xyz".upper())  # @AZ[`AZ{ HELLO WORLD 0123456789 XYZ
+print("@AZ[`az{ hello WORLD 0123456789 xyz".lower())  # @az[`az{ hello world 0123456789 xyz
+print(b"abcdefgh\xe9ijklmnopq\xffRSTUVWXYZ".upper(), b"ABCDEFGH\xc9IJKLMNOPQ\xffrstuvwxyz".lower())
+# b"ABCDEFGH\xe9IJKLMNOPQ\xffRSTUVWXYZ" b"abcdefgh\xc9ijklmnopq\xffrstuvwxyz"
+# splitlines() on ASCII text and bytes: \v \f \x1c-\x1e break text lines, only \n and \r break bytes
+print("a\x0bb\x0cc\x1cd\x1de\x1ef\x1fg\r\nh\ri".splitlines())  # ["a", "b", "c", "d", "e", "f\x1fg", "h", "i"]
+print(b"a\x0bb\x0cc\x1cd\r\ne\rf\n".splitlines(true))  # [b"a\x0bb\x0cc\x1cd\r\n", b"e\r", b"f\n"]
+print(int("\t 42 \x0c\n"), float(" \r1.5\x0b"), int("\u2028 7 \u3000"))  # 42 1.5 7

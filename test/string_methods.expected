@@ -30,3 +30,9 @@ b"h\xc3\xa9llo" b"h\xe9llo" b"h?llo"
 héllo été
 ok��! ok!
 007fff
+@AZ[`AZ{ HELLO WORLD 0123456789 XYZ
+@az[`az{ hello world 0123456789 xyz
+b"ABCDEFGH\xe9IJKLMNOPQ\xffRSTUVWXYZ" b"abcdefgh\xc9ijklmnopq\xffrstuvwxyz"
+["a", "b", "c", "d", "e", "f\x1fg", "h", "i"]
+[b"a\x0bb\x0cc\x1cd\r\n", b"e\r", b"f\n"]
+42 1.5 7
