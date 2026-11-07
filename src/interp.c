@@ -893,30 +893,32 @@ Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line) {
     return call_value(S, callee, args, argc, NULL, 0, line);
 }
 
-// f"..." : each field is formatted and kept on the stack, then everything is joined in one go.
+// A field that's written straight into the result: no spec or !r, and a type whose text format_value()
+// writes without running anything else.
+static bool plain_field(const FPart *part, Value v) {
+    return !part->spec && part->conversion != 'r' &&
+           (v.type == VAL_STRING || v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL || v.type == VAL_NIL);
+}
+
+// f"..." : each field is evaluated and kept on the stack (formatted there unless plain_field()), then the
+// pieces are written into S->scratch in one go: nothing that runs a field can see it.
 static Value eval_fstring(SabfState *S, Expr *e) {
     int base = S->sp;
-    size_t len = 0, length = 0;
     for (int i = 0; i < e->as.fstr.count; ++i) {
         FPart *part = &e->as.fstr.parts[i];
-        if (!part->value) {
-            len += part->len;
-            length += part->length;
-            continue;
-        }
+        if (!part->value) continue;
         push(S, eval(S, part->value));
         Value v = S->stack[S->sp - 1];
         if (v.type == VAL_TIME && !part->conversion && part->spec_text && memchr(part->spec_text, '%', part->spec_len)) {
             scratch_reset(S);
             time_strftime(S, v, part->spec_text, part->spec_len, part->value->line);
-            S->stack[S->sp - 1] = v = make_string(S, S->scratch, S->scratch_len);
-            len += AS_STRING(v)->len;
-            length += AS_STRING(v)->length;
+            S->stack[S->sp - 1] = make_string(S, S->scratch, S->scratch_len);
             continue;
         }
         if (part->time_only)
             sabf_raise(S, ERR_VALUE, part->value->line, "Format spec '%s' is for times, not %s", part->spec_text,
                        part->conversion ? "string" : value_type_to_string(v.type));
+        if (plain_field(part, v)) continue;
         if (part->conversion == 'r') {
             scratch_reset(S);
             format_value(S, v, true);
@@ -925,28 +927,31 @@ static Value eval_fstring(SabfState *S, Expr *e) {
             v = value_to_string(S, v);
         }
         S->stack[S->sp - 1] = v;
-        if (part->spec) S->stack[S->sp - 1] = v = format_with_spec(S, v, part->spec, part->value->line);
-        len += AS_STRING(v)->len;
-        length += AS_STRING(v)->length;
+        if (part->spec) S->stack[S->sp - 1] = format_with_spec(S, v, part->spec, part->value->line);
     }
 
-    ObjString *out = new_string(S, VAL_STRING, len, length);
-    char *q = out->chars;
+    scratch_reset(S);
+    size_t length = 0;
     int field = base;
     for (int i = 0; i < e->as.fstr.count; ++i) {
         FPart *part = &e->as.fstr.parts[i];
-        const char *text = part->text;
-        size_t n = part->len;
-        if (part->value) {
-            ObjString *s = AS_STRING(S->stack[field++]);
-            text = s->chars;
-            n = s->len;
+        if (!part->value) {
+            scratch_add(S, part->text, part->len);
+            length += part->length;
+            continue;
         }
-        memcpy(q, text, n);
-        q += n;
+        Value v = S->stack[field++];
+        if (v.type == VAL_STRING) {
+            scratch_add(S, AS_STRING(v)->chars, AS_STRING(v)->len);
+            length += AS_STRING(v)->length;
+        } else {  // a plain number, bool or nil: ASCII
+            size_t before = S->scratch_len;
+            format_value(S, v, false);
+            length += S->scratch_len - before;
+        }
     }
     pop(S, S->sp - base);
-    return string_value(out);
+    return make_text(S, S->scratch, S->scratch_len, length);
 }
 
 // A string or bytes literal. Strings are immutable, so each literal is made once, on its first
@@ -970,9 +975,6 @@ static Value literal_value(SabfState *S, Expr *e) {
 // The kinds without a node function of their own (eval_generic picks one for the others)
 static Value eval_inner(SabfState *S, Expr *e) {
     switch (e->kind) {
-        case EXPR_FSTRING:
-            return eval_fstring(S, e);
-
         case EXPR_COMP:
             return eval_comprehension(S, e);
 
@@ -1895,6 +1897,13 @@ done:
     return result;
 }
 
+static Value ev_fstring(SabfState *S, Expr *e) {
+    depth_in(S, e);
+    Value v = eval_fstring(S, e);
+    S->depth--;
+    return v;
+}
+
 static Value ev_list(SabfState *S, Expr *e) {  // the items go on the stack, then into a list of that size
     depth_in(S, e);
     int count = e->as.list.count;
@@ -1927,6 +1936,7 @@ Value eval_generic(SabfState *S, Expr *e) {
     switch (e->kind) {
         case EXPR_INT:     fn = ev_int; break;
         case EXPR_FLOAT:   fn = ev_float; break;
+        case EXPR_FSTRING: fn = ev_fstring; break;
         case EXPR_BOOL:    fn = ev_bool; break;
         case EXPR_NIL:     fn = ev_nil; break;
         case EXPR_STRING:

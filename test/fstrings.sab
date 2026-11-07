@@ -31,3 +31,8 @@ for name, conns, cpu in rows:
     print(f"{name:<12}{conns:>6}{cpu:>8.0%}")
 # web1            12     50%
 # db-primary       3     25%
+
+# fields are evaluated first, then written out in one go: a field that formats text itself can't disturb it
+def tag(x):
+    return f"<{x}:{x!r}:{[x, 1.5]}>"
+print(f"a{1}b{tag('é')}c{2.5}d{tag(nil)}e{true}{nil}{-3}")  # a1b<é:"é":["é", 1.5]>c2.5d<nil:nil:[nil, 1.5]>etruenil-3
