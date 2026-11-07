@@ -510,19 +510,6 @@ double fast_strtod(const char *s, char **end) {
 #endif
 }
 
-// Shortest text that reads back as exactly the same double, Python-style: 0.1, 1.4142135623730951,
-// 10.0 (always shows it's a float), 1e+16, inf, nan.
-void format_float(double d, char *buf, size_t size) {
-    if (isnan(d)) { snprintf(buf, size, "nan"); return; }
-    if (isinf(d)) { snprintf(buf, size, d > 0 ? "inf" : "-inf"); return; }
-    // Any decimal of up to 15 digits survives a round trip through a normal double, so %.15g already gives the
-    // shortest text when that's 15 digits or fewer. Subnormals hold fewer digits: 5e-324, not 4.94065645841247e-324.
-    for (int precision = fabs(d) < DBL_MIN ? 1 : 15; precision <= 17; ++precision) {
-        snprintf(buf, size, "%.*g", precision, d);
-        if (fast_strtod(buf, NULL) == d) break;
-    }
-    if (!strpbrk(buf, ".e")) strncat(buf, ".0", size - strlen(buf) - 1);
-}
 
 // ---- text: print, str() and error messages all format values the same way ----
 

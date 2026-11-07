@@ -1116,6 +1116,8 @@ static Value format_float_spec(SabfState *S, double x, const FormatSpec *f, char
     char type = f->type;
     int precision = f->precision;
     bool percent = type == '%';
+    char fixed_text[FIXED_TEXT];
+    int fixed;
     if (percent) {
         a *= 100;
         type = 'f';
@@ -1137,6 +1139,9 @@ static Value format_float_spec(SabfState *S, double x, const FormatSpec *f, char
         }
         if (!f->alternate) strip_zeros(S);
         if (!strpbrk(S->scratch, ".e")) scratch_append(S, ".0", 2);
+    } else if ((type == 'f' || type == 'F') && isfinite(a) &&
+               (fixed = format_fixed(a, precision < 0 ? 6 : precision, f->alternate, fixed_text)) >= 0) {
+        scratch_append(S, fixed_text, (size_t)fixed);
     } else {
         char fmt[8];
         if (precision < 0) precision = 6;
