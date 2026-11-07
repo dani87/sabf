@@ -40,10 +40,13 @@ typedef enum {
     ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
 
-// Every heap value starts with this header. `next` links all objects for the sweep phase.
+// Every heap value starts with this header. `next` links all objects for the sweep phase. `type` is a ValueType
+// in one byte, so that `hash` fits in what would be padding: a string's or bytes' dict hash, kept because they
+// never change after they're made (0 = not computed yet; a computed 0 is stored as 1). 16 bytes on 64-bit.
 typedef struct Obj {
-    ValueType   type;
+    uint8_t     type;
     bool        marked;
+    uint32_t    hash;
     struct Obj *next;
 } Obj;
 

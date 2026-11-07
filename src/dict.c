@@ -84,9 +84,12 @@ static uint32_t key_hash(SabfState *S, Value key) {
                 return (uint32_t)mix64(bits ^ S->hash_seed[1]);
             }
         case VAL_STRING:
-        case VAL_BYTES:
-            return (uint32_t)siphash13(S->hash_seed, (const unsigned char *)AS_STRING(key)->chars,
-                                       AS_STRING(key)->len);
+        case VAL_BYTES: {  // kept in the header: strings never change after they're made
+            ObjString *str = AS_STRING(key);
+            if (str->obj.hash) return str->obj.hash;
+            uint32_t h = (uint32_t)siphash13(S->hash_seed, (const unsigned char *)str->chars, str->len);
+            return str->obj.hash = h ? h : 1;
+        }
         case VAL_IP:
         case VAL_NET:
             return (uint32_t)mix64(addr_hash_bits(key) ^ S->hash_seed[1]);
@@ -110,7 +113,7 @@ static bool keys_equal(Value a, Value b) {
     if (a.type == VAL_NIL) return true;
     if (a.type == VAL_IP || a.type == VAL_NET) return addr_equal(a, b);
     ObjString *x = AS_STRING(a), *y = AS_STRING(b);
-    return x->len == y->len && memcmp(x->chars, y->chars, x->len) == 0;
+    return x == y || (x->len == y->len && memcmp(x->chars, y->chars, x->len) == 0);
 }
 
 void check_key(SabfState *S, Value key, int line) {

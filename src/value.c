@@ -41,6 +41,9 @@ Value make_string(SabfState *S, const char *s, size_t len) {
     size_t length = 0, out_len = 0;
     bool valid = true;
     while (p < end) {
+        size_t ascii = ascii_prefix((const char *)p, (size_t)(end - p));
+        p += ascii, out_len += ascii, length += ascii;
+        if (p == end) break;
         uint32_t cp;
         int n = utf8_check(p, end, &cp);
         if (n < 0) {
