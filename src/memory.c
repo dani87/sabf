@@ -230,15 +230,6 @@ Obj *alloc_obj(SabfState *S, size_t size, ValueType type) {
     return obj;
 }
 
-void push(SabfState *S, Value v) {
-    if (S->sp >= STACK_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Expression too complex");
-    S->stack[S->sp++] = v;
-}
-
-void pop(SabfState *S, int n) {
-    S->sp -= n;
-}
-
 static void mark_obj(SabfState *S, Obj *obj) {
     if (!obj || obj->marked) return;
     obj->marked = true;

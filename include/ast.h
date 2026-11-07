@@ -57,9 +57,18 @@ typedef struct {
     bool              time_only;   // spec_text is a strftime format but not a valid spec for anything else
 } FPart;
 
+// What running a statement leads to: on to the next one, or out of a loop or call
+typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
+
+// Every node runs through its own function (`fn`), picked by interp.c the first time the node runs: one made
+// for that kind of node (a local in the current call, an int `+`, a `for` over a range, ...), or a generic one.
+// The parser sets fn to eval_generic / exec_generic, which make the pick.
+typedef Value (*EvalFn)(SabfState *S, struct Expr *e);
+
 struct Expr {
     ExprKind kind;
     int      line;
+    EvalFn   fn;
     union {
         int64_t i;
         double  f;
@@ -126,9 +135,12 @@ typedef struct {
     int   line;
 } ExceptClause;
 
+typedef ExecStatus (*ExecFn)(SabfState *S, struct Stmt *st);
+
 struct Stmt {
     StmtKind kind;
     int      line;
+    ExecFn   fn;
     union {
         Expr *expr;                                                       // EXPR, RETURN, RAISE (NULL: bare)
         struct { Expr *target; Expr *value; int op; } assign;              // ASSIGN, AUGASSIGN (op)
@@ -161,6 +173,8 @@ void     resolve_program(SabfState *S, Program *program);
 Expr        *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target);
 const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames);
 Value        eval_expr(SabfState *S, Expr *e);                              // interp.c
+Value        eval_generic(SabfState *S, Expr *e);       // interp.c: the first run of a node (see Expr.fn)
+ExecStatus   exec_generic(SabfState *S, Stmt *st);
 void         assign_target(SabfState *S, Expr *target, Value value, int line);  // value rooted
 #define TEMPLATE_NAME (-2)  // var.slot of a template's own name (EXPR_LOCAL), for its error message
 #define MODULE_NAME (-3)    // var.slot of a module's top-level name (EXPR_LOCAL), for its error message

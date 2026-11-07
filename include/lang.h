@@ -413,8 +413,12 @@ void  free_objects(SabfState *S);
 void  pool_destroy(SabfState *S);
 void *arena_alloc(SabfState *S, size_t size);
 void  arena_free(SabfState *S);
-void  push(SabfState *S, Value v);
-void  pop(SabfState *S, int n);
+// The value stack (GC roots). Inline: every evaluation step uses them.
+static inline void push(SabfState *S, Value v) {
+    if (S->sp >= STACK_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Expression too complex");
+    S->stack[S->sp++] = v;
+}
+static inline void pop(SabfState *S, int n) { S->sp -= n; }
 
 // globals (api.c), built-in functions (interp.c)
 int  global_slot(SabfState *S, const char *name, size_t len);
@@ -671,10 +675,10 @@ void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, 
                       const NamedInt *constants, int nconstants);
 
 // value.c
-Value make_int(int64_t i);
-Value make_float(double f);
-Value make_bool(int boolean);
-Value make_nil(void);
+static inline Value make_int(int64_t i) { Value v; v.type = VAL_INT; v.as.i = i; return v; }
+static inline Value make_float(double f) { Value v; v.type = VAL_FLOAT; v.as.f = f; return v; }
+static inline Value make_bool(int boolean) { Value v; v.type = VAL_BOOL; v.as.i = boolean ? 1 : 0; return v; }
+static inline Value make_nil(void) { Value v; v.type = VAL_NIL; v.as.i = 0; return v; }
 Value make_string(SabfState *S, const char *s, size_t len);
 Value make_bytes(SabfState *S, const unsigned char *data, size_t len);
 Value make_text(SabfState *S, const char *s, size_t len, size_t length);  // s is valid UTF-8 of `length` chars
@@ -687,8 +691,8 @@ Value list_concat(SabfState *S, ObjList *a, ObjList *b);
 ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent);
 int64_t range_length(const ObjRange *r);
 const char *value_type_to_string(ValueType type);
-int   is_number(Value v);
-double as_float(Value v);
+static inline int is_number(Value v) { return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL; }
+static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (double)v.as.i; }
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
