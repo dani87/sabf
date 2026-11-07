@@ -357,6 +357,14 @@ void list_delete_slice(ObjList *lst, int64_t start, int64_t step, int64_t count)
     lst->count = (int)kept;
 }
 
+// Appends the items of any iterable (lst.extend(items), lst += items). Both must be rooted.
+void list_extend(SabfState *S, ObjList *lst, Value items, int line) {
+    if (items.type != VAL_LIST || AS_LIST(items) == lst) items = iterable_to_list(S, items, line);  // a new list
+    push(S, items);
+    list_assign_slice(S, lst, lst->count, 1, 0, AS_LIST(items), line);
+    pop(S, 1);
+}
+
 // lst[start::step] = items, where the slice has count items. With step 1 the list grows or shrinks
 // to fit; otherwise items must have exactly count values, as in Python. Both must be rooted, and
 // items must not be lst.

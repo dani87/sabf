@@ -83,6 +83,37 @@ try:
 except TypeError as e:
     print(e, z)  # 'int' is not iterable [1]
 
+# *= repeats the list in place, as in Python
+m = [1, 2]
+alias = m
+m *= 2
+print(alias)  # [1, 2, 1, 2]
+m *= 0
+print(alias)  # []
+nested = [[1]]
+keep = nested
+nested *= true
+print(keep)  # [[1]]
+try:
+    alias *= "a"
+except TypeError as e:
+    print(e)  # Unsupported '*' between types list and string
+
+# extend() appends any iterable's items, like +=, and returns nil
+x = [1]
+y = x
+x.extend([2])
+x.extend("ab")
+x.extend(range(2))
+x.extend({"k": 1})
+x.extend(x)
+print(y)  # [1, 2, "a", "b", 0, 1, "k", 1, 2, "a", "b", 0, 1, "k"]
+print(x.extend([]))  # nil
+try:
+    x.extend(5)
+except TypeError as e:
+    print(e)  # 'int' is not iterable
+
 # error cases (uncomment to test)
 # lst.pop(10)
 # lst.insert("a", 1)

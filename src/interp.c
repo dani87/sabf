@@ -633,6 +633,9 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     } else if (strcmp(name, "remove") == 0) {
         expect_argc(S, name, argc, 1, 1, line);
         list_remove(S, lst, args[0], line);
+    } else if (strcmp(name, "extend") == 0) {
+        expect_argc(S, name, argc, 1, 1, line);
+        list_extend(S, lst, args[0], line);
     } else if (strcmp(name, "insert") == 0) {
         expect_argc(S, name, argc, 2, 2, line);
         list_insert(S, lst, expect_int_arg(S, name, args[0], line), args[1]);
@@ -1055,15 +1058,18 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
     }
 }
 
-// x op= y's operation: as x op y, except that += on a list extends it in place with any iterable, as in
-// Python, so other names for the list see the change. Both rooted.
+// x op= y's operation: as x op y, except that on a list += and *= change it in place, as in Python, so other
+// names for the list see the change: += extends it with any iterable, *= repeats it. Both rooted.
 static Value augmented(SabfState *S, int op, Value left, Value right, int line) {
-    if (op != TOK_PLUS || left.type != VAL_LIST) return eval_binary(S, op, left, right, line);
+    if (left.type != VAL_LIST || (op != TOK_PLUS && op != TOK_STAR)) return eval_binary(S, op, left, right, line);
     ObjList *lst = AS_LIST(left);
-    if (right.type != VAL_LIST || AS_LIST(right) == lst) right = iterable_to_list(S, right, line);  // a new list
-    push(S, right);
-    list_assign_slice(S, lst, lst->count, 1, 0, AS_LIST(right), line);
-    pop(S, 1);
+    if (op == TOK_PLUS) {
+        list_extend(S, lst, right, line);
+    } else {  // lst * n checks n and makes the new contents, which then replace the old ones
+        push(S, eval_binary(S, op, left, right, line));
+        list_assign_slice(S, lst, 0, 1, lst->count, AS_LIST(S->stack[S->sp - 1]), line);
+        pop(S, 1);
+    }
     return left;
 }
 
