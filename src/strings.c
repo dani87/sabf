@@ -892,24 +892,35 @@ static const struct {
     {"hex", {"sep", "bytes_per_sep"}},
 };
 
-// Keyword values follow the positional args, at the top of the stack. The stack may grow (see
-// bind_keywords), so callers restore S->sp.
+// The index in methods[] of a string (or bytes) method, or -1 if there's none by that name.
+int string_method_index(const char *name, bool bytes) {
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i)
+        if (strcmp(methods[i].name, name) == 0 && (methods[i].types & (bytes ? FOR_BYTES : FOR_STR))) return (int)i;
+    return -1;
+}
+
+// Calls methods[index], which string_method_index() found for target's type. Keyword values follow the
+// positional args, at the top of the stack. The stack may grow (see bind_keywords), so callers restore S->sp.
+Value call_string_method_at(SabfState *S, int index, Value target, Value *args, int argc,
+                            const char *const *kwnames, int kwcount, int line) {
+    const char *name = methods[index].name;
+    if (kwcount > 0) {
+        const char *const *params = NULL;
+        for (size_t k = 0; k < sizeof(keyword_methods) / sizeof(keyword_methods[0]); ++k)
+            if (strcmp(keyword_methods[k].name, name) == 0) params = keyword_methods[k].params;
+        argc = bind_keywords(S, name, params, params ? 2 : 0, false, args, argc, kwnames, kwcount, line);
+    }
+    expect_argc(S, name, argc, methods[index].min, methods[index].max, line);
+    Call c = {S, target, AS_STRING(target), target.type == VAL_BYTES, name, args, argc, line};
+    return methods[index].fn(&c);
+}
+
 Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          const char *const *kwnames, int kwcount, int line) {
     bool bytes = target.type == VAL_BYTES;
-    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
-        if (strcmp(methods[i].name, name) != 0 || !(methods[i].types & (bytes ? FOR_BYTES : FOR_STR))) continue;
-        if (kwcount > 0) {
-            const char *const *params = NULL;
-            for (size_t k = 0; k < sizeof(keyword_methods) / sizeof(keyword_methods[0]); ++k)
-                if (strcmp(keyword_methods[k].name, name) == 0) params = keyword_methods[k].params;
-            argc = bind_keywords(S, name, params, params ? 2 : 0, false, args, argc, kwnames, kwcount, line);
-        }
-        expect_argc(S, name, argc, methods[i].min, methods[i].max, line);
-        Call c = {S, target, AS_STRING(target), bytes, name, args, argc, line};
-        return methods[i].fn(&c);
-    }
-    sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", bytes ? "bytes" : "string", name);
+    int index = string_method_index(name, bytes);
+    if (index < 0) sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", bytes ? "bytes" : "string", name);
+    return call_string_method_at(S, index, target, args, argc, kwnames, kwcount, line);
 }
 
 // int() and float() read digits from any script ("٤٢" is 42) and trim any whitespace. This puts the

@@ -95,7 +95,8 @@ struct Expr {
         // whose names are in kwnames. kwcache (interp.c): their parameter indexes in the function last called.
         struct { Expr *callee; Expr **args; int argc; const char **kwnames; int kwcount;
                  struct KwCache *kwcache; } call;
-        struct { Expr *object; const char *name; Expr **args; int argc; const char **kwnames; int kwcount; } method;
+        struct { Expr *object; const char *name; Expr **args; int argc; const char **kwnames; int kwcount;
+                 uint8_t cache_type; int16_t cache_index; } method;  // cache: ev_method (type + 1, 0 = none)
         struct { Expr *object; const char *name; } attr;
         struct FuncDecl *lambda;
         // key is NULL for a list. local_count is set by resolve.c: the names the clauses bind.
