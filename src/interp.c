@@ -1096,6 +1096,18 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
     }
 }
 
+// x op= y's operation: as x op y, except that += on a list extends it in place with any iterable, as in
+// Python, so other names for the list see the change. Both rooted.
+static Value augmented(SabfState *S, int op, Value left, Value right, int line) {
+    if (op != TOK_PLUS || left.type != VAL_LIST) return eval_binary(S, op, left, right, line);
+    ObjList *lst = AS_LIST(left);
+    if (right.type != VAL_LIST || AS_LIST(right) == lst) right = iterable_to_list(S, right, line);  // a new list
+    push(S, right);
+    list_assign_slice(S, lst, lst->count, 1, 0, AS_LIST(right), line);
+    pop(S, 1);
+    return left;
+}
+
 // x op= value: the target (and for x[i], its list and index) is evaluated once.
 static void exec_augassign(SabfState *S, Stmt *st) {
     Expr *target = st->as.assign.target;
@@ -1105,7 +1117,7 @@ static void exec_augassign(SabfState *S, Stmt *st) {
         push_slice_bounds(S, target);
         push(S, get_slice(S, S->stack[S->sp - 4], S->stack + S->sp - 3, line));
         push(S, eval(S, st->as.assign.value));
-        Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+        Value result = augmented(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
         S->stack[S->sp - 1] = result;
         set_slice(S, S->stack[S->sp - 6], S->stack + S->sp - 5, result, line);
         pop(S, 6);
@@ -1114,7 +1126,7 @@ static void exec_augassign(SabfState *S, Stmt *st) {
     if (target->kind != EXPR_INDEX) {
         push(S, eval(S, target));
         push(S, eval(S, st->as.assign.value));
-        Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+        Value result = augmented(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
         assign(S, target, result, line);
         pop(S, 2);
         return;
@@ -1124,7 +1136,7 @@ static void exec_augassign(SabfState *S, Stmt *st) {
     push(S, eval(S, target->as.index.index));
     push(S, eval_index(S, S->stack[S->sp - 2], S->stack[S->sp - 1], line));
     push(S, eval(S, st->as.assign.value));
-    Value result = eval_binary(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
+    Value result = augmented(S, st->as.assign.op, S->stack[S->sp - 2], S->stack[S->sp - 1], line);
     S->stack[S->sp - 1] = result;  // keep it rooted: storing into a dict may allocate
     store_index(S, S->stack[S->sp - 4], S->stack[S->sp - 3], result, line);
     pop(S, 4);
