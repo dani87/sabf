@@ -722,6 +722,7 @@ void  list_assign_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step,
                         int line);  // both rooted; items isn't lst
 void  list_clear(ObjList *lst);
 Value list_copy(SabfState *S, ObjList *lst);
+void  list_extend(SabfState *S, ObjList *lst, Value items, int line);  // any iterable; both rooted
 void  list_delete(ObjList *lst, int64_t start, int64_t end);  // del lst[start:end]
 
 // strings.c: string and bytes methods, indexing, f-string formatting, encode/decode.
