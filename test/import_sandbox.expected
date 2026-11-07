@@ -1,0 +1,3 @@
+[stderr]
+NotAllowedError: Not allowed to read /etc/hostname (see --allow-read) on line 3 in test/modules/sandboxed.sab
+[exit 1]

@@ -1,0 +1,3 @@
+# Reads a name nothing defines
+def f():
+    return nope + 1

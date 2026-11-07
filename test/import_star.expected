@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: 'from json import *' isn't supported: import the names one by one on line 1
+[exit 1]

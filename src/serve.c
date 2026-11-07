@@ -840,9 +840,11 @@ static void report(SabfState *S, const Value *request, bool allowed) {
     }
     const char *kind = S->err_kind ? S->err_kind->name : "Error";
     fflush(stdout);
+    char where[400];
+    line_text(S, S->err_line, where, sizeof(where));
     if (S->err_line > 0)
-        fprintf(stderr, "serve.auth: %.20s %.300s%s: %s: %s on line %d (%s)\n", method, uri, client, kind,
-                S->err_message, S->err_line, allowed ? "allowed" : "denied");
+        fprintf(stderr, "serve.auth: %.20s %.300s%s: %s: %s on %s (%s)\n", method, uri, client, kind,
+                S->err_message, where, allowed ? "allowed" : "denied");
     else
         fprintf(stderr, "serve.auth: %.20s %.300s%s: %s: %s (%s)\n", method, uri, client, kind, S->err_message,
                 allowed ? "allowed" : "denied");
@@ -886,7 +888,9 @@ Value serve_call(SabfState *S, const ServeOptions *o, Value fn, Value *arg) {
 
 void serve_error_text(SabfState *S, char *buf, size_t size) {
     const char *kind = S->err_kind ? S->err_kind->name : "Error";
-    if (S->err_line > 0) snprintf(buf, size, "%s: %s on line %d", kind, S->err_message, S->err_line);
+    char where[400];
+    line_text(S, S->err_line, where, sizeof(where));
+    if (S->err_line > 0) snprintf(buf, size, "%s: %s on %s", kind, S->err_message, where);
     else snprintf(buf, size, "%s: %s", kind, S->err_message);
 }
 

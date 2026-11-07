@@ -1,0 +1,59 @@
+# Modules: a .sab file with its own variables. Imports are found next to the importing file.
+import modules.greet as greet, modules.counter as counter
+from modules.greet import hello, count, greeting as g
+from modules.paths import (
+    info,
+)
+import modules.shadow as shadow
+import json
+from fs import basename as bn
+
+print(__name__, __file__)                        # __main__ test/import.sab
+print(greet.hello("a"))                          # hello, a (1)
+print(counter.twice("b"))                        # hello, b (3): counter's greet is the same module
+print(greet.count, count)                        # 3 0: m.x is live, from-imported names are copies
+greet.set_greeting("hi")
+print(greet.greeting, g)                         # hi hello
+print(hello("c"))                                # hi, c (4)
+print(greet.squares, greet.adder(1))             # [0, 1, 4, 9] 9: 1 + 4 + count
+greet.later()
+print(greet.made_later)                          # 2: `global` in a module function is the module's
+step = greet.counter()
+step()
+print(step())                                    # 2
+print(info())                                    # ['modules.paths', 'paths.sab', 'modules', '[1]', 'b', 'bb']
+print(json.text({"a": 1}), bn("/x/y"))           # {"a": 1} y
+print(greet)                                     # <module modules.greet from test/modules/greet.sab>
+print(greet == greet, greet == counter, bool(greet))  # true false true
+print(greet.__name__, greet.__file__)            # modules.greet test/modules/greet.sab
+
+try:
+    greet.missing
+except AttributeError as e:
+    print(e)                                     # module 'modules.greet' has no attribute 'missing'
+try:
+    greet.len                                    # read by greet, but not one of its variables
+except AttributeError as e:
+    print(e)
+try:
+    d = {greet: 1}
+except TypeError as e:
+    print(e)
+try:
+    json.text(greet)
+except TypeError as e:
+    print(e)
+try:
+    greet.fail()
+except ValueError as e:
+    print(e, e.line, e.file)                     # from greet 28 test/modules/greet.sab
+try:
+    int("x")
+except ValueError as e:
+    print(e.line, e.file)                        # 51 nil
+
+real_print = print
+def print(x):
+    real_print("main's print:", x)
+p = shadow.show([1, 2])                          # shadow: 2
+print(p == real_print)                           # main's print: true

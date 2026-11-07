@@ -1,0 +1,3 @@
+# Runs under the same --allow-* list as the script that imports it
+def read_secret():
+    return fs.read("/etc/hostname")

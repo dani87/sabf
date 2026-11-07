@@ -246,7 +246,8 @@ static void mark_obj(SabfState *S, Obj *obj) {
     if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
         obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
         obj->type != VAL_DICT && obj->type != VAL_PATTERN && obj->type != VAL_MATCH &&
-        obj->type != VAL_FILE && obj->type != VAL_WINDOW && obj->type != VAL_STREAM && obj->type != VAL_NATIVE) return;
+        obj->type != VAL_FILE && obj->type != VAL_WINDOW && obj->type != VAL_STREAM && obj->type != VAL_NATIVE &&
+        obj->type != VAL_MODULE) return;
 
     if (S->gray_count == S->gray_capacity) {
         S->gray_capacity = S->gray_capacity ? S->gray_capacity * 2 : 64;
@@ -329,6 +330,9 @@ static void free_obj(SabfState *S, Obj *obj) {
             stream_close((ObjStream *)obj);
             sabf_realloc(S, obj, sizeof(ObjStream), 0);
             break;
+        case VAL_MODULE:
+            sabf_realloc(S, obj, sizeof(ObjModule), 0);
+            break;
         default:
             break;
     }
@@ -347,6 +351,8 @@ void sabf_collect(SabfState *S) {
     for (int i = 0; i < RE_CACHE_SIZE; ++i) mark_value(S, S->re_cache[i]);
     for (int i = 0; i < TEMPLATE_BUILTINS; ++i) mark_value(S, S->template_builtins[i]);
     for (int i = 0; i < S->constant_count; ++i) mark_value(S, S->constants[i]);
+    for (int i = 0; i < S->builtin_count; ++i) mark_value(S, S->builtins[i]);
+    for (int i = 0; i < S->module_count; ++i) mark_obj(S, &S->modules[i]->obj);
     for (int i = 0; i < ERR_COUNT; ++i)
         if (S->kinds[i]) mark_obj(S, &S->kinds[i]->obj);
 
@@ -381,6 +387,8 @@ void sabf_collect(SabfState *S) {
             mark_value(S, ((ObjWindow *)obj)->hits);
         } else if (obj->type == VAL_STREAM) {
             mark_value(S, ((ObjStream *)obj)->keep);
+        } else if (obj->type == VAL_MODULE) {
+            if (((ObjModule *)obj)->env) mark_obj(S, &((ObjModule *)obj)->env->obj);
         } else if (obj->type == VAL_NATIVE) {
             mark_value(S, ((ObjNative *)obj)->members);
         } else if (obj->type == VAL_MATCH) {

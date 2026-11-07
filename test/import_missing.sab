@@ -1,0 +1,3 @@
+# Imports are loaded before anything runs, so nothing is printed
+print("not printed")
+import nosuch

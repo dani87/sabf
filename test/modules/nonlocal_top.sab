@@ -1,0 +1,5 @@
+# nonlocal can't reach a module's variables (as in Python)
+total = 0
+def add():
+    nonlocal total
+    total += 1

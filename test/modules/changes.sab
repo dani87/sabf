@@ -1,0 +1,3 @@
+# Changes a file (skipped under --dry-run): the record names this file
+def change():
+    fs.write("/tmp/sabf-import-dry-run-test", "x")

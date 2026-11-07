@@ -1,0 +1,3 @@
+[stderr]
+ImportError: No module named 'nosuch' (looked for nosuch.sab in test) on line 3
+[exit 1]

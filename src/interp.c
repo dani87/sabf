@@ -357,8 +357,19 @@ int bind_keywords(SabfState *S, const char *fname, const char *const *names, int
 static Value call_value(SabfState *S, Value callee, Value *args, int argc, const char *const *kwnames,
                         int kwcount, int line);
 
+// m.x: a module's own variable, as it is now
+static Value module_attribute(SabfState *S, ObjModule *m, const char *name, int line) {
+    for (int i = 0; i < m->count; ++i) {
+        if (!m->own[i] || strcmp(m->names[i], name) != 0) continue;
+        if (m->env && m->env->slots[i].type != VAL_UNDEF) return m->env->slots[i];
+        break;
+    }
+    sabf_raise(S, ERR_ATTRIBUTE, line, "module '%s' has no attribute '%s'", m->name, name);
+}
+
 // x.name for namespaces (sys.args), errors (e.message, e.line, e.kind) and error kinds (k.name).
 static Value get_attribute(SabfState *S, Value object, const char *name, int line) {
+    if (object.type == VAL_MODULE) return module_attribute(S, AS_MODULE(object), name, line);
     if (object.type == VAL_NAMESPACE) {
         ObjNamespace *ns = AS_NAMESPACE(object);
         for (int i = 0; i < ns->count; ++i)
@@ -368,7 +379,11 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
     if (object.type == VAL_ERROR) {
         ObjError *err = AS_ERROR(object);
         if (strcmp(name, "message") == 0) return err->message;
-        if (strcmp(name, "line") == 0) return make_int(err->line);
+        if (strcmp(name, "line") == 0) return make_int(LINE_NUMBER(err->line));
+        if (strcmp(name, "file") == 0) {  // nil in the main script
+            const char *file = line_file(S, err->line);
+            return file ? make_string(S, file, strlen(file)) : make_nil();
+        }
         if (err->details.type == VAL_NAMESPACE) {
             ObjNamespace *ns = AS_NAMESPACE(err->details);
             for (int i = 0; i < ns->count; ++i)
@@ -584,7 +599,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         Value member = get_attribute(S, target, name, line);
         return call_value(S, member, args, argc, kwnames, kwcount, line);
     }
-    if (target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE)
+    if ((target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE) || target.type == VAL_MODULE)
         return call_value(S, get_attribute(S, target, name, line), args, argc, kwnames, kwcount, line);
     if (target.type == VAL_INT || target.type == VAL_BOOL)
         return call_int_method(S, target, name, args, argc, kwnames, kwcount, line);
@@ -914,6 +929,8 @@ static Value eval_inner(SabfState *S, Expr *e) {
             if (v.type == VAL_UNDEF && e->as.var.slot == TEMPLATE_NAME)
                 sabf_raise(S, ERR_NAME, e->line, "'%s' isn't defined (templates see only vars and built-ins)",
                            e->as.var.name);
+            if (v.type == VAL_UNDEF && e->as.var.slot == MODULE_NAME)
+                sabf_raise(S, ERR_NAME, e->line, "Undefined variable: %s", e->as.var.name);
             if (v.type == VAL_UNDEF)
                 sabf_raise(S, ERR_NAME, e->line, "Local variable '%s' used before it was assigned", e->as.var.name);
             return v;
@@ -1480,6 +1497,62 @@ static void SABF_NORETURN exec_raise(SabfState *S, Stmt *st) {
     sabf_rethrow(S);
 }
 
+// A module's body, the first time it's imported, in an env of its own (its top-level variables, the
+// built-ins it reads, __name__ and __file__). If it raises, it runs again the next time it's imported.
+static void run_module(SabfState *S, ObjModule *m, int line) {
+    if (m->state == MODULE_DONE) return;
+    if (m->state != MODULE_LOADED)  // can't happen: imports have no cycles
+        sabf_raise(S, ERR_IMPORT, line, "Module '%s' imported while it's being run", m->name);
+    if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
+    ObjEnv *env = new_env(S, m->count, NULL);
+    S->frames[S->frame_count++] = env;  // a GC root from here on
+    for (int i = 0; i < m->count; ++i)
+        if (m->builtin[i] >= 0) env->slots[i] = S->builtins[m->builtin[i]];
+    env->slots[0] = make_string(S, m->name, strlen(m->name));  // __name__
+    env->slots[1] = make_string(S, m->path, strlen(m->path));  // __file__
+    m->env = env;
+    m->state = MODULE_RUNNING;
+
+    jmp_buf on_error;
+    jmp_buf *outer = S->error_jmp;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
+        m->state = MODULE_LOADED;
+        sabf_rethrow(S);
+    }
+    exec_block(S, &m->program->body);
+    S->error_jmp = outer;
+    S->frame_count--;
+    m->state = MODULE_DONE;
+}
+
+// import m [as t], from m import x [as t]: runs each module's body if it hasn't run, then binds the names
+static void exec_import(SabfState *S, Stmt *st) {
+    for (int i = 0; i < st->as.import.count; ++i) {
+        ImportName *n = &st->as.import.names[i];
+        Value v;
+        if (n->mod) {
+            ObjModule *m = n->mod;
+            run_module(S, m, st->line);
+            if (n->member) {
+                int k = 0;
+                while (k < m->count && (!m->own[k] || strcmp(m->names[k], n->member) != 0)) k++;
+                v = m->env->slots[k];  // the loader checked that m binds it
+                if (v.type == VAL_UNDEF)
+                    sabf_raise(S, ERR_IMPORT, st->line, "Cannot import name '%s' from '%s' (%.300s didn't set it)",
+                               n->member, n->module, m->path);
+            } else {
+                v.type = VAL_MODULE;
+                v.as.obj = &m->obj;
+            }
+        } else {
+            v = n->member ? get_attribute(S, n->builtin, n->member, st->line) : n->builtin;
+        }
+        assign(S, n->target, v, st->line);  // a name: nothing to root
+    }
+}
+
 static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
     S->line = st->line;
     DEADLINE_TICK(S, st->line);
@@ -1537,6 +1610,10 @@ static ExecStatus exec_stmt(SabfState *S, Stmt *st) {
 
         case STMT_DEL:
             exec_del(S, st);
+            return EXEC_NORMAL;
+
+        case STMT_IMPORT:
+            exec_import(S, st);
             return EXEC_NORMAL;
 
         case STMT_BREAK:    return EXEC_BREAK;
@@ -2229,7 +2306,7 @@ static void define_kinds(SabfState *S) {
     static const char *const names[ERR_COUNT] = {
         "Error", "TypeError", "ValueError", "IndexError", "KeyError", "AttributeError", "NameError",
         "ZeroDivisionError", "OverflowError", "RecursionError", "MemoryError", "RuntimeError", "CommandError",
-        "TimeoutError", "NotAllowedError", "HTTPError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
+        "TimeoutError", "NotAllowedError", "HTTPError", "ImportError", "OSError", "FileNotFoundError", "PermissionError", "FileExistsError", "IsADirectoryError",
         "NotADirectoryError", "SyntaxError",
     };
     for (int i = 0; i < ERR_COUNT; ++i) {

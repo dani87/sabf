@@ -1,0 +1,4 @@
+printed
+[stderr]
+ImportError: Cannot import name 'late' from 'modules.unset' (test/modules/unset.sab didn't set it) on line 3
+[exit 1]

@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: No variable 'total' in an enclosing function for 'nonlocal' on line 4 in test/modules/nonlocal_top.sab
+[exit 1]

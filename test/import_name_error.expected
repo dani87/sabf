@@ -1,0 +1,3 @@
+[stderr]
+NameError: Undefined variable: nope on line 3 in test/modules/undefined.sab
+[exit 1]

@@ -3,6 +3,7 @@
 
 // Public API (sabf.h), error raising, and the globals table.
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,12 @@ void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
     sabf_raise_details(S, make_nil(), kind, line, fmt, args);
+}
+
+static char *copy_cstr(const char *s) {  // strdup() isn't C99
+    char *copy = malloc(strlen(s) + 1);
+    if (copy) strcpy(copy, s);
+    return copy;
 }
 
 void define_global(SabfState *S, const char *name, Value value) {
@@ -86,6 +93,13 @@ SabfState *sabf_new(void) {
     }
     S->args = new_list(S, 0);
     define_builtins(S);
+    // What modules see of the built-ins, whatever the main script does to its globals later
+    S->builtins = malloc(sizeof(Value) * (size_t)S->global_count);
+    if (!S->builtins) sabf_raise(S, ERR_MEMORY, 0, "Out of memory");
+    memcpy(S->builtins, S->globals, sizeof(Value) * (size_t)S->global_count);
+    S->builtin_count = S->global_count;
+    const char *path = getenv("SABF_PATH");
+    if (path && *path && !(S->sabf_path = copy_cstr(path))) sabf_raise(S, ERR_MEMORY, 0, "Out of memory");
     S->error_jmp = NULL;
     return S;
 }
@@ -99,6 +113,11 @@ void sabf_free(SabfState *S) {
     for (int i = 0; i < S->global_count; ++i) free(S->global_names[i]);
     free(S->global_names);
     free(S->globals);
+    free(S->builtins);
+    free(S->modules);
+    free((void *)S->files);
+    free(S->sabf_path);
+    free(S->embed_path);
     sabf_realloc(S, S->scratch, S->scratch_cap, 0);  // may be a pool block
     pool_destroy(S);
     guard_free(S);
@@ -127,8 +146,10 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     } else {
         status = SABF_ERROR;
         const char *kind = S->err_kind ? S->err_kind->name : "Error";
+        char where[400];
+        line_text(S, S->err_line, where, sizeof(where));
         if (S->err_line > 0)
-            snprintf(S->error, sizeof(S->error), "%s: %s on line %d", kind, S->err_message, S->err_line);
+            snprintf(S->error, sizeof(S->error), "%.40s: %.1023s on %.399s", kind, S->err_message, where);
         else
             snprintf(S->error, sizeof(S->error), "%s: %s", kind, S->err_message);
     }
@@ -144,14 +165,53 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     return status;
 }
 
-static void run_source(SabfState *S, const void *source) {
-    Program *program = parse_program(S, source);
+typedef struct {
+    const char *source;
+    const char *path;  // NULL for sabf_run()
+} Script;
+
+static void run_source(SabfState *S, const void *arg) {
+    const Script *script = arg;
+    set_main_file(S, script->path);
+    Program *program = parse_program(S, script->source, 0);
+    load_imports(S, program, script->path ? source_dir(S, script->path) : NULL);
+    define_global(S, "__name__", make_string(S, "__main__", 8));
+    define_global(S, "__file__", script->path ? make_string(S, script->path, strlen(script->path)) : make_nil());
     resolve_program(S, program);
     exec_program(S, program);
 }
 
 int sabf_run(SabfState *S, const char *source) {
-    return protected_call(S, run_source, source);
+    Script script = {source, NULL};
+    return protected_call(S, run_source, &script);
+}
+
+int sabf_run_file(SabfState *S, const char *path) {
+    char *source = read_source(path);
+    if (!source) {
+        int err = errno;
+        ErrorKind kind = err == ENOENT ? ERR_FILE_NOT_FOUND : err == EACCES || err == EPERM ? ERR_PERMISSION
+                       : err == EISDIR ? ERR_IS_A_DIRECTORY : err == ENOMEM ? ERR_MEMORY : ERR_OS;
+        S->err_kind = S->kinds[kind];
+        snprintf(S->error, sizeof(S->error), "%s: Can't read %.300s: %s", S->err_kind->name, path, strerror(err));
+        return SABF_ERROR;
+    }
+    Script script = {source, path};
+    int status = protected_call(S, run_source, &script);
+    free(source);
+    return status;
+}
+
+int sabf_set_path(SabfState *S, const char *dirs) {
+    char *copy = NULL;
+    if (dirs && !(copy = copy_cstr(dirs))) {
+        S->err_kind = S->kinds[ERR_MEMORY];
+        snprintf(S->error, sizeof(S->error), "MemoryError: Out of memory");
+        return SABF_ERROR;
+    }
+    free(S->embed_path);
+    S->embed_path = copy;
+    return SABF_OK;
 }
 
 typedef struct {

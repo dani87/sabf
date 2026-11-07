@@ -1,0 +1,3 @@
+[stderr]
+{"time":"T","pid":0,"uid":0,"script":"test/import_dry_run.sab","line":4,"action":"fs.write","args":["/tmp/sabf-import-dry-run-test"],"dry_run":true,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/import_dry_run.sab","line":3,"file":"test/modules/changes.sab","action":"fs.write","args":["/tmp/sabf-import-dry-run-test"],"dry_run":true,"ms":0}

@@ -1,0 +1,5 @@
+# flags: --dry-run
+# Records of changes made in a module name its file
+import modules.changes as c
+fs.write("/tmp/sabf-import-dry-run-test", "y")
+c.change()

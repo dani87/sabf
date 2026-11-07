@@ -1,0 +1,9 @@
+# Built-in namespaces can be imported; __file__ is the path the module was loaded from
+import json
+import fs as files
+from fs import basename, dirname
+from re import search
+
+def info():
+    return [__name__, basename(__file__), basename(dirname(__file__)), json.text([1]), files.basename("/a/b"),
+            search("b+", "abbc").group()]

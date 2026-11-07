@@ -33,6 +33,18 @@ void sabf_set_memory_limit(SabfState *S, size_t bytes);
 // stays in memory until sabf_free(); use a fresh state per script if that matters.
 int sabf_run(SabfState *S, const char *source);
 
+// Reads and runs a script file. Its imports are looked for in its directory first (the real file's, if
+// path is a symlink), then in SABF_PATH, then in the directories given to sabf_set_path(); errors in
+// other files than this one name theirs ("... on line 3 in lib/m.sab"). __file__ is path. sabf_run()
+// source has no directory, so its imports search only SABF_PATH and sabf_set_path(), and __file__ is nil.
+// Modules are kept with the state: a later run that imports one again doesn't run its body again.
+// Returns as sabf_run(), or SABF_ERROR if the file can't be read.
+int sabf_run_file(SabfState *S, const char *path);
+
+// Directories (colon-separated) to look for modules in after the importing file's own directory and
+// SABF_PATH (which sabf_new() reads). NULL clears them. Returns SABF_OK, or SABF_ERROR if out of memory.
+int sabf_set_path(SabfState *S, const char *dirs);
+
 // Sets sys.args, the script's arguments (not including the script's own name).
 // Returns SABF_OK, or SABF_ERROR if out of memory.
 int sabf_set_args(SabfState *S, int argc, const char *const *argv);

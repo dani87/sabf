@@ -1,0 +1,3 @@
+# greet never binds `nope`: found before anything runs
+print("not printed")
+from modules.greet import nope

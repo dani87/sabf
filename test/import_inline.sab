@@ -1,0 +1,2 @@
+# ... also not after the ':' of an if
+if true: import json

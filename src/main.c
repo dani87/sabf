@@ -12,25 +12,6 @@
 #include <string.h>
 #include "sabf.h"
 
-// -------- Main File Loader --------
-static char *read_file(const char *filename) {
-    FILE *f = fopen(filename, "rb");
-    if (!f) { perror("fopen"); exit(1); }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    rewind(f);
-
-    char *buffer = malloc(size + 1);
-    if (!buffer) { perror("malloc"); exit(1); }
-    if (size < 0 || fread(buffer, 1, size, f) != (size_t)size) {
-        fprintf(stderr, "Failed to read %s\n", filename);
-        exit(1);
-    }
-    buffer[size] = '\0';
-    fclose(f);
-    return buffer;
-}
-
 #ifndef SABF_VERSION
 #define SABF_VERSION "unknown"
 #endif
@@ -62,7 +43,10 @@ static const char usage[] =
     "\n"
     "  --version            print the version\n"
     "\n"
-    "Lists are comma-separated; without one, everything of that kind is allowed.\n";
+    "Lists are comma-separated; without one, everything of that kind is allowed.\n"
+    "\n"
+    "Modules (import name) are looked for next to the importing file, then in the directories\n"
+    "listed in SABF_PATH (colon-separated).\n";
 
 // --allow-KIND or --allow-KIND=a,b,c
 static int allow_option(SabfState *S, int what, const char *list) {
@@ -167,8 +151,6 @@ int main(int argc, char **argv) {
             return 1;
         }
         strcpy(code, text);
-    } else {
-        code = read_file(script);
     }
     sabf_set_dry_run(S, dry_run);
     if (sabf_set_audit(S, audit, script) != SABF_OK) {
@@ -176,7 +158,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     int status = fw_command ? SABF_OK : sabf_set_args(S, argc - i - 1, (const char *const *)argv + i + 1);
-    if (status == SABF_OK) status = sabf_run(S, code);
+    if (status == SABF_OK) status = fw_command ? sabf_run(S, code) : sabf_run_file(S, script);
 
     int exit_code = 0;
     if (status == SABF_ERROR) {

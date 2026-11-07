@@ -340,7 +340,7 @@ static void load_env(SabfState *S, const void *name) {
 static void clear_env(SabfState *S, const void *unused) {
     (void)unused;
     S->env = new_dict(S);
-    define_global(S, "env", S->env);
+    set_builtin(S, "env", S->env);  // modules see this one too
 }
 
 int sabf_restrict(SabfState *S) {
@@ -564,8 +564,15 @@ void audit_begin(SabfState *S, const char *action, int line) {
         put_json(G, G->script, strlen(G->script));
         put(G, ",", 1);
     }
-    n = snprintf(head, sizeof(head), "\"line\":%d,\"action\":", line);
+    n = snprintf(head, sizeof(head), "\"line\":%d,", LINE_NUMBER(line));
     put(G, head, (size_t)n);
+    const char *file = line_file(S, line);
+    if (file) {
+        put_text(G, "\"file\":");
+        put_json(G, file, strlen(file));
+        put(G, ",", 1);
+    }
+    put_text(G, "\"action\":");
     put_json(G, action, strlen(action));
     put_text(G, ",\"args\":[");
     G->nargs = 0;

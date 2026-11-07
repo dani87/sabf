@@ -190,6 +190,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_FILE:   return "file";
         case VAL_WINDOW: return "window";
         case VAL_STREAM: return "stream";
+        case VAL_MODULE: return "module";
         default:         return "unknown";
     }
 }
@@ -247,6 +248,7 @@ int values_equal(Value a, Value b) {
         case VAL_FILE:
         case VAL_WINDOW:
         case VAL_STREAM:
+        case VAL_MODULE:
             return a.as.obj == b.as.obj;
         case VAL_TIME:  // the same instant, whatever the zone
             return time_compare(a, b) == 0;
@@ -589,6 +591,13 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             append_cstr(S, "<file ");
             format_inner(S, AS_FILE(v)->path, true, guard);
             append_cstr(S, AS_FILE(v)->append ? " a>" : " r>");
+            return;
+        case VAL_MODULE:  // <module lib.nginx from lib/nginx.sab>
+            append_cstr(S, "<module ");
+            append_cstr(S, AS_MODULE(v)->name);
+            append_cstr(S, " from ");
+            append_cstr(S, AS_MODULE(v)->path);
+            append_cstr(S, ">");
             return;
         case VAL_STREAM: {
             char text[32];

@@ -1,0 +1,7 @@
+# Imports its sibling greet by its own name: the same file as modules.greet, so the same module.
+import greet
+from greet import hello as hi
+
+def twice(name):
+    hi(name)
+    return greet.hello(name)

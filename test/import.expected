@@ -1,0 +1,23 @@
+greet runs as modules.greet
+__main__ test/import.sab
+hello, a (1)
+hello, b (3)
+3 0
+hi hello
+hi, c (4)
+[0, 1, 4, 9] 9
+2
+2
+["modules.paths", "paths.sab", "modules", "[1]", "b", "bb"]
+{"a": 1} y
+<module modules.greet from test/modules/greet.sab>
+true false true
+modules.greet test/modules/greet.sab
+module 'modules.greet' has no attribute 'missing'
+module 'modules.greet' has no attribute 'len'
+A module can't be a dict key (use a string, number, bool, nil or IP address)
+json.text() can't encode a value of type module
+from greet 28 test/modules/greet.sab
+51 nil
+shadow: 2
+main's print: true

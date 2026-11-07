@@ -1,0 +1,3 @@
+[stderr]
+ImportError: Import cycle: test/modules/cycle_a.sab -> test/modules/cycle_b.sab -> test/modules/cycle_a.sab on line 2 in test/modules/cycle_b.sab
+[exit 1]

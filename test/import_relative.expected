@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Relative imports aren't supported: modules are found by name, in the importing file's directory first on line 1
+[exit 1]

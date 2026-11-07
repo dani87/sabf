@@ -220,6 +220,83 @@ static void test_tcp_check(void) {
     close(fd);
 }
 
+static void write_text(const char *dir, const char *name, const char *text) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+}
+
+static void remove_file(const char *dir, const char *name) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    unlink(path);
+}
+
+static void test_modules(void) {
+    char dir[] = "/tmp/sabf-api-modules-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    // lib's body counts its runs in the env dict, which every file shares
+    write_text(dir, "lib.sab", "env[\"LIB_RUNS\"] = str(int(env.get(\"LIB_RUNS\", \"0\")) + 1)\nvalue = 41\n");
+    write_text(dir, "flaky.sab", "env[\"FLAKY\"] = env.get(\"FLAKY\", \"\") + \"x\"\n"
+                                 "if len(env[\"FLAKY\"]) == 1:\n    raise ValueError(\"first time\")\n");
+    write_text(dir, "main.sab", "import lib\nif lib.value != 41 or __name__ != \"__main__\": boom()\n"
+                                "here = __file__\n");
+    char main_path[512], expected[600];
+    snprintf(main_path, sizeof(main_path), "%s/main.sab", dir);
+
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "import lib") == SABF_ERROR);  // no directory: SABF_PATH isn't set by make test
+    CHECK(strcmp(sabf_error(S), "ImportError: No module named 'lib' (no directory to look in: set SABF_PATH) "
+                                "on line 1") == 0);
+    CHECK(sabf_run_file(S, main_path) == SABF_OK);
+    snprintf(expected, sizeof(expected), "if here != \"%s\" or env[\"LIB_RUNS\"] != \"1\": boom()", main_path);
+    CHECK(sabf_run(S, expected) == SABF_OK);
+    CHECK(sabf_run(S, "if __file__ != nil: boom()") == SABF_OK);
+
+    // a later run on the state gets the same module, without running its body again
+    CHECK(sabf_set_path(S, dir) == SABF_OK);
+    CHECK(sabf_run(S, "import lib\nif lib.value != 41 or env[\"LIB_RUNS\"] != \"1\": boom()") == SABF_OK);
+
+    // a module whose body failed runs again the next time it's imported
+    CHECK(sabf_run(S, "import flaky") == SABF_ERROR);
+    snprintf(expected, sizeof(expected), "ValueError: first time on line 3 in %s/flaky.sab", dir);
+    CHECK(strcmp(sabf_error(S), expected) == 0);
+    CHECK(sabf_run(S, "import flaky\nif env[\"FLAKY\"] != \"xx\": boom()") == SABF_OK);
+
+    // a module that can't be loaded is tried again too
+    write_text(dir, "later.sab", "x = (\n");
+    CHECK(sabf_run(S, "import later") == SABF_ERROR);
+    CHECK(strcmp(sabf_error_kind(S), "SyntaxError") == 0);
+    write_text(dir, "later.sab", "x = 1\n");
+    CHECK(sabf_run(S, "from later import x\nif x != 1: boom()") == SABF_OK);
+
+    CHECK(sabf_set_path(S, NULL) == SABF_OK);
+    CHECK(sabf_run(S, "import later") == SABF_ERROR);  // every import searches; the cache is by real path
+    snprintf(main_path, sizeof(main_path), "%s/missing.sab", dir);
+    CHECK(sabf_run_file(S, main_path) == SABF_ERROR);
+    CHECK(strcmp(sabf_error_kind(S), "FileNotFoundError") == 0);
+    sabf_free(S);
+
+    // SABF_PATH is read when the state is made; empty entries are skipped
+    char path_var[600];
+    snprintf(path_var, sizeof(path_var), "::%s", dir);
+    setenv("SABF_PATH", path_var, 1);
+    S = sabf_new();
+    unsetenv("SABF_PATH");
+    CHECK(sabf_run(S, "from lib import value\nif value != 41: boom()") == SABF_OK);
+    sabf_free(S);
+
+    remove_file(dir, "lib.sab");
+    remove_file(dir, "flaky.sab");
+    remove_file(dir, "main.sab");
+    remove_file(dir, "later.sab");
+    rmdir(dir);
+}
+
 int main(void) {
     test_separate_states();
     test_globals_persist_and_errors_recover();
@@ -232,6 +309,7 @@ int main(void) {
     test_permissions();
     test_dry_run_and_audit();
     test_tcp_check();
+    test_modules();
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;
