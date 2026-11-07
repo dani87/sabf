@@ -330,6 +330,7 @@ static void free_obj(SabfState *S, Obj *obj) {
 }
 
 void sabf_collect(SabfState *S) {
+    memset(S->spare_envs, 0, sizeof(S->spare_envs));  // unreachable now, so swept below
     for (int i = 0; i < S->sp; ++i) mark_value(S, S->stack[i]);
     for (int i = 0; i < S->global_count; ++i) mark_value(S, S->globals[i]);
 

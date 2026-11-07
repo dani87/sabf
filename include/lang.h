@@ -14,9 +14,11 @@
 #if defined(__GNUC__)
 #define SABF_NORETURN __attribute__((noreturn))
 #define SABF_PRINTF(fmt, args) __attribute__((format(printf, fmt, args)))
+#define SABF_NOINLINE __attribute__((noinline))
 #else
 #define SABF_NORETURN
 #define SABF_PRINTF(fmt, args)
+#define SABF_NOINLINE
 #endif
 
 // VAL_UNDEF marks variables that were never assigned, and VAL_ENV is a function call's
@@ -279,6 +281,7 @@ struct ObjStream {
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
 #define EVAL_DEPTH_MAX 3000   // nesting limit for evaluation, across calls (protects the C stack)
 #define FRAMES_MAX     1000   // function call depth
+#define SPARE_ENV_SLOTS 16    // calls with up to this many locals reuse environments (S->spare_envs)
 #define ERROR_MAX      1024
 #define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
 #define TEMPLATE_BUILTINS 22  // the built-ins templates see (template.c)
@@ -330,6 +333,9 @@ struct SabfState {
     ObjEnv *frames[FRAMES_MAX];
     int     frame_count;
     Value   return_value;     // set by `return` while the call unwinds
+    // Environments of finished calls, to reuse: one list per slot count, linked through `parent`. The
+    // collector empties the lists before marking, so their environments get freed then.
+    ObjEnv *spare_envs[SPARE_ENV_SLOTS + 1];
 
     // Globals: names are resolved to slots before the script runs
     char  **global_names;
