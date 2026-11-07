@@ -5,6 +5,8 @@
 
 #include <errno.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,8 +21,136 @@ void sabf_rethrow(SabfState *S) {
     longjmp(*S->error_jmp, 1);
 }
 
+// vsnprintf for error messages, without libc's printf for the conversions they use: musl's printf goes through
+// its FILE machinery and costs more than raising and catching the error itself (try/except as control flow).
+// Handles flags 0 and -, a width, a precision (digits or *), the length modifiers l ll z j t and the
+// conversions d i u x X c s %; anything else (floats) makes it give the whole message to vsnprintf.
+static void format_message(char *out, size_t size, const char *fmt, va_list args) {
+    va_list again;
+    va_copy(again, args);
+    size_t n = 0;
+    for (const char *f = fmt; *f; ++f) {
+        if (*f != '%') {
+            if (n + 1 < size) out[n++] = *f;
+            continue;
+        }
+        const char *spec = f++;
+        bool zero = false, left = false;
+        for (;; ++f) {
+            if (*f == '0') zero = true;
+            else if (*f == '-') left = true;
+            else break;
+        }
+        int width = 0, precision = -1;
+        if (*f == '*') {
+            width = va_arg(args, int);
+            if (width < 0) {
+                left = true;
+                width = -width;
+            }
+            f++;
+        } else {
+            while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        }
+        if (*f == '.') {
+            f++;
+            precision = 0;
+            if (*f == '*') {
+                precision = va_arg(args, int);
+                f++;
+            } else {
+                while (*f >= '0' && *f <= '9') precision = precision * 10 + (*f++ - '0');
+            }
+        }
+        int length = 0;  // 0 int, 1 long, 2 long long, 3 size_t, 4 intmax_t, 5 ptrdiff_t
+        if (*f == 'h') goto fallback;  // unused
+        if (*f == 'l') {
+            length = 1;
+            if (*++f == 'l') {
+                length = 2;
+                f++;
+            }
+        } else if (*f == 'z' || *f == 'j' || *f == 't') {
+            length = *f == 'z' ? 3 : *f == 'j' ? 4 : 5;
+            f++;
+        }
+        if (precision >= 0 && *f != 's') goto fallback;  // %.5d pads with zeros; unused
+        char buf[24];
+        const char *text = buf;
+        size_t len;
+        bool number = true;
+        switch (*f) {
+        case 'd': case 'i': {
+            intmax_t v = length == 0 ? va_arg(args, int) : length == 1 ? va_arg(args, long)
+                       : length == 2 ? va_arg(args, long long) : length == 3 ? (intmax_t)va_arg(args, size_t)
+                       : length == 4 ? va_arg(args, intmax_t) : va_arg(args, ptrdiff_t);
+            len = (size_t)int_to_text((int64_t)v, buf);
+            break;
+        }
+        case 'u': case 'x': case 'X': {
+            uintmax_t v = length == 0 ? va_arg(args, unsigned) : length == 1 ? va_arg(args, unsigned long)
+                        : length == 2 ? va_arg(args, unsigned long long) : length == 3 ? va_arg(args, size_t)
+                        : length == 4 ? va_arg(args, uintmax_t) : (uintmax_t)va_arg(args, ptrdiff_t);
+            unsigned base = *f == 'u' ? 10 : 16;
+            const char *digits = *f == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            char *p = buf + sizeof(buf);
+            do {
+                *--p = digits[v % base];
+                v /= base;
+            } while (v);
+            text = p;
+            len = (size_t)(buf + sizeof(buf) - p);
+            break;
+        }
+        case 'c':
+            buf[0] = (char)va_arg(args, int);
+            len = 1;
+            number = false;
+            break;
+        case 's':
+            text = va_arg(args, const char *);
+            if (!text) text = "(null)";
+            if (precision >= 0) {
+                len = 0;
+                while (len < (size_t)precision && text[len]) len++;
+            } else {
+                len = strlen(text);
+            }
+            number = false;
+            break;
+        case '%':
+            if (f != spec + 1) goto fallback;
+            if (n + 1 < size) out[n++] = '%';
+            continue;
+        default:
+            goto fallback;
+        }
+        size_t pad = (size_t)width > len ? (size_t)width - len : 0;
+        char fill = zero && number && !left ? '0' : ' ';
+        if (fill == '0' && text[0] == '-' && pad) {  // the sign goes before the zeros
+            if (n + 1 < size) out[n++] = '-';
+            text++;
+            len--;
+        }
+        for (; !left && pad; --pad)
+            if (n + 1 < size) out[n++] = fill;
+        size_t room = n + 1 < size ? size - 1 - n : 0;
+        size_t take = len < room ? len : room;
+        memcpy(out + n, text, take);
+        n += take;
+        for (; pad; --pad)
+            if (n + 1 < size) out[n++] = ' ';
+    }
+    if (size) out[n] = '\0';
+    va_end(again);
+    return;
+fallback:
+    vsnprintf(out, size, fmt, again);
+    va_end(again);
+}
+
 void sabf_raise_details(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, va_list args) {
-    vsnprintf(S->err_message, ERROR_MAX, fmt, args);
+    format_message(S->err_message, ERROR_MAX, fmt, args);
     S->err_kind = S->kinds[kind];  // NULL only while sabf_new() creates the kinds
     S->err_line = line;
     S->err_details = details;

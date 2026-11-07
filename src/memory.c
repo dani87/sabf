@@ -51,6 +51,37 @@ struct PoolPage {
 
 #define POOL_HEADER ((sizeof(PoolPage) + POOL_STEP - 1) / POOL_STEP * POOL_STEP)
 
+// Larger blocks, up to LARGE_MAX, are rounded up to one of 8 sizes per power of two (at most 12.5% more), and
+// freed ones are kept on a list per size for the next block of that size, at most LARGE_KEEP in all, and after
+// a collection only what fits in the room left beside the empty pages. musl's malloc maps and unmaps every block over 128 KB: a string built
+// with += then cost a mmap, a munmap and a page fault per 4 KB on every step, ten times what glibc's malloc
+// does. Resizing within a size is free. Bigger blocks go to malloc and realloc as they are: rounding and
+// caching those raised peak memory by megabytes (a growing list leaves blocks behind it rarely reuses).
+#define LARGE_SHIFT 9                       // POOL_MAX is 1 << LARGE_SHIFT
+#define LARGE_MAX   ((size_t)1 << (LARGE_SHIFT + LARGE_CLASSES / 8))
+#define LARGE_KEEP  ((size_t)4 * 1024 * 1024)
+
+#ifndef SABF_NO_POOL
+// The size class of a block of size bytes, POOL_MAX < size <= LARGE_MAX
+static int large_class(size_t size) {
+    size_t x = size - 1;
+    int top = 0;  // the highest bit of size - 1: 2^top < size <= 2^(top + 1)
+#if defined(__GNUC__)
+    top = 63 - __builtin_clzll((unsigned long long)x);
+#else
+    while (x >> (top + 1)) top++;
+#endif
+    size_t step = (size_t)1 << (top - 3);
+    int k = (int)((size - ((size_t)1 << top) + step - 1) / step);  // 1..8
+    return (top - LARGE_SHIFT) * 8 + k - 1;
+}
+#endif
+
+static size_t large_size(int cls) {
+    int top = LARGE_SHIFT + cls / 8;
+    return ((size_t)1 << top) + (size_t)(cls % 8 + 1) * ((size_t)1 << (top - 3));
+}
+
 #ifndef SABF_NO_POOL
 static void avail_unlink(SabfState *S, PoolPage *p) {
     if (p->prev) p->prev->next = p->next;
@@ -123,10 +154,29 @@ static void pool_free(SabfState *S, void *ptr) {
 
 #endif
 
-// Gives back the empty pages that don't fit in the room left before the next collection.
+// What may be allocated before the next collection: the most that empty pages and cached blocks may hold.
+static size_t room(const SabfState *S) {
+    return S->next_gc > S->bytes_allocated ? S->next_gc - S->bytes_allocated : 0;
+}
+
+// Gives back cached blocks, largest first, until at most keep bytes are cached.
+static void large_drop(SabfState *S, size_t keep) {
+    for (int cls = LARGE_CLASSES - 1; cls >= 0 && S->large_cached > keep; --cls) {
+        while (S->large_free[cls] && S->large_cached > keep) {
+            void *block = S->large_free[cls];
+            S->large_free[cls] = *(void **)block;
+            S->large_cached -= large_size(cls);
+            free(block);
+        }
+    }
+}
+
+// Gives back the cached blocks, then the empty pages, that don't fit in the room left before the next collection.
 static void pool_trim(SabfState *S) {
-    size_t room = S->next_gc > S->bytes_allocated ? S->next_gc - S->bytes_allocated : 0;
-    while (S->pool_empty && (size_t)S->pool_empty_count * POOL_PAGE > room) {
+    size_t room_left = room(S);
+    large_drop(S, room_left);
+    room_left = room_left > S->large_cached ? room_left - S->large_cached : 0;
+    while (S->pool_empty && (size_t)S->pool_empty_count * POOL_PAGE > room_left) {
         PoolPage *p = S->pool_empty;
         S->pool_empty = p->all_next;
         S->pool_empty_count--;
@@ -137,6 +187,14 @@ static void pool_trim(SabfState *S) {
 static void *block_alloc(SabfState *S, size_t size) {
 #ifndef SABF_NO_POOL
     if (size <= POOL_MAX) return pool_alloc(S, size);
+    if (size <= LARGE_MAX) {
+        int cls = large_class(size);
+        void *block = S->large_free[cls];
+        if (!block) return malloc(large_size(cls));
+        S->large_free[cls] = *(void **)block;
+        S->large_cached -= large_size(cls);
+        return block;
+    }
 #endif
     (void)S;
     return malloc(size);
@@ -149,6 +207,15 @@ static void block_free(SabfState *S, void *ptr, size_t size) {
         pool_free(S, ptr);
         return;
     }
+    if (size <= LARGE_MAX) {
+        int cls = large_class(size);  // kept like empty pages: pool_trim() fits both into the room after a collection
+        if (S->large_cached + large_size(cls) <= LARGE_KEEP) {
+            *(void **)ptr = S->large_free[cls];
+            S->large_free[cls] = ptr;
+            S->large_cached += large_size(cls);
+            return;
+        }
+    }
 #endif
     (void)S;
     (void)size;
@@ -159,9 +226,12 @@ static void block_free(SabfState *S, void *ptr, size_t size) {
 static void *block_resize(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
     if (!ptr) return block_alloc(S, new_size);
 #ifndef SABF_NO_POOL
-    if (old_size <= POOL_MAX || new_size <= POOL_MAX) {
+    if (old_size <= LARGE_MAX || new_size <= LARGE_MAX) {
         if (old_size <= POOL_MAX && new_size <= POOL_MAX && (old_size - 1) / POOL_STEP == (new_size - 1) / POOL_STEP)
             return ptr;  // the same size class
+        if (old_size > POOL_MAX && new_size > POOL_MAX && old_size <= LARGE_MAX && new_size <= LARGE_MAX &&
+            large_class(old_size) == large_class(new_size))
+            return ptr;
         void *result = block_alloc(S, new_size);
         if (!result) return NULL;
         memcpy(result, ptr, old_size < new_size ? old_size : new_size);
@@ -175,7 +245,7 @@ static void *block_resize(SabfState *S, void *ptr, size_t old_size, size_t new_s
 
 void pool_destroy(SabfState *S) {
     S->next_gc = 0;
-    pool_trim(S);
+    pool_trim(S);  // with no room, every cached block and empty page
     PoolPage *p = S->pool_pages;
     while (p) {
         PoolPage *next = p->all_next;
@@ -398,6 +468,9 @@ void sabf_collect(SabfState *S) {
         }
     }
 
+    // Blocks still cached from before weren't wanted for a whole cycle (a growing string or list never asks for its
+    // old sizes again): the sweep caches the ones it frees instead, newest objects first.
+    large_drop(S, 0);
     Obj **link = &S->objects;
     while (*link) {
         Obj *obj = *link;
