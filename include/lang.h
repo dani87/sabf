@@ -766,7 +766,10 @@ Value value_to_string(SabfState *S, Value v);           // str(v); v must be roo
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
-int   list_find(ObjList *lst, Value item, int start);
+int   list_find(ObjList *lst, Value item, int start, int stop);
+int   list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t stop, int line);
+int   list_count(ObjList *lst, Value item);
+void  list_reverse(ObjList *lst);
 void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
 void  list_insert(SabfState *S, ObjList *lst, int64_t index, Value item);
 Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line);

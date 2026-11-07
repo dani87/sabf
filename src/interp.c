@@ -238,7 +238,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         return distance % step == 0;
     }
     if (container.type == VAL_LIST) {
-        return list_find(AS_LIST(container), item, 0) >= 0;
+        return list_find(AS_LIST(container), item, 0, AS_LIST(container)->count) >= 0;
     }
     if (container.type == VAL_DICT) {
         check_key(S, item, line);
@@ -646,6 +646,17 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     } else if (strcmp(name, "copy") == 0) {
         expect_argc(S, name, argc, 0, 0, line);
         return list_copy(S, lst);
+    } else if (strcmp(name, "index") == 0) {
+        expect_argc(S, name, argc, 1, 3, line);
+        int64_t start = argc > 1 ? expect_int_arg(S, name, args[1], line) : 0;
+        int64_t stop = argc > 2 ? expect_int_arg(S, name, args[2], line) : INT64_MAX;
+        return make_int(list_index(S, lst, args[0], start, stop, line));
+    } else if (strcmp(name, "count") == 0) {
+        expect_argc(S, name, argc, 1, 1, line);
+        return make_int(list_count(lst, args[0]));
+    } else if (strcmp(name, "reverse") == 0) {
+        expect_argc(S, name, argc, 0, 0, line);
+        list_reverse(lst);
     } else {
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown list method '%s'", name);
     }

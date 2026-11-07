@@ -264,11 +264,11 @@ void list_append(SabfState *S, ObjList *lst, Value item) {
     lst->items[lst->count++] = item;
 }
 
-// The first index from start on whose item == item (values_equal), or -1. Ints and strings are compared here
-// directly; everything else goes through values_equal.
-int list_find(ObjList *lst, Value item, int start) {
+// The first index in [start, stop) whose item == item (values_equal), or -1. stop is at most lst->count. Ints
+// and strings are compared here directly; everything else goes through values_equal.
+int list_find(ObjList *lst, Value item, int start, int stop) {
     const Value *v = lst->items;
-    int n = lst->count;
+    int n = stop;
     if (item.type == VAL_INT || item.type == VAL_BOOL) {
         int64_t x = item.as.i;
         for (int i = start; i < n; ++i) {
@@ -296,8 +296,33 @@ int list_find(ObjList *lst, Value item, int start) {
     return -1;
 }
 
+// list.index(x, start, stop): start and stop are clamped as slice bounds.
+int list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t stop, int line) {
+    int64_t n = lst->count;
+    if (start < 0) start = start + n < 0 ? 0 : start + n;
+    if (stop < 0) stop = stop + n < 0 ? 0 : stop + n;
+    if (stop > n) stop = n;
+    int i = start < stop ? list_find(lst, item, (int)start, (int)stop) : -1;
+    if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.index(x): x not in list");
+    return i;
+}
+
+int list_count(ObjList *lst, Value item) {
+    int count = 0;
+    for (int i = list_find(lst, item, 0, lst->count); i >= 0; i = list_find(lst, item, i + 1, lst->count)) count++;
+    return count;
+}
+
+void list_reverse(ObjList *lst) {
+    for (int i = 0, j = lst->count - 1; i < j; ++i, --j) {
+        Value t = lst->items[i];
+        lst->items[i] = lst->items[j];
+        lst->items[j] = t;
+    }
+}
+
 void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
-    int i = list_find(lst, item, 0);
+    int i = list_find(lst, item, 0, lst->count);
     if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.remove(x): x not in list");
     memmove(&lst->items[i], &lst->items[i + 1], sizeof(Value) * (size_t)(lst->count - i - 1));  // slide down one
     lst->count--;
