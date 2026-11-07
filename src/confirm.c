@@ -20,6 +20,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -112,9 +113,17 @@ int confirm_status(Confirm *c, double *left, int *pid, char *what, size_t size, 
     char answer[ERROR_MAX];
     int r = confirm_ask(c, "status\n", answer, sizeof(answer), quiet);
     if (r <= 0) return r;
-    int skip = 0;
-    if (sscanf(answer, "pending %lf %d %n", left, pid, &skip) < 2 || skip == 0) return 0;
-    snprintf(what, size, "%s", answer + skip);
+    // "pending <seconds> <pid> <what>"; parsed by hand, as sscanf alone would pull in 3.5 KB of musl
+    if (strncmp(answer, "pending ", 8) != 0) return 0;
+    char *end;
+    *left = strtod(answer + 8, &end);
+    if (end == answer + 8 || *end != ' ') return 0;
+    const char *at = end + 1;
+    long p = strtol(at, &end, 10);
+    if (end == at || p <= 0 || p > INT_MAX || (*end != ' ' && *end != '\0')) return 0;
+    *pid = (int)p;
+    while (*end == ' ') ++end;
+    snprintf(what, size, "%s", end);
     return 1;
 }
 

@@ -45,7 +45,7 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ## Install
 
-Each release has a static binary for Linux on x86_64 and aarch64 (about 1.2 MB, no dependencies), with a `SHA256SUMS` file:
+Each release has a static binary for Linux on x86_64 and aarch64 (about 900 KB, no dependencies), with a `SHA256SUMS` file:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
@@ -53,7 +53,7 @@ install -m 755 sabf-linux-x86_64 /usr/local/bin/sabf
 sabf --version
 ```
 
-To build from source, run `make` (any C99 compiler) and then `make test`.
+To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`.
 
 ---
 
