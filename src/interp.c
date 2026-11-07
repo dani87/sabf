@@ -279,7 +279,20 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         // As in Python: by the first items that differ, else the shorter list comes first
         ObjList *a = AS_LIST(left), *b = AS_LIST(right);
         for (int i = 0; i < a->count && i < b->count; ++i) {
-            if (values_equal(a->items[i], b->items[i])) continue;
+            Value x = a->items[i], y = b->items[i];
+            if (x.type == VAL_INT && y.type == VAL_INT) {  // the common items in one step: equal, or the order
+                if (x.as.i == y.as.i) continue;
+                c = x.as.i < y.as.i ? -1 : 1;
+                goto ordered;
+            }
+            if (x.type == VAL_STRING && y.type == VAL_STRING) {
+                ObjString *p = AS_STRING(x), *q = AS_STRING(y);
+                c = bytes_compare(p->chars, q->chars, p->len < q->len ? p->len : q->len);
+                if (c == 0) c = (p->len > q->len) - (p->len < q->len);
+                if (c == 0) continue;
+                goto ordered;
+            }
+            if (values_equal(x, y)) continue;
             if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
             int result = compare_values(S, op, a->items[i], b->items[i], line);
             S->depth--;
@@ -295,6 +308,7 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
                    value_type_to_string(left.type), value_type_to_string(right.type));
     }
 
+ordered:
     switch (op) {
         case TOK_LT: return c < 0;
         case TOK_GT: return c > 0;
