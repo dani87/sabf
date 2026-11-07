@@ -238,10 +238,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         return distance % step == 0;
     }
     if (container.type == VAL_LIST) {
-        ObjList *lst = AS_LIST(container);
-        for (int i = 0; i < lst->count; ++i)
-            if (values_equal(item, lst->items[i])) return 1;
-        return 0;
+        return list_find(AS_LIST(container), item, 0) >= 0;
     }
     if (container.type == VAL_DICT) {
         check_key(S, item, line);
@@ -276,7 +273,7 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
                (left.type == VAL_BYTES && right.type == VAL_BYTES)) {
         ObjString *a = AS_STRING(left), *b = AS_STRING(right);
         size_t n = a->len < b->len ? a->len : b->len;
-        c = memcmp(a->chars, b->chars, n);
+        c = bytes_compare(a->chars, b->chars, n);
         if (c == 0) c = (a->len > b->len) - (a->len < b->len);
     } else if (left.type == VAL_LIST && right.type == VAL_LIST) {
         // As in Python: by the first items that differ, else the shorter list comes first
@@ -487,7 +484,7 @@ static bool key_less(SabfState *S, Value a, Value b, int line) {
     if (a.type == VAL_FLOAT && b.type == VAL_FLOAT) return a.as.f < b.as.f;
     if (a.type == VAL_STRING && b.type == VAL_STRING) {
         ObjString *x = AS_STRING(a), *y = AS_STRING(b);
-        int c = memcmp(x->chars, y->chars, x->len < y->len ? x->len : y->len);
+        int c = bytes_compare(x->chars, y->chars, x->len < y->len ? x->len : y->len);
         return c < 0 || (c == 0 && x->len < y->len);
     }
     return compare_values(S, TOK_LT, a, b, line);
@@ -2169,7 +2166,8 @@ static Value float_from_text(SabfState *S, Value text, int line) {
             bool between = isdigit((unsigned char)prev) && q + 1 < end && isdigit((unsigned char)q[1]);
             if (!between) invalid_text(S, what, text, line);
         } else {
-            if (!strchr("0123456789.eE+-", c)) invalid_text(S, what, text, line);
+            bool ok = (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-';
+            if (!ok) invalid_text(S, what, text, line);
             *w++ = c;
         }
         prev = c;

@@ -114,6 +114,18 @@ try:
 except TypeError as e:
     print(e)  # 'int' is not iterable
 
+# in and remove compare like ==: ints, floats and bools together, strings by content
+mixed = [1.0, true, "ab", b"ab", nil, [1, 2], 3.0000000001]
+print(1 in mixed, 0 in mixed, true in mixed, 1.0 in [1], false in [0], 2 in [2.0])  # true false true true true true
+print(3 in mixed, "ab" in mixed, b"ab" in mixed, "a" + "b" in mixed, "ba" in mixed)  # true true true true false
+print(nil in mixed, [1, 2] in mixed, [1, 2.0] in mixed, "1" in [1], 1 in ["1"])  # true true true false false
+d = {"ab": 1}                       # hashes the key "ab": a cached hash mustn't decide alone
+print("ab" in ["ab"], ["x", "y"][0] in ["y", "x"], b"ab" in ["ab"], "ab" in [b"ab"])  # true true false false
+r = [3, 1.0, "x", 1]
+r.remove(1)
+r.remove("x")
+print(r)  # [3, 1]
+
 # error cases (uncomment to test)
 # lst.pop(10)
 # lst.insert("a", 1)

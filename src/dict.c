@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include "lang.h"
+#include "utils.h"
 
 #define MIN_CAPACITY 4
 
@@ -113,7 +114,7 @@ static bool keys_equal(Value a, Value b) {
     if (a.type == VAL_NIL) return true;
     if (a.type == VAL_IP || a.type == VAL_NET) return addr_equal(a, b);
     ObjString *x = AS_STRING(a), *y = AS_STRING(b);
-    return x == y || (x->len == y->len && memcmp(x->chars, y->chars, x->len) == 0);
+    return x == y || (x->len == y->len && bytes_equal(x->chars, y->chars, x->len));
 }
 
 void check_key(SabfState *S, Value key, int line) {

@@ -11,6 +11,14 @@ print(json.text({8080: "web", "8443": "tls"}))      # {"8080": "web", "8443": "t
 print(json.text("tab\there\x01"), json.text(1.0), json.text(1e20), json.text(true))
 print(json.parse(json.text(d)) == d)                # true
 
+# repeated keys: short ones are reused within a parse; escaped, long and colliding ones still come out right
+rows = json.parse(r'[{"id": 1, "h\u00e9": "a", "\u0069d2": 5}, {"id": 2, "hé": "b", "id2": 6, "": 0}, {"": 1}]')
+print(rows)    # [{"id": 1, "hé": "a", "id2": 5}, {"id": 2, "hé": "b", "id2": 6, "": 0}, {"": 1}]
+long = "k" * 40
+many = json.parse(json.text([{long: i, long + "x": -i, "k" + str(i % 100): i} for i in range(300)]))
+print(many[299], len(many), sum([len(r) for r in many]))   # {"kkk...": 299, ...} 300 900
+print(many[0]["k0"], many[150]["k50"], many[299]["k99"])  # 0 150 299
+
 # json.write: indent=2 and a trailing newline, written atomically
 tmp = run("mktemp", "-d").out.strip()
 path = fs.join(tmp, "config.json")
@@ -27,6 +35,7 @@ def show(text):
     except Error as e:
         print(e.kind.name + ":", e)
 show('{"port": 80, "port": 8080}')
+show('[{"port": 1}, {"port": 80, "port": 8080}]')   # the reused key is still a duplicate
 show('{"a": 1,}')
 show('[1, 2,]')
 show("{'a': 1}")
