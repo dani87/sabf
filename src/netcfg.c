@@ -2118,12 +2118,12 @@ static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm)
         char outcome[ERROR_MAX + 100];  // this run's change: say what happened to it
         if (!confirm_outcome(&P, mine, outcome, sizeof(outcome)))
             sabf_raise(S, ERR_OS, line, "%s(): the process that would roll back the change from line %d is gone, so "
-                       "the change stays", fname, S->net_watch_line);
+                       "the change stays", fname, LINE_NUMBER(S->net_watch_line));
         if (strncmp(outcome, "rollback failed", 15) == 0)
-            sabf_raise(S, ERR_OS, line, "%s(): the change from line %d: %s", fname, S->net_watch_line, outcome);
+            sabf_raise(S, ERR_OS, line, "%s(): the change from line %d: %s", fname, LINE_NUMBER(S->net_watch_line), outcome);
         if (confirm && strcmp(outcome, "rolled back at the deadline") == 0)
             sabf_raise(S, ERR_TIMEOUT, line, "%s(): the change from line %d wasn't confirmed within %gs and was rolled "
-                       "back", fname, S->net_watch_line, S->net_watch_seconds);
+                       "back", fname, LINE_NUMBER(S->net_watch_line), S->net_watch_seconds);
         return make_bool(0);  // confirmed or rolled back by someone else
     }
     audit_begin(S, fname, line);

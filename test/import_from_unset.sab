@@ -1,0 +1,3 @@
+# unset binds `late` only under `if false:`, so it isn't set when the import runs
+print("printed")
+from modules.unset import late

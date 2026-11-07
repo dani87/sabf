@@ -19,6 +19,7 @@ cd "$(dirname "$0")" || exit 1
 
 # Time zones come from test/zoneinfo, and the local zone is Berlin, so tests don't depend on the machine
 export TZDIR=test/zoneinfo TZ=Europe/Berlin
+unset SABF_PATH  # modules are found next to the tests only
 
 # fw.apply(confirm=) keeps its watcher's socket here instead of /run/sabf
 SABF_RUNTIME_DIR=$(mktemp -d /tmp/sabf-test.XXXXXX)  # short: it holds a socket

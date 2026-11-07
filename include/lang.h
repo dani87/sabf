@@ -24,7 +24,7 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_MODULE, VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -33,6 +33,7 @@ typedef enum {
     ERR_ZERO_DIVISION, ERR_OVERFLOW, ERR_RECURSION, ERR_MEMORY, ERR_RUNTIME, ERR_COMMAND, ERR_TIMEOUT,
     ERR_NOT_ALLOWED,  // a permission the state wasn't given (guard.c)
     ERR_HTTP,         // an HTTP response with a status that isn't 2xx (http.c)
+    ERR_IMPORT,       // a module that can't be found or loaded, or a name it doesn't have (module.c)
     ERR_OS, ERR_FILE_NOT_FOUND, ERR_PERMISSION, ERR_FILE_EXISTS, ERR_IS_A_DIRECTORY, ERR_NOT_A_DIRECTORY,  // OSError and its children
     ERR_SYNTAX, ERR_COUNT
 } ErrorKind;
@@ -135,6 +136,24 @@ typedef struct {
     Value        values[];
 } ObjNamespace;
 
+// An imported .sab file (module.c): its own top-level variables, in env. `import m` binds one.
+enum { MODULE_LOADING, MODULE_LOADED, MODULE_RUNNING, MODULE_DONE };
+typedef struct ObjModule {
+    Obj             obj;
+    const char     *name;     // dotted, as imported ("lib.nginx"); these strings are in the arena
+    const char     *path;     // as found ("lib/nginx.sab"): messages, __file__
+    const char     *real;     // realpath(): one module per file, however it's reached
+    const char     *dir;      // where the module's own imports are looked for first
+    int             file;     // index in S->files (the high bits of its lines)
+    int             state;    // MODULE_*: loading (parsing its imports), loaded, running its body, done
+    struct Program *program;
+    const char    **names;    // its variables, in slot order (resolve.c)
+    signed char    *own;      // per slot: the module binds it (an attribute); else only read
+    short          *builtin;  // per slot: the built-in it starts as (index in S->builtins), or -1
+    int             count;
+    ObjEnv         *env;      // NULL until its body first runs
+} ObjModule;
+
 // A dict entry. Removed entries keep their place (key.type == VAL_UNDEF) until the next resize.
 typedef struct {
     Value    key;
@@ -236,7 +255,7 @@ struct ObjStream {
                         (v).type == VAL_KIND || (v).type == VAL_ERROR || (v).type == VAL_NAMESPACE || \
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
                         (v).type == VAL_TIME || (v).type == VAL_FILE || (v).type == VAL_IP || (v).type == VAL_NET || \
-                        (v).type == VAL_WINDOW || (v).type == VAL_STREAM || \
+                        (v).type == VAL_WINDOW || (v).type == VAL_STREAM || (v).type == VAL_MODULE || \
                         (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)
@@ -254,6 +273,7 @@ struct ObjStream {
 #define AS_FILE(v)     ((ObjFile *)(v).as.obj)
 #define AS_STREAM(v)   ((ObjStream *)(v).as.obj)
 #define AS_WINDOW(v)   ((ObjWindow *)(v).as.obj)
+#define AS_MODULE(v)   ((ObjModule *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
 #define DEPTH_MAX      200    // nesting limit for parsing (protects the C stack)
@@ -262,6 +282,11 @@ struct ObjStream {
 #define ERROR_MAX      1024
 #define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
 #define TEMPLATE_BUILTINS 22  // the built-ins templates see (template.c)
+// A line number carries its file in the high bits: (file index << FILE_SHIFT) + line. File 0 is the main
+// script, so its lines are plain numbers. template.c's lines start at 1 << 30, above every file's.
+#define FILE_SHIFT     20
+#define FILES_MAX      1024   // the main script and up to 1023 modules
+#define LINE_NUMBER(line) ((line) & ((1 << FILE_SHIFT) - 1))
 
 typedef struct ArenaBlock ArenaBlock;
 typedef struct PoolPage PoolPage;
@@ -327,12 +352,20 @@ struct SabfState {
     Value    handling;        // the error an except block is handling, for a bare `raise`
     bool     exiting;         // sys.exit() is unwinding: try/except doesn't catch it
     int      exit_code;
-    char     error[ERROR_MAX + 64];  // full text for sabf_error(): "Kind: message on line N"
+    char     error[ERROR_MAX + 512];  // full text for sabf_error(): "Kind: message on line N [in PATH]"
     Value    args;            // sys.args, set by sabf_set_args()
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
     Value    template_builtins[TEMPLATE_BUILTINS];  // what templates see of the built-ins (template.c)
     struct Template **templates;       // parsed templates by text (template.c; in the arena)
+    ObjModule **modules;      // every module loaded (module.c; GC roots)
+    int      module_count, module_capacity;
+    const char **files;       // path of each file by index (see FILE_SHIFT; in the arena); [0] the main script's or NULL
+    int      file_count;
+    char    *sabf_path;       // SABF_PATH, read by sabf_new(): directories searched for modules
+    char    *embed_path;      // sabf_set_path(): searched after SABF_PATH
+    Value   *builtins;        // every global sabf_new() defined, as it was then (modules see these)
+    int      builtin_count;   // their names are global_names[0..builtin_count)
     int      re_cache_next;
     Value   *constants;               // string and bytes literals, made once each (GC roots)
     int      constant_count, constant_capacity;
@@ -412,6 +445,12 @@ void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, in
 Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                       const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
 void define_serve(SabfState *S);     // serve.c: the serve namespace (serve.auth, serve.spoe)
+// module.c: where a line is ("line 7", or "line 7 in lib/m.sab" outside the main script), and its file
+// (NULL for the main script)
+void        line_text(const SabfState *S, int line, char *buf, size_t size);
+const char *line_file(const SabfState *S, int line);
+int         builtin_index(const SabfState *S, const char *name);  // in S->builtins, or -1
+void        set_builtin(SabfState *S, const char *name, Value v);  // a built-in global and its snapshot
 void deadline_check(SabfState *S, int line);  // serve.c: TimeoutError once a hook is past its time limit
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way

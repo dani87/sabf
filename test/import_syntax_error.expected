@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Expected a name but found ':' on line 2 in test/modules/bad_syntax.sab
+[exit 1]

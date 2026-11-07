@@ -1,0 +1,3 @@
+# Its body raises: an error that names this file
+x = 1
+y = int("not a number")

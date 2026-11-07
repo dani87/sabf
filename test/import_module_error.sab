@@ -1,0 +1,3 @@
+# An error in a module's body names the module's file
+print("printed")
+import modules.raises as raises

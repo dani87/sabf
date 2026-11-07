@@ -37,6 +37,7 @@ typedef struct {
     int        loop_depth;      // for "'break' outside loop"
     int        function_depth;  // for "'return' outside function"
     const char *field;          // parsing an f-string field or template tag: what its end is called
+    bool       top_level;       // the statement being parsed is at the top level of the file
 } Parser;
 
 static Expr *parse_expression(Parser *P);
@@ -977,6 +978,92 @@ static Expr *parse_target(Parser *P) {
 
 // A statement that fits on one line: expression, assignment, pass, break, continue, return,
 // global, nonlocal, del. Consumes the end of the line.
+#define MODULE_NAME_MAX 200
+
+// A module name: NAME or NAME.NAME... (a file NAME.sab or NAME/NAME.sab), copied into the arena
+static const char *module_name(Parser *P) {
+    if (check(P, TOK_DOT))
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line,
+                   "Relative imports aren't supported: modules are found by name, in the importing file's "
+                   "directory first");
+    char buf[MODULE_NAME_MAX + 1];
+    size_t len = 0;
+    for (;;) {
+        if (!check(P, TOK_IDENTIFIER)) unexpected(P, "a module name");
+        if (len + (size_t)P->current.length + 1 > MODULE_NAME_MAX)
+            sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Module name too long (more than %d characters)",
+                       MODULE_NAME_MAX);
+        if (len) buf[len++] = '.';
+        memcpy(buf + len, P->current.start, (size_t)P->current.length);
+        len += (size_t)P->current.length;
+        advance(P);
+        if (!match(P, TOK_DOT)) break;
+    }
+    return copy_text(P, buf, len);
+}
+
+static ImportName *import_name(Parser *P, Vec *names, const char *module, const char *member, Expr *target) {
+    ImportName *n = arena_alloc(P->S, sizeof(ImportName));
+    memset(n, 0, sizeof(*n));
+    n->module = module;
+    n->member = member;
+    n->target = target;
+    n->builtin.type = VAL_NIL;
+    vec_push(P, names, n);
+    return n;
+}
+
+// import a [as x], b.c as y  |  from a.b import x [as y], ...  |  from a import (x, y,)
+// Only at the top level of a file, so every import is known before anything runs.
+static Stmt *parse_import(Parser *P) {
+    int line = P->current.line;
+    bool from = check(P, TOK_FROM);
+    if (!P->top_level)
+        sabf_raise(P->S, ERR_SYNTAX, line, "'%s' is only allowed at the top level of a file, not inside a def, if, "
+                   "loop or try", from ? "from ... import" : "import");
+    advance(P);
+    Stmt *st = new_stmt(P, STMT_IMPORT, line);
+    Vec names = {0};
+    if (from) {
+        const char *module = module_name(P);
+        expect(P, TOK_IMPORT, "'import'");
+        if (check(P, TOK_STAR))
+            sabf_raise(P->S, ERR_SYNTAX, line, "'from %s import *' isn't supported: import the names one by one",
+                       module);
+        bool paren = match(P, TOK_LPAREN);
+        do {
+            if (paren && check(P, TOK_RPAREN)) break;  // a trailing comma
+            Expr *member = name_expr(P);
+            Expr *target = member;
+            if (match(P, TOK_AS)) target = name_expr(P);
+            import_name(P, &names, module, member->as.var.name, target);
+        } while (match(P, TOK_COMMA));
+        if (names.count == 0) unexpected(P, "a name");
+        if (paren) expect(P, TOK_RPAREN, "')'");
+    } else {
+        do {
+            int mline = P->current.line;
+            const char *module = module_name(P);
+            Expr *target;
+            if (match(P, TOK_AS)) {
+                target = name_expr(P);
+            } else {
+                if (strchr(module, '.'))
+                    sabf_raise(P->S, ERR_SYNTAX, mline, "'import %s' needs a name to bind: write 'import %s as %s'",
+                               module, module, strrchr(module, '.') + 1);
+                target = new_expr(P, EXPR_VAR, mline);
+                target->as.var.name = module;
+            }
+            import_name(P, &names, module, NULL, target);
+        } while (match(P, TOK_COMMA));
+    }
+    st->as.import.from = from;
+    st->as.import.count = names.count;
+    st->as.import.names = arena_alloc(P->S, sizeof(ImportName) * (size_t)names.count);
+    for (int i = 0; i < names.count; ++i) st->as.import.names[i] = *(ImportName *)names.items[i];
+    return st;
+}
+
 static Stmt *parse_simple_statement(Parser *P) {
     int line = P->current.line;
     Stmt *st;
@@ -985,6 +1072,10 @@ static Stmt *parse_simple_statement(Parser *P) {
         case TOK_PASS:
             advance(P);
             st = new_stmt(P, STMT_PASS, line);
+            break;
+        case TOK_IMPORT:
+        case TOK_FROM:
+            st = parse_import(P);
             break;
         case TOK_BREAK:
         case TOK_CONTINUE: {
@@ -1074,6 +1165,7 @@ static Stmt *parse_simple_statement(Parser *P) {
 // Parses the body after a ':' -- an indented block, or one simple statement on the same line.
 static Block parse_block(Parser *P) {
     expect(P, TOK_COLON, "':'");
+    P->top_level = false;
     Vec stmts = {0};
     if (!match(P, TOK_NEWLINE)) {
         vec_push(P, &stmts, parse_simple_statement(P));
@@ -1268,22 +1360,32 @@ Expr *parse_template_tag(SabfState *S, const char *start, const char *end, int l
     return e;
 }
 
-Program *parse_program(SabfState *S, const char *source) {
+Program *parse_program(SabfState *S, const char *source, int file) {
     Parser P;
     memset(&P, 0, sizeof(P));
     P.S = S;
-    size_t bad;
-    if (!utf8_valid(source, strlen(source), &bad)) {
+    int base = file << FILE_SHIFT;
+    size_t bad, len = strlen(source);
+    if (!utf8_valid(source, len, &bad)) {
         int line = 1;
         for (size_t i = 0; i < bad; ++i) line += source[i] == '\n';
-        sabf_raise(S, ERR_SYNTAX, line, "The script isn't valid UTF-8");
+        sabf_raise(S, ERR_SYNTAX, base + line, "The %s isn't valid UTF-8", file ? "module" : "script");
     }
+    size_t lines = 1;  // lines must fit below FILE_SHIFT
+    for (const char *p = source; (p = memchr(p, '\n', len - (size_t)(p - source))); ++p)
+        if (++lines >= (1u << FILE_SHIFT))
+            sabf_raise(S, ERR_SYNTAX, base + 1, "The %s is too long (more than %d lines)", file ? "module" : "script",
+                       (1 << FILE_SHIFT) - 1);
     lexer_init(&P.lexer, S, source);
+    P.lexer.line = base + 1;
     advance(&P);  // fill P.next
     advance(&P);  // ... and P.current
 
     Vec stmts = {0};
-    while (!check(&P, TOK_EOF)) vec_push(&P, &stmts, parse_statement(&P));
+    while (!check(&P, TOK_EOF)) {
+        P.top_level = true;
+        vec_push(&P, &stmts, parse_statement(&P));
+    }
 
     Program *program = arena_alloc(S, sizeof(Program));
     program->body.stmts = (Stmt **)stmts.items;

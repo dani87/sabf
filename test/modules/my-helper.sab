@@ -1,0 +1,2 @@
+# Can't be imported: a module's file name must be a name
+x = 1

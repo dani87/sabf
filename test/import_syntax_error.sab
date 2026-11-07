@@ -1,0 +1,3 @@
+# A syntax error in a module: nothing in this script runs
+print("not printed")
+import modules.bad_syntax as bad

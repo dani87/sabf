@@ -107,8 +107,17 @@ typedef struct FuncDecl {
 typedef enum {
     STMT_EXPR, STMT_ASSIGN, STMT_AUGASSIGN, STMT_IF, STMT_WHILE, STMT_FOR,
     STMT_BREAK, STMT_CONTINUE, STMT_PASS, STMT_RETURN, STMT_DEF, STMT_GLOBAL, STMT_NONLOCAL,
-    STMT_TRY, STMT_RAISE, STMT_DEL
+    STMT_TRY, STMT_RAISE, STMT_DEL, STMT_IMPORT
 } StmtKind;
+
+// One name an import statement binds: `import m [as t]` (member NULL) or `from m import member [as t]`
+typedef struct {
+    const char *module;   // dotted ("lib.nginx")
+    const char *member;   // NULL for `import m`
+    Expr       *target;   // EXPR_VAR, resolved like any assignment target
+    ObjModule  *mod;      // set by the loader: the module, or NULL for a built-in namespace ...
+    Value       builtin;  // ... which is this (always rooted: S->builtins holds it)
+} ImportName;
 
 typedef struct {
     Expr *kind;    // NULL for a bare `except:`
@@ -129,15 +138,24 @@ struct Stmt {
         struct { Expr *target; FuncDecl *decl; } def;
         struct { const char **names; int count; } names;                  // GLOBAL, NONLOCAL
         struct { Expr **targets; int count; } del;
+        struct { ImportName *names; int count; bool from; } import;  // IMPORT
         struct { Block body; ExceptClause *handlers; int handler_count; Block *finally_block; } try_;
     } as;
 };
 
-typedef struct {
+typedef struct Program {
     Block body;
 } Program;
 
-Program *parse_program(SabfState *S, const char *source);
+// file: the index in S->files, which goes into the high bits of every line (FILE_SHIFT)
+Program *parse_program(SabfState *S, const char *source, int file);
+// module.c: finds, parses and resolves every module the program imports, before anything runs; dir is
+// where its imports are looked for first (NULL: only SABF_PATH and sabf_set_path())
+void     load_imports(SabfState *S, Program *program, const char *dir);
+void     resolve_module(SabfState *S, ObjModule *m);  // resolve.c
+void        set_main_file(SabfState *S, const char *path);       // module.c: file 0 (NULL: no path)
+const char *source_dir(SabfState *S, const char *path);          // where a file's imports are looked for
+char       *read_source(const char *path);                       // malloc'd text, or NULL with errno
 void     resolve_program(SabfState *S, Program *program);
 // Templates (template.c): a tag's contents, and the names of all of a template's expressions
 Expr        *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target);
@@ -145,6 +163,7 @@ const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames
 Value        eval_expr(SabfState *S, Expr *e);                              // interp.c
 void         assign_target(SabfState *S, Expr *target, Value value, int line);  // value rooted
 #define TEMPLATE_NAME (-2)  // var.slot of a template's own name (EXPR_LOCAL), for its error message
+#define MODULE_NAME (-3)    // var.slot of a module's top-level name (EXPR_LOCAL), for its error message
 void     exec_program(SabfState *S, Program *program);
 
 #endif // SABF_AST_H

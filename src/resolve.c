@@ -24,6 +24,9 @@ typedef struct Scope {
     Names         globals;
     Names         nonlocals;
     bool          tmpl;     // a template's scope: every name nothing else binds is one of its locals
+    bool          module;   // a module's top level: its locals are the module's variables, and so are
+                            // the names its functions declare global and the names nothing binds
+    Names         free;     // module: the locals it only reads (built-ins, or undefined)
 } Scope;
 
 static int names_find(const Names *n, const char *name) {
@@ -103,6 +106,9 @@ static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
             case STMT_ASSIGN:
             case STMT_AUGASSIGN: add_assigned(S, scope, st->as.assign.target); break;
             case STMT_DEF:       add_assigned(S, scope, st->as.def.target); break;
+            case STMT_IMPORT:
+                for (int j = 0; j < st->as.import.count; ++j) add_assigned(S, scope, st->as.import.names[j].target);
+                break;
             case STMT_DEL:
                 for (int j = 0; j < st->as.del.count; ++j) add_assigned(S, scope, st->as.del.targets[j]);
                 break;
@@ -139,21 +145,59 @@ static void collect_assignments(SabfState *S, Scope *scope, Block *block) {
 
 static void resolve_function(SabfState *S, Scope *parent, FuncDecl *decl);
 
+static void names_remove(Names *n, const char *name) {
+    int i = names_find(n, name);
+    if (i >= 0) n->items[i] = n->items[--n->count];
+}
+
+static void module_local(Expr *e, int depth, int index) {
+    e->kind = EXPR_LOCAL;
+    e->as.var.depth = depth;
+    e->as.var.index = index;
+    e->as.var.slot = MODULE_NAME;
+}
+
 static void resolve_name(SabfState *S, Scope *scope, Expr *e) {
     const char *name = e->as.var.name;
     int depth = 0;
     Scope *outer = NULL;
+    bool global = false;
     for (Scope *s = scope; s; s = s->parent, depth++) {
         outer = s;
-        if (names_find(&s->globals, name) >= 0) break;
+        if (names_find(&s->globals, name) >= 0) {
+            global = true;
+            break;
+        }
         int index = names_find(&s->locals, name);
         if (index >= 0) {
             e->kind = EXPR_LOCAL;
             e->as.var.depth = depth;
             e->as.var.index = index;
             if (s->tmpl) e->as.var.slot = TEMPLATE_NAME;
+            if (s->module) e->as.var.slot = MODULE_NAME;
             return;
         }
+    }
+    if (global) {  // in a module, `global x` is the module's x: one of its own variables from now on
+        while (outer->parent) {
+            outer = outer->parent;
+            depth++;
+        }
+        if (outer->module) {
+            int index = names_find(&outer->locals, name);
+            if (index < 0) {
+                names_add(S, &outer->locals, name);
+                index = outer->locals.count - 1;
+            }
+            names_remove(&outer->free, name);
+            module_local(e, depth, index);
+            return;
+        }
+    } else if (outer && outer->module) {  // a name the module never binds: a built-in, or undefined
+        names_add(S, &outer->locals, name);
+        names_add(S, &outer->free, name);
+        module_local(e, depth - 1, outer->locals.count - 1);
+        return;
     }
     if (outer && outer->tmpl) {
         names_add(S, &outer->locals, name);
@@ -168,6 +212,14 @@ static void resolve_name(SabfState *S, Scope *scope, Expr *e) {
 }
 
 static void resolve_expr(SabfState *S, Scope *scope, Expr *e);
+
+// Whether object is the `re` (or `net`) namespace whose literal arguments are checked: the global in
+// slot `slot`, or in a module (slot MODULE_NAME) the built-in it never rebinds
+static bool checked(int slot, const Expr *object, const char *name) {
+    if (slot >= 0) return object->kind == EXPR_GLOBAL && object->as.var.slot == slot;
+    return slot == MODULE_NAME && object->kind == EXPR_LOCAL && object->as.var.slot == MODULE_NAME &&
+           strcmp(object->as.var.name, name) == 0;
+}
 
 // A comprehension runs in a scope of its own, as in Python 3, so its loop variables don't leak
 // into (or overwrite) the enclosing function's or the module's. The first iterable is evaluated
@@ -243,12 +295,8 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             resolve_expr(S, scope, e->as.method.object);
             for (int i = 0; i < e->as.method.argc + e->as.method.kwcount; ++i)
                 resolve_expr(S, scope, e->as.method.args[i]);
-            if (S->re_check_slot >= 0 && e->as.method.object->kind == EXPR_GLOBAL &&
-                e->as.method.object->as.var.slot == S->re_check_slot)
-                re_check_call(S, e, S->re_check_slot);
-            if (S->net_check_slot >= 0 && e->as.method.object->kind == EXPR_GLOBAL &&
-                e->as.method.object->as.var.slot == S->net_check_slot)
-                net_check_call(S, e);
+            if (checked(S->re_check_slot, e->as.method.object, "re")) re_check_call(S, e, S->re_check_slot);
+            if (checked(S->net_check_slot, e->as.method.object, "net")) net_check_call(S, e);
             break;
         case EXPR_ATTR:
             resolve_expr(S, scope, e->as.attr.object);
@@ -320,12 +368,16 @@ static void resolve_block(SabfState *S, Scope *scope, Block *block) {
                 resolve_function(S, scope, decl);
                 break;
             }
+            case STMT_IMPORT:
+                for (int j = 0; j < st->as.import.count; ++j) resolve_expr(S, scope, st->as.import.names[j].target);
+                break;
             case STMT_NONLOCAL:
-                if (!scope) sabf_raise(S, ERR_SYNTAX, st->line, "'nonlocal' is only allowed inside a function");
+                if (!scope || scope->module)
+                    sabf_raise(S, ERR_SYNTAX, st->line, "'nonlocal' is only allowed inside a function");
                 for (int j = 0; j < st->as.names.count; ++j) {
                     const char *name = st->as.names.names[j];
                     bool found = false;
-                    for (Scope *s = scope->parent; s && !found; s = s->parent)
+                    for (Scope *s = scope->parent; s && !s->module && !found; s = s->parent)
                         found = names_find(&s->locals, name) >= 0;
                     if (!found)
                         sabf_raise(S, ERR_SYNTAX, st->line, "No variable '%s' in an enclosing function for 'nonlocal'",
@@ -384,6 +436,13 @@ static bool assigns(const Block *block, const char *name) {
                 for (int j = 0; j < st->as.del.count; ++j)
                     if (target_is(st->as.del.targets[j], name)) return true;
                 break;
+            case STMT_IMPORT:
+                for (int j = 0; j < st->as.import.count; ++j) {
+                    const ImportName *n = &st->as.import.names[j];
+                    if (!n->mod && !n->member && strcmp(n->module, name) == 0) continue;  // import re: the same
+                    if (target_is(n->target, name)) return true;
+                }
+                break;
             case STMT_GLOBAL:
                 for (int j = 0; j < st->as.names.count; ++j)
                     if (strcmp(st->as.names.names[j], name) == 0) return true;
@@ -414,6 +473,37 @@ static bool assigns(const Block *block, const char *name) {
         }
     }
     return false;
+}
+
+// Whether the built-in `name` is the namespace of that name, and the code never rebinds it
+static bool can_check(const Value *v, const char *name, const Block *body) {
+    return v && v->type == VAL_NAMESPACE && strcmp(AS_NAMESPACE(*v)->name, name) == 0 && !assigns(body, name);
+}
+
+// A module: its top level is a scope of its own (the module's env), not the globals
+void resolve_module(SabfState *S, ObjModule *m) {
+    Scope scope;
+    memset(&scope, 0, sizeof(scope));
+    scope.module = true;
+    names_add(S, &scope.locals, "__name__");
+    names_add(S, &scope.locals, "__file__");
+    Block *body = &m->program->body;
+    collect_assignments(S, &scope, body);
+    int re = builtin_index(S, "re"), net = builtin_index(S, "net");
+    S->re_check_slot = can_check(re >= 0 ? &S->builtins[re] : NULL, "re", body) ? MODULE_NAME : -1;
+    S->net_check_slot = can_check(net >= 0 ? &S->builtins[net] : NULL, "net", body) ? MODULE_NAME : -1;
+    resolve_block(S, &scope, body);
+    S->re_check_slot = S->net_check_slot = -1;
+
+    int n = scope.locals.count;
+    m->names = scope.locals.items;
+    m->own = arena_alloc(S, (size_t)n);
+    m->builtin = arena_alloc(S, sizeof(short) * (size_t)n);
+    for (int i = 0; i < n; ++i) {
+        m->own[i] = names_find(&scope.free, m->names[i]) < 0;
+        m->builtin[i] = (short)builtin_index(S, m->names[i]);
+    }
+    m->count = n;
 }
 
 void resolve_program(SabfState *S, Program *program) {

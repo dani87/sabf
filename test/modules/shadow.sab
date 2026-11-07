@@ -1,0 +1,4 @@
+# Reads the built-ins print and len, whatever the main script did to its own globals
+def show(x):
+    print("shadow:", len(x))
+    return print

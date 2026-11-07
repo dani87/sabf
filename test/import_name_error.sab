@@ -1,0 +1,3 @@
+# A name the module never defines
+import modules.undefined as u
+u.f()

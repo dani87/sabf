@@ -1,0 +1,3 @@
+[stderr]
+ImportError: No module named 'my_helper': test/modules/my-helper.sab is there, but a module's file name can't contain '-' (rename it to my_helper.sab) on line 2 in test/modules/dashed.sab
+[exit 1]

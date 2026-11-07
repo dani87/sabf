@@ -1,0 +1,2 @@
+# A dotted module name needs `as`
+import modules.greet

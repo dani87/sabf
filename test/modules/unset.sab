@@ -1,0 +1,3 @@
+# Binds `late` only under a condition that is false, so `from unset import late` fails when it runs
+if false:
+    late = 1

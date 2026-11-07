@@ -1,0 +1,4 @@
+printed
+[stderr]
+ValueError: Invalid literal for int() with base 10: "not a number" on line 3 in test/modules/raises.sab
+[exit 1]

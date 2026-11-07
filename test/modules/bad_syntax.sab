@@ -1,0 +1,3 @@
+# A syntax error: nothing in the importing script runs
+def f(:
+    pass

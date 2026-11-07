@@ -1,0 +1,4 @@
+# flags: --sandbox
+# Imports aren't guarded, but the imported code runs under the same --allow-* list
+import modules.sandboxed as s
+s.read_secret()

@@ -1,0 +1,33 @@
+# A module for test/import.sab: its own variables, functions that change them, and built-ins it reads.
+print("greet runs as", __name__)
+greeting = "hello"
+count = 0
+
+def hello(name):
+    global count
+    count += 1
+    return f"{greeting}, {name} ({count})"
+
+def set_greeting(g):
+    global greeting
+    greeting = g
+
+def later():
+    global made_later
+    made_later = len([1, 2])
+
+def counter():
+    n = 0
+    def step():
+        nonlocal n
+        n += 1
+        return n
+    return step
+
+def fail():
+    raise ValueError("from greet")
+
+squares = [i * i for i in range(4)]
+adder = lambda x: x + len(squares) + count
+if __name__ == "__main__":
+    print("not printed: greet is imported")
