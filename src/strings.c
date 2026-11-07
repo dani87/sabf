@@ -186,10 +186,6 @@ static bool is_space(const Call *c, uint32_t cp) {
 }
 
 // is_space for a byte below 0x80, which is a whole character in UTF-8 too: str adds the separators 0x1C-0x1F
-static inline bool text_space(unsigned char ch) {  // uni_isspace() below 0x80
-    return ch == ' ' || (ch >= '\t' && ch <= '\r') || (ch >= 0x1C && ch <= 0x1F);
-}
-
 static inline bool space_byte(const Call *c, unsigned char ch) {
     return ch == ' ' || (ch >= '\t' && ch <= '\r') || (!c->bytes && ch >= 0x1C && ch <= 0x1F);
 }
@@ -944,28 +940,34 @@ Value call_string_method(SabfState *S, Value target, const char *name, Value *ar
     return call_string_method_at(S, index, target, args, argc, kwnames, kwcount, line);
 }
 
-// int() and float() read digits from any script ("٤٢" is 42) and trim any whitespace. This puts the
+// The whitespace int() and float() trim, as in Python: the six C ones below 0x80 (not \x1c-\x1f, which
+// str.strip() takes), and Unicode whitespace from there on.
+static bool number_space(uint32_t cp) {
+    return cp < 0x80 ? cp == ' ' || (cp >= '\t' && cp <= '\r') : uni_isspace(cp);
+}
+
+// int() and float() read digits from any script ("٤٢" is 42) and trim whitespace (number_space). This puts the
 // trimmed text, with those digits as ASCII, into S->scratch; anything else stays as it is.
 void number_text(SabfState *S, Value text) {
     ObjString *s = AS_STRING(text);
     const char *p = s->chars, *end = p + s->len;
     if (s->length == s->len) {  // ASCII: only trimming to do
-        while (p < end && text_space((unsigned char)*p)) p++;
-        while (end > p && text_space((unsigned char)end[-1])) end--;
+        while (p < end && number_space((unsigned char)*p)) p++;
+        while (end > p && number_space((unsigned char)end[-1])) end--;
         scratch_reset(S);
         scratch_append(S, p, (size_t)(end - p));
         return;
     }
     while (p < end) {
         const char *q = p;
-        if (!uni_isspace(utf8_next(&q))) break;
+        if (!number_space(utf8_next(&q))) break;
         p = q;
     }
     while (end > p) {
         const char *r = end - 1;
         while (r > p && is_continuation(*r)) r--;
         const char *q = r;
-        if (!uni_isspace(utf8_next(&q))) break;
+        if (!number_space(utf8_next(&q))) break;
         end = r;
     }
     scratch_reset(S);

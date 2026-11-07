@@ -71,3 +71,12 @@ try:
     int("9", 8)
 except ValueError as e:
     print(e.message)     # Invalid literal for int() with base 8: "9"
+
+# int() and float() trim whitespace as Python does: space \t \n \v \f \r and Unicode whitespace, but not the
+# separators \x1c-\x1f, which only str.strip() and split() treat as whitespace
+print(int("\x0b 42 \x0c"), float("\u2028 1.5 \x85"), int("\u3000-7\n"))  # 42 1.5 -7
+for t in ["\x1c42", "42\x1f", "\x1d1.5", "é\x1e1"]:
+    try:
+        print(float(t) if "." in t else int(t))
+    except ValueError as e:
+        print(e)  # Invalid literal for int() with base 10 / Could not convert string to float (shown with the text)
