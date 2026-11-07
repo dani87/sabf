@@ -297,6 +297,7 @@ struct ObjStream {
 typedef struct ArenaBlock ArenaBlock;
 typedef struct PoolPage PoolPage;
 #define POOL_CLASSES 32  // small-block size classes (memory.c), 16 bytes apart
+#define LARGE_CLASSES 88  // larger blocks' size classes (memory.c): 8 per power of two from 512 B to 1 MB
 
 // What a script may do (guard.c): permissions, --dry-run and the audit log.
 enum { GUARD_RUN, GUARD_READ, GUARD_WRITE, GUARD_ENV, GUARD_NET, GUARD_FW, GUARD_SYS, GUARD_NETCFG, GUARD_SYSTEMD, GUARD_KINDS };
@@ -398,6 +399,8 @@ struct SabfState {
     struct PoolPage *pool_pages;                // pool pages in use
     struct PoolPage *pool_empty;                // empty pages kept for reuse
     int      pool_empty_count;
+    void    *large_free[LARGE_CLASSES];         // memory.c: freed larger blocks kept for reuse, by size class
+    size_t   large_cached;                      // their bytes
 
     // Text being built by format_value() for print, str() and error messages
     char    *scratch;
