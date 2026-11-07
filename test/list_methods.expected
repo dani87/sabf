@@ -33,3 +33,8 @@ Unsupported '*' between types list and string
 [1, 2, "a", "b", 0, 1, "k", 1, 2, "a", "b", 0, 1, "k"]
 nil
 'int' is not iterable
+true false true true true true
+true true true true false
+true true true false false
+true true false false
+[3, 1]

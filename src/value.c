@@ -209,7 +209,7 @@ int values_equal(Value a, Value b) {
         case VAL_STRING:
         case VAL_BYTES:
             return AS_STRING(a)->len == AS_STRING(b)->len &&
-                   memcmp(AS_STRING(a)->chars, AS_STRING(b)->chars, AS_STRING(a)->len) == 0;
+                   bytes_equal(AS_STRING(a)->chars, AS_STRING(b)->chars, AS_STRING(a)->len);
         case VAL_LIST: {
             ObjList *x = AS_LIST(a), *y = AS_LIST(b);
             if (x->count != y->count) return 0;
@@ -264,18 +264,43 @@ void list_append(SabfState *S, ObjList *lst, Value item) {
     lst->items[lst->count++] = item;
 }
 
-void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
-    for (int i = 0; i < lst->count; ++i) {
-        if (values_equal(lst->items[i], item)) {
-            // slide everything down one slot
-            memmove(&lst->items[i],
-                    &lst->items[i + 1],
-                    sizeof(Value) * (lst->count - i - 1));
-            lst->count--;
-            return;
+// The first index from start on whose item == item (values_equal), or -1. Ints and strings are compared here
+// directly; everything else goes through values_equal.
+int list_find(ObjList *lst, Value item, int start) {
+    const Value *v = lst->items;
+    int n = lst->count;
+    if (item.type == VAL_INT || item.type == VAL_BOOL) {
+        int64_t x = item.as.i;
+        for (int i = start; i < n; ++i) {
+            if (v[i].type == VAL_INT || v[i].type == VAL_BOOL) {
+                if (v[i].as.i == x) return i;
+            } else if (v[i].type == VAL_FLOAT && FLOAT_EQ((double)x, v[i].as.f)) {
+                return i;
+            }
         }
+        return -1;
     }
-    sabf_raise(S, ERR_VALUE, line, "list.remove(x): x not in list");
+    if (item.type == VAL_STRING || item.type == VAL_BYTES) {
+        const ObjString *s = AS_STRING(item);
+        for (int i = start; i < n; ++i) {
+            if (v[i].type != item.type) continue;
+            const ObjString *t = AS_STRING(v[i]);
+            if (t == s) return i;
+            if (t->len != s->len || (t->obj.hash && s->obj.hash && t->obj.hash != s->obj.hash)) continue;
+            if (bytes_equal(t->chars, s->chars, s->len)) return i;
+        }
+        return -1;
+    }
+    for (int i = start; i < n; ++i)
+        if (values_equal(item, v[i])) return i;
+    return -1;
+}
+
+void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
+    int i = list_find(lst, item, 0);
+    if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.remove(x): x not in list");
+    memmove(&lst->items[i], &lst->items[i + 1], sizeof(Value) * (size_t)(lst->count - i - 1));  // slide down one
+    lst->count--;
 }
 
 // Turns a Python-style index (-1 is the last element) into a position, or raises.
@@ -526,7 +551,7 @@ void scratch_append(SabfState *S, const char *s, size_t len) {
 }
 
 static void append_cstr(SabfState *S, const char *s) {
-    scratch_append(S, s, strlen(s));
+    scratch_add(S, s, strlen(s));
 }
 
 // Quoted, with escapes, as in the source: "a\nb", b"\x00\xff". Strings keep UTF-8 as is.
@@ -546,7 +571,7 @@ void append_quoted(SabfState *S, const char *s, size_t len, bool bytes) {
                     snprintf(esc, sizeof(esc), "\\x%02x", c);
                     append_cstr(S, esc);
                 } else {
-                    scratch_append(S, (const char *)&c, 1);
+                    scratch_add(S, (const char *)&c, 1);
                 }
         }
     }
@@ -578,7 +603,7 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             return;
         case VAL_STRING:
             if (repr) append_quoted(S, AS_STRING(v)->chars, AS_STRING(v)->len, false);
-            else scratch_append(S, AS_STRING(v)->chars, AS_STRING(v)->len);
+            else scratch_add(S, AS_STRING(v)->chars, AS_STRING(v)->len);
             return;
         case VAL_BYTES:
             append_quoted(S, AS_STRING(v)->chars, AS_STRING(v)->len, true);

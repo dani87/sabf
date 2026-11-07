@@ -185,6 +185,11 @@ static bool is_space(const Call *c, uint32_t cp) {
     return uni_isspace(cp);
 }
 
+// is_space for a byte below 0x80, which is a whole character in UTF-8 too: str adds the separators 0x1C-0x1F
+static inline bool space_byte(const Call *c, unsigned char ch) {
+    return ch == ' ' || (ch >= '\t' && ch <= '\r') || (!c->bytes && ch >= 0x1C && ch <= 0x1F);
+}
+
 static const char *start_of(const Call *c) {
     return c->s->chars;
 }
@@ -224,6 +229,12 @@ static bool range_args(const Call *c, int i, size_t *from, size_t *to) {
 
 static const char *skip_space(const Call *c, const char *p, const char *end, bool space) {
     while (p < end) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch < 0x80) {
+            if (space_byte(c, ch) != space) break;
+            p++;
+            continue;
+        }
         const char *q = p;
         if (is_space(c, next_char(c, &q)) != space) break;
         p = q;
@@ -233,6 +244,12 @@ static const char *skip_space(const Call *c, const char *p, const char *end, boo
 
 static const char *skip_space_back(const Call *c, const char *start, const char *p, bool space) {
     while (p > start) {
+        unsigned char ch = (unsigned char)p[-1];
+        if (ch < 0x80) {
+            if (space_byte(c, ch) != space) break;
+            p--;
+            continue;
+        }
         const char *r = prev_char(c, start, p), *q = r;
         if (is_space(c, next_char(c, &q)) != space) break;
         p = r;
@@ -379,6 +396,11 @@ static bool strip_match(const Call *c, const ObjString *chars, const char *a, co
 static Value strip(Call *c, bool left, bool right) {
     ObjString *chars = given(c, 0) ? text_arg(c, 0) : NULL;
     const char *a = start_of(c), *b = end_of(c);
+    if (!chars) {  // whitespace: skip_space handles ASCII without decoding
+        if (left) a = skip_space(c, a, b, true);
+        if (right) b = skip_space_back(c, a, b, true);
+        return substring(c->S, c->self, (size_t)(a - start_of(c)), (size_t)(b - start_of(c)));
+    }
     while (left && a < b) {
         const char *q = a;
         uint32_t cp = next_char(c, &q);

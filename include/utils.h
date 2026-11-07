@@ -4,6 +4,7 @@
 #ifndef SABF_UTILS_H
 #define SABF_UTILS_H
 
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 
@@ -41,6 +42,45 @@ static inline const unsigned char *find_byte(const unsigned char *p, unsigned ch
 #endif
 }
 
+// memcmp(a, b, n) == 0 and the sign of memcmp, 8 bytes at a time: musl's memcmp goes byte by byte, and string
+// equality, ordering and sorting all come here. Little-endian x86/ARM; else memcmp.
+static inline int bytes_equal(const void *a, const void *b, size_t n) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+    for (; n >= 8; x += 8, y += 8, n -= 8) {
+        uint64_t u, v;
+        memcpy(&u, x, 8);
+        memcpy(&v, y, 8);
+        if (u != v) return 0;
+    }
+    for (; n; ++x, ++y, --n)
+        if (*x != *y) return 0;
+    return 1;
+#else
+    return memcmp(a, b, n) == 0;
+#endif
+}
+
+static inline int bytes_compare(const void *a, const void *b, size_t n) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+    for (; n >= 8; x += 8, y += 8, n -= 8) {
+        uint64_t u, v;
+        memcpy(&u, x, 8);
+        memcpy(&v, y, 8);
+        if (u != v) {
+            int at = __builtin_ctzll(u ^ v) >> 3;  // the first byte that differs (the lowest, little-endian)
+            return x[at] < y[at] ? -1 : 1;
+        }
+    }
+    for (; n; ++x, ++y, --n)
+        if (*x != *y) return *x < *y ? -1 : 1;
+    return 0;
+#else
+    return memcmp(a, b, n);
+#endif
+}
+
 // memmem that jumps between occurrences of needle[at] (pick a byte that's rare in the haystack), then compares
 // the whole needle; still finds the first occurrence.
 static inline void *memmem_at(const void *haystack, size_t haystacklen, const void *needle, size_t needlelen,
@@ -52,7 +92,7 @@ static inline void *memmem_at(const void *haystack, size_t haystacklen, const vo
     while (p <= last) {
         p = find_byte(p, n[at], (size_t)(last - p) + 1);
         if (!p) return NULL;
-        if (memcmp(p - at, n, needlelen) == 0) return (void *)(p - at);
+        if (bytes_equal(p - at, n, needlelen)) return (void *)(p - at);
         p++;
     }
     return NULL;

@@ -13,8 +13,11 @@
 
 #include "lang.h"
 #include "unicode.h"
+#include "utils.h"
 
 #define JSON_DEPTH_MAX 1000
+#define KEY_MEMO       64   // object keys remembered per parse (a power of two)
+#define KEY_MEMO_LEN   32   // the longest key remembered, in bytes
 
 // ---- parsing ----
 
@@ -24,6 +27,9 @@ typedef struct {
     const char *what;   // "json.parse" or the file's path, to start error messages
     int         line;
     int         depth;
+    // Keys seen in this parse, by a hash of their text: a repeated key gives the same string (with its dict hash
+    // already computed). Each one is in a dict under the container being parsed, which is on the stack.
+    ObjString  *keys[KEY_MEMO];
 } Parser;
 
 // Raises kind with "<what>: <message> (JSON line L, column C)" for the position at.
@@ -87,7 +93,7 @@ static Value parse_string(Parser *P) {
             if (((unsigned char)*P->p & 0xC0) != 0x80) length++;
             P->p++;
         }
-        scratch_append(S, run, (size_t)(P->p - run));
+        scratch_add(S, run, (size_t)(P->p - run));
         if (P->p >= P->end) fail_at(P, ERR_VALUE, opening, "unterminated string");
         char c = *P->p;
         if (c == '"') break;
@@ -116,7 +122,7 @@ static Value parse_string(Parser *P) {
                 P->p += 6;
             }
             char buf[4];
-            scratch_append(S, buf, (size_t)utf8_encode(cp, buf));
+            scratch_add(S, buf, (size_t)utf8_encode(cp, buf));
             length++;
             P->p++;
             continue;
@@ -124,12 +130,30 @@ static Value parse_string(Parser *P) {
         default:
             fail_at(P, ERR_VALUE, esc, "invalid escape in string");
         }
-        scratch_append(S, &out, 1);
+        scratch_add(S, &out, 1);
         length++;
         P->p++;
     }
     P->p++;
     return make_text(S, S->scratch, S->scratch_len, length);
+}
+
+// Parses the object key at P->p (on its opening quote): a short key without escapes seen before is reused.
+static Value parse_key(Parser *P) {
+    const char *text = P->p + 1, *q = text;
+    const char *limit = (size_t)(P->end - text) > KEY_MEMO_LEN ? text + KEY_MEMO_LEN : P->end;
+    uint32_t h = 0;
+    while (q < limit && *q != '"' && *q != '\\' && (unsigned char)*q >= 0x20) h = h * 31 + (unsigned char)*q++;
+    if (q >= limit || *q != '"') return parse_string(P);
+    size_t n = (size_t)(q - text);
+    ObjString **slot = &P->keys[(h ^ (uint32_t)n) & (KEY_MEMO - 1)];
+    if (*slot && (*slot)->len == n && bytes_equal((*slot)->chars, text, n)) {
+        P->p = q + 1;
+        return string_value(*slot);
+    }
+    Value key = parse_string(P);
+    *slot = AS_STRING(key);
+    return key;
 }
 
 static Value parse_number(Parser *P) {
@@ -184,8 +208,8 @@ static Value parse_number(Parser *P) {
     if ((size_t)(p - start) >= sizeof(buf)) {
         // Long but legal: fast_strtod needs a NUL-terminated copy, so build one in the scratch buffer.
         scratch_reset(P->S);
-        scratch_append(P->S, start, (size_t)(p - start));
-        scratch_append(P->S, "", 1);
+        scratch_add(P->S, start, (size_t)(p - start));
+        scratch_add(P->S, "", 1);
         double d = fast_strtod(P->S->scratch, NULL);
         if (isinf(d)) fail_at(P, ERR_OVERFLOW, start, "number is too large for a float");
         return make_float(d);
@@ -227,7 +251,7 @@ static void parse_container(Parser *P) {
             if (P->p >= P->end || *P->p != '"')
                 expected(P, P->p < P->end && *P->p == '}' ? "a key (no trailing commas in JSON)" : "a key in quotes");
             const char *key_at = P->p;
-            push(S, parse_string(P));
+            push(S, parse_key(P));
             Value key = S->stack[S->sp - 1];
             Value old;
             if (dict_get(S, AS_DICT(container), key, &old))
@@ -282,7 +306,7 @@ static Value parse_value(Parser *P) {
 }
 
 static Value parse_text(SabfState *S, const char *text, size_t len, const char *what, int line) {
-    Parser P = {S, text, text, text + len, what, line, 0};
+    Parser P = {.S = S, .start = text, .p = text, .end = text + len, .what = what, .line = line};
     if (len >= 3 && memcmp(text, "\xEF\xBB\xBF", 3) == 0) P.p += 3;  // a byte order mark
     Value v = parse_value(&P);
     push(S, v);
@@ -337,7 +361,7 @@ typedef struct {
     int         base;        // S->stack[base..sp) holds the containers being written
 } Encoder;
 
-static void put(Encoder *E, const char *s) { scratch_append(E->S, s, strlen(s)); }
+static void put(Encoder *E, const char *s) { scratch_add(E->S, s, strlen(s)); }
 
 static void newline(Encoder *E) {
     if (E->indent < 0) return;
@@ -351,7 +375,7 @@ static void put_string(Encoder *E, const char *s, size_t len) {
     for (const char *p = s; p < s + len; ++p) {
         unsigned char c = (unsigned char)*p;
         if (c >= 0x20 && c != '"' && c != '\\') continue;
-        scratch_append(E->S, run, (size_t)(p - run));
+        scratch_add(E->S, run, (size_t)(p - run));
         run = p + 1;
         char esc[8];
         switch (c) {
@@ -367,7 +391,7 @@ static void put_string(Encoder *E, const char *s, size_t len) {
             put(E, esc);
         }
     }
-    scratch_append(E->S, run, (size_t)(s + len - run));
+    scratch_add(E->S, run, (size_t)(s + len - run));
     put(E, "\"");
 }
 
@@ -555,7 +579,7 @@ static Value json_write(SabfState *S, int argc, Value *args, int line) {
     const char *path = fs_path_arg(S, "json.write", args[0], line);
     int indent = indent_arg(S, "json.write", argc > 2 ? args[2] : make_nil(), 2, line);
     encode_value(S, "json.write", args[1], indent, argc > 3 && is_truthy(args[3]), line);
-    scratch_append(S, "\n", 1);
+    scratch_add(S, "\n", 1);
     push(S, make_string(S, S->scratch, S->scratch_len));
     audit_begin(S, "json.write", line);
     audit_arg_value(S, args[0]);

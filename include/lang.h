@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "sabf.h"
 
 #if defined(__GNUC__)
@@ -748,6 +749,16 @@ int   int_to_text(int64_t n, char *buf);  // decimal, buf >= 21 bytes; returns t
 double fast_strtod(const char *s, char **end);  // strtod, faster for common decimals
 void  scratch_reset(SabfState *S);
 void  scratch_append(SabfState *S, const char *s, size_t len);
+// scratch_append inlined for hot loops (json, format_value): a piece that fits is copied right here.
+static inline void scratch_add(SabfState *S, const char *s, size_t len) {
+    if (len < S->scratch_cap - S->scratch_len) {
+        memcpy(S->scratch + S->scratch_len, s, len);
+        S->scratch_len += len;
+        S->scratch[S->scratch_len] = '\0';
+    } else {
+        scratch_append(S, s, len);
+    }
+}
 char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch
 void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
 void  append_quoted(SabfState *S, const char *s, size_t len, bool bytes);  // "a\n", b"\xff" to S->scratch
@@ -755,6 +766,7 @@ Value value_to_string(SabfState *S, Value v);           // str(v); v must be roo
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
+int   list_find(ObjList *lst, Value item, int start);
 void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
 void  list_insert(SabfState *S, ObjList *lst, int64_t index, Value item);
 Value list_pop(SabfState *S, ObjList *lst, int64_t index, int line);

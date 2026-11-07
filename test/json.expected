@@ -15,6 +15,9 @@
 {"8080": "web", "8443": "tls"}
 "tab\there\u0001" 1.0 1e+20 true
 true
+[{"id": 1, "hé": "a", "id2": 5}, {"id": 2, "hé": "b", "id2": 6, "": 0}, {"": 1}]
+{"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": 299, "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkx": -299, "k99": 299} 300 900
+0 150 299
 {
   "port": 8080,
   "hosts": [
@@ -27,6 +30,7 @@ true
 }
 9090
 ValueError: json.parse: duplicate key "port" (JSON line 1, column 14)
+ValueError: json.parse: duplicate key "port" (JSON line 1, column 28)
 ValueError: json.parse: expected a key (no trailing commas in JSON), got '}' (JSON line 1, column 9)
 ValueError: json.parse: expected a value (no trailing commas in JSON), got ']' (JSON line 1, column 7)
 ValueError: json.parse: expected a key in quotes, got "'" (JSON line 1, column 2)
