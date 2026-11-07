@@ -1,0 +1,31 @@
+# A chain of operators (a + b + c, a and b, x.a.b, f()(), x[0][0], 2 ** 3 ** 4) is a tree as deep as the chain.
+# Up to 3000 operators parse (evaluating them still counts toward the recursion limit); past that it's a SyntaxError before anything runs, not a C stack overflow.
+def check(src):
+    path = run("mktemp").out.strip()
+    fs.write(path, src)
+    r = run("./sabf", path, check=false)
+    fs.rm(path)
+    return (r.out + r.err).strip()
+
+print(check("x = " + "+".join(["1"] * 3001) + "\nprint(x)"))  # 3001
+print(check("x = " + "+".join(["1"] * 3002) + "\nprint(x)"))  # SyntaxError: Expression nested too deeply on line 1
+print(check("x = " + "+".join(["1"] * 100000)))  # SyntaxError: Expression nested too deeply on line 1
+print(check("x = " + " and ".join(["1"] * 100000)))  # SyntaxError: Expression nested too deeply on line 1
+print(check("x = " + " or ".join(["0"] * 100000)))  # SyntaxError: Expression nested too deeply on line 1
+print(check("x = 2" + " ** 1" * 100000))  # SyntaxError: Expression nested too deeply on line 1
+print(check("x = 1\ny = x" + ".real" * 100000))  # SyntaxError: Expression nested too deeply on line 2
+print(check("def f(): return f\nf" + "()" * 100000))  # SyntaxError: Expression nested too deeply on line 2
+print(check("x = [0]\nx" + "[0]" * 100000))  # SyntaxError: Expression nested too deeply on line 2
+print(check("print(f'{" + "+".join(["1"] * 5000) + "}')"))  # SyntaxError: Expression nested too deeply on line 1
+
+# The count is of operators in chains still open, so many shorter chains are fine
+print(check("print(" + "+".join(["(" + "+".join(["1"] * 100) + ")"] * 100) + ")"))  # 10000
+print(check("print(" + " + ".join(["(" + "+".join(["1"] * 2000) + ")"] * 2) + ")"))  # 4000
+print(check("x = 7\nfor i in range(2999): x = [x]\nprint(x" + "[0]" * 2999 + ")"))  # 7
+
+# Template tags are parsed the same way
+try:
+    template.render("{{ " + "+".join(["1"] * 3002) + " }}")
+except SyntaxError as e:
+    print(e)  # template line 1: Expression nested too deeply
+print(template.render("{{ " + "+".join(["1"] * 2000) + " }}"))  # 2000

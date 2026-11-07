@@ -1,0 +1,15 @@
+3001
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: Expression nested too deeply on line 2
+SyntaxError: Expression nested too deeply on line 2
+SyntaxError: Expression nested too deeply on line 2
+SyntaxError: Expression nested too deeply on line 1
+10000
+4000
+7
+template line 1: Expression nested too deeply
+2000
