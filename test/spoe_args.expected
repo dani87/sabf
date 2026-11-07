@@ -1,0 +1,11 @@
+TypeError: serve.spoe() takes 1 to 4 arguments, got 0
+TypeError: serve.spoe() needs a function or a dict of message name -> function, not string
+ValueError: serve.spoe() got an empty dict of handlers
+TypeError: serve.spoe() message names must be strings, not int
+TypeError: serve.spoe() handler for "check" must be a function, not string
+TypeError: serve.spoe() listen must be a string or a list of them, not int
+ValueError: serve.spoe() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "localhost"
+ValueError: serve.spoe() timeout must be more than 0 and at most 1h
+TypeError: serve.spoe() got an unexpected keyword argument 'on_error'
+ValueError: serve.spoe() mode is for a unix socket (listen="/path")
+ValueError: serve.spoe() needs listen= (or sockets from systemd socket activation)

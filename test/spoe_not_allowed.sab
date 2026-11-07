@@ -1,0 +1,10 @@
+# flags: --allow-net=127.0.0.1:9
+# serve.spoe() listens only where --allow-net allows, as serve.auth()
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+show(lambda: serve.spoe(lambda m: nil, listen="127.0.0.1:12345"))  # NotAllowedError
+serve.spoe({"check": lambda m: nil}, listen=fs.join(env.get("SABF_RUNTIME_DIR", "/tmp"), "spoe-na.sock"))  # NotAllowedError

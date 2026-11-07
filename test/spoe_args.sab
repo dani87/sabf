@@ -1,0 +1,20 @@
+# serve.spoe(): bad arguments, all raised before it listens
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(env["SABF_RUNTIME_DIR"], "DIR"))
+
+def handler(m): return nil
+sock = fs.join(env["SABF_RUNTIME_DIR"], "spoe-args.sock")
+show(lambda: serve.spoe())  # TypeError: takes 1 to 4 arguments
+show(lambda: serve.spoe("handler", listen=sock))  # TypeError: a function or a dict
+show(lambda: serve.spoe({}, listen=sock))  # ValueError: an empty dict
+show(lambda: serve.spoe({1: handler}, listen=sock))  # TypeError: names must be strings
+show(lambda: serve.spoe({"check": "handler"}, listen=sock))  # TypeError: must be a function
+show(lambda: serve.spoe(handler, listen=5))  # TypeError
+show(lambda: serve.spoe(handler, listen="localhost"))  # ValueError: host:port
+show(lambda: serve.spoe(handler, listen=sock, timeout=0))  # ValueError
+show(lambda: serve.spoe(handler, listen=sock, on_error="allow"))  # TypeError: no on_error
+show(lambda: serve.spoe(handler, listen="127.0.0.1:12345", mode=0o600))  # ValueError: for a unix socket
+show(lambda: serve.spoe(handler))  # ValueError: needs listen= (or systemd socket activation)

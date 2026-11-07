@@ -1,0 +1,15 @@
+# An SPOE agent for HAProxy: counts requests per client address and blocks /admin for addresses
+# outside the office network. Run it with:  sabf --allow-net=127.0.0.1:12345 agent.sab
+office = net.cidr("10.20.0.0/16")
+hits = window(1m)
+
+def check(m):
+    a = m.args
+    n = hits.add(a["ip"])
+    return {
+        "hits": n,                                                   # txn.sabf.hits
+        "blocked": a["path"].startswith("/admin") and a["ip"] not in office,
+        "limited": n > 300,
+    }
+
+serve.spoe({"check-request": check}, listen="127.0.0.1:12345")

@@ -1,0 +1,55 @@
+# needs: python3
+# serve.spoe(): an agent for HAProxy's SPOE. test/spoe/client.py plays HAProxy over a unix socket: HELLO,
+# NOTIFY with every argument type, the answers as set-var / unset-var actions, errors, protocol errors,
+# pipelining and a graceful stop.
+sock = fs.join(env["SABF_RUNTIME_DIR"], "spoe.sock")
+out = fs.join(env["SABF_RUNTIME_DIR"], "spoe.out")
+
+def client(part):
+    if fs.exists(out + ".done"): fs.rm(out + ".done")
+    run("sh", "-c", "(python3 -I test/spoe/client.py \"$0\" $PPID \"$1\" >\"$2\" 2>&1; touch \"$2.done\") </dev/null >/dev/null 2>&1 &", sock, part, out)
+
+def finish():
+    wait_for(lambda: fs.exists(out + ".done"), timeout=20s, interval=0.02, what="the client")
+    print(fs.read(out), end="")
+
+def check(m):
+    print(m.name, m.args)
+    return {"ip": m.args.get("ip"), "seen": len(m.args)}
+
+def answers(m):
+    return {"score": 42, "neg": -1, "on": true, "user": "bob", "raw": b"\x01\x02", "addr": net.ip("::1"),
+            "sess.who": "x", "req.r": 1, "res.r": 2, "proc.p": 3, "txn.t": 4, "a.b_c": 5, "gone": nil}
+
+counted = 0
+def count(m):
+    global counted
+    counted += 1
+    return {"n": counted}
+
+def loop_forever(m):
+    while true: pass
+
+handlers = {
+    "check": check,
+    "answers": answers,
+    "nothing": lambda m: nil,
+    "empty": lambda m: {},
+    "fail": lambda m: 1 // 0,
+    "float": lambda m: {"x": 1.5},
+    "badname": lambda m: {"a-b": 1},
+    "badkey": lambda m: {1: 1},
+    "list": lambda m: [1],
+    "timeout": loop_forever,
+    "count": count,
+    "large": lambda m: {"big": "x" * 400},
+}
+
+client("dict")
+print(serve.spoe(handlers, listen=sock, timeout=0.3s))  # nil
+finish()
+
+client("fn")
+serve.spoe(lambda m: {"name": m.name, "args": len(m.args), "first": m.args.get(0)}, listen=sock)
+finish()
+print(fs.exists(sock))  # false
