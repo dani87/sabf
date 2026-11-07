@@ -34,6 +34,7 @@ typedef struct {
     Token      current;
     Token      next;   // one token of lookahead, for "not in"
     int        depth;
+    int        links;           // operators in the chains being parsed (a + b + c, x.a.b, 2 ** 3 ** 4): tree depth
     int        loop_depth;      // for "'break' outside loop"
     int        function_depth;  // for "'return' outside function"
     const char *field;          // parsing an f-string field or template tag: what its end is called
@@ -89,6 +90,13 @@ static void expect(Parser *P, TokenType type, const char *what) {
 
 static void enter(Parser *P) {
     if (++P->depth > DEPTH_MAX)
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expression nested too deeply");
+}
+
+// One more operator in a chain. A chain of n operators is a tree n deep, which the resolver walks and the
+// evaluator runs recursively, so a long one would exhaust the C stack; past EVAL_DEPTH_MAX it couldn't run anyway.
+static void link(Parser *P) {
+    if (++P->links > EVAL_DEPTH_MAX)
         sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Expression nested too deeply");
 }
 
@@ -240,7 +248,8 @@ static Expr *parse_field_expression(Parser *P, const char *start, const char *en
     Parser sub;
     memset(&sub, 0, sizeof(sub));
     sub.S = P->S;
-    sub.depth = P->depth;  // nested f-strings count toward the nesting limit
+    sub.depth = P->depth;  // nested f-strings count toward the nesting limits
+    sub.links = P->links;
     sub.field = "end of f-string field";
     lexer_init(&sub.lexer, P->S, text);
     sub.lexer.line = line;
@@ -676,8 +685,9 @@ static Expr *parse_atom(Parser *P) {
 }
 
 static Expr *parse_postfix(Parser *P, Expr *left) {
-    for (;;) {
+    for (int links = 0;; ++links) {
         int line = P->current.line;
+        if (links) link(P);
         if (match(P, TOK_LBRACKET)) {
             Expr *first = NULL;
             if (!check(P, TOK_COLON)) first = parse_expression(P);
@@ -720,6 +730,7 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
             e->as.call.argc = parse_args(P, &e->as.call.args, &e->as.call.kwnames, &e->as.call.kwcount);
             left = e;
         } else {
+            P->links -= links;
             return left;
         }
     }
@@ -745,7 +756,10 @@ static Expr *parse_power(Parser *P) {
     if (!check(P, TOK_POW)) return base;
     int line = P->current.line;
     advance(P);
-    return binary(P, EXPR_BINARY, TOK_POW, line, base, parse_unary(P));  // right-assoc: 2**3**2 = 2**9
+    link(P);
+    Expr *e = binary(P, EXPR_BINARY, TOK_POW, line, base, parse_unary(P));  // right-assoc: 2**3**2 = 2**9
+    P->links--;
+    return e;
 }
 
 static Expr *parse_unary(Parser *P) {
@@ -768,12 +782,16 @@ static Expr *parse_unary(Parser *P) {
 // Parses a left-associative chain of binary operators from `ops` (TOK_EOF-terminated).
 static Expr *parse_binary_level(Parser *P, const TokenType *ops, Expr *(*operand)(Parser *)) {
     Expr *left = operand(P);
-    for (;;) {
+    for (int links = 0;; ++links) {
         int op = P->current.type, line = P->current.line;
         const TokenType *t = ops;
         while (*t != TOK_EOF && *t != (TokenType)op) t++;
-        if (*t == TOK_EOF) return left;
+        if (*t == TOK_EOF) {
+            P->links -= links;
+            return left;
+        }
         advance(P);
+        link(P);
         left = binary(P, EXPR_BINARY, op, line, left, operand(P));
     }
 }
@@ -856,21 +874,27 @@ static Expr *parse_not(Parser *P) {
 
 static Expr *parse_and(Parser *P) {
     Expr *left = parse_not(P);
-    while (check(P, TOK_AND)) {
+    int links = 0;
+    for (; check(P, TOK_AND); ++links) {
         int line = P->current.line;
         advance(P);
+        link(P);
         left = binary(P, EXPR_LOGICAL, TOK_AND, line, left, parse_not(P));
     }
+    P->links -= links;
     return left;
 }
 
 static Expr *parse_or(Parser *P) {
     Expr *left = parse_and(P);
-    while (check(P, TOK_OR)) {
+    int links = 0;
+    for (; check(P, TOK_OR); ++links) {
         int line = P->current.line;
         advance(P);
+        link(P);
         left = binary(P, EXPR_LOGICAL, TOK_OR, line, left, parse_and(P));
     }
+    P->links -= links;
     return left;
 }
 
