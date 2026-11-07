@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -415,14 +416,85 @@ Value list_copy(SabfState *S, ObjList *lst) {
     return v;
 }
 
+// n in decimal into buf (at least 21 bytes), NUL-terminated; returns the length. snprintf is slow for this
+// (most of str(n) under musl).
+int int_to_text(int64_t n, char *buf) {
+    char tmp[20];
+    uint64_t u = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+    int k = 0;
+    do {
+        tmp[k++] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    int len = 0;
+    if (n < 0) buf[len++] = '-';
+    while (k) buf[len++] = tmp[--k];
+    buf[len] = '\0';
+    return len;
+}
+
+// strtod, with Clinger's fast path first: when the significant digits fit in 2^53 and the power of ten is at
+// most 22, both are exact doubles and one multiplication or division rounds correctly. That covers most
+// numbers in logs and JSON, and musl's strtod is slow (it always takes the exact big-number route).
+double fast_strtod(const char *s, char **end) {
+#if FLT_EVAL_METHOD == 0
+    static const double pow10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                   1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const char *p = s;
+    bool negative = *p == '-';
+    if (*p == '+' || *p == '-') p++;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) return strtod(s, end);  // hex: strtod's own
+    uint64_t m = 0;
+    int digits = 0, scale = 0;
+    bool any = false;
+    for (; *p >= '0' && *p <= '9'; ++p, any = true) {
+        if (m == 0 && *p == '0') continue;
+        if (++digits > 19) return strtod(s, end);
+        m = m * 10 + (uint64_t)(*p - '0');
+    }
+    if (*p == '.') {
+        for (++p; *p >= '0' && *p <= '9'; ++p, any = true) {
+            scale--;
+            if (m == 0 && *p == '0') continue;
+            if (++digits > 19) return strtod(s, end);
+            m = m * 10 + (uint64_t)(*p - '0');
+        }
+    }
+    if (!any) return strtod(s, end);
+    if (*p == 'e' || *p == 'E') {
+        const char *q = p + 1;
+        bool down = *q == '-';
+        if (*q == '+' || *q == '-') q++;
+        if (*q >= '0' && *q <= '9') {
+            int e = 0;
+            for (; *q >= '0' && *q <= '9'; ++q) {
+                if (e > 9999) return strtod(s, end);
+                e = e * 10 + (*q - '0');
+            }
+            scale += down ? -e : e;
+            p = q;
+        }
+    }
+    if (m > (uint64_t)1 << 53 || scale < -22 || scale > 22) return strtod(s, end);
+    double d = (double)m;
+    if (m) d = scale < 0 ? d / pow10[-scale] : d * pow10[scale];
+    if (end) *end = (char *)p;
+    return negative ? -d : d;
+#else
+    return strtod(s, end);
+#endif
+}
+
 // Shortest text that reads back as exactly the same double, Python-style: 0.1, 1.4142135623730951,
 // 10.0 (always shows it's a float), 1e+16, inf, nan.
 void format_float(double d, char *buf, size_t size) {
     if (isnan(d)) { snprintf(buf, size, "nan"); return; }
     if (isinf(d)) { snprintf(buf, size, d > 0 ? "inf" : "-inf"); return; }
-    for (int precision = 15; precision <= 17; ++precision) {
+    // Any decimal of up to 15 digits survives a round trip through a normal double, so %.15g already gives the
+    // shortest text when that's 15 digits or fewer. Subnormals hold fewer digits: 5e-324, not 4.94065645841247e-324.
+    for (int precision = fabs(d) < DBL_MIN ? 1 : 15; precision <= 17; ++precision) {
         snprintf(buf, size, "%.*g", precision, d);
-        if (strtod(buf, NULL) == d) break;
+        if (fast_strtod(buf, NULL) == d) break;
     }
     if (!strpbrk(buf, ".e")) strncat(buf, ".0", size - strlen(buf) - 1);
 }
@@ -491,7 +563,7 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
     char buf[64];
     switch (v.type) {
         case VAL_INT:
-            snprintf(buf, sizeof(buf), "%" PRId64, v.as.i);
+            int_to_text(v.as.i, buf);
             append_cstr(S, buf);
             return;
         case VAL_FLOAT:

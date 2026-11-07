@@ -182,17 +182,17 @@ static Value parse_number(Parser *P) {
     }
     char buf[64];
     if ((size_t)(p - start) >= sizeof(buf)) {
-        // Long but legal: strtod needs a NUL-terminated copy, so build one in the scratch buffer.
+        // Long but legal: fast_strtod needs a NUL-terminated copy, so build one in the scratch buffer.
         scratch_reset(P->S);
         scratch_append(P->S, start, (size_t)(p - start));
         scratch_append(P->S, "", 1);
-        double d = strtod(P->S->scratch, NULL);
+        double d = fast_strtod(P->S->scratch, NULL);
         if (isinf(d)) fail_at(P, ERR_OVERFLOW, start, "number is too large for a float");
         return make_float(d);
     }
     memcpy(buf, start, (size_t)(p - start));
     buf[p - start] = '\0';
-    double d = strtod(buf, NULL);
+    double d = fast_strtod(buf, NULL);
     if (isinf(d)) fail_at(P, ERR_OVERFLOW, start, "number %s is too large for a float", buf);
     return make_float(d);
 }

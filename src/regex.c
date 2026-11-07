@@ -51,7 +51,7 @@ struct Regex {
     int32_t first_byte;     // every match starts with this byte, or -1
     int32_t bytes;
     int32_t use_start;      // matches can only start at a byte in `start`
-    int32_t pad;
+    int32_t lit_rare;       // the offset of the literal's least common byte, which searches look for
     int32_t lit_len;        // every match contains these bytes (literal_of), or 0
     int32_t lit_prefix;     // ... and starts with them
     uint8_t start[32];      // a bit per byte
@@ -677,6 +677,25 @@ static void run_end(Compiler *C) {
     C->before = true;
 }
 
+// How common a byte is in the text scripts search (logs, config, commands' output), roughly: lower is rarer.
+static int byte_rank(unsigned char c) {
+    if (c == ' ') return 9;
+    if (strchr("etaoinsr", c) && c) return 8;
+    if (c >= '0' && c <= '9') return 7;
+    if (c >= 'a' && c <= 'z') return strchr("xjqz", c) ? 5 : 6;
+    if (c && strchr(".-/:\",=_\n\t", c)) return 5;
+    if (c >= 'A' && c <= 'Z') return strchr("ETASRINO", c) ? 4 : 3;
+    if (c >= 0x80) return 2;  // UTF-8, usually 1 in 4 bytes or fewer
+    return c >= 0x20 ? 2 : 1;  // other punctuation, control characters
+}
+
+static int rarest_byte(const unsigned char *lit, int len) {
+    int best = 0;
+    for (int i = 1; i < len; ++i)
+        if (byte_rank(lit[i]) < byte_rank(lit[best])) best = i;
+    return best;
+}
+
 static void run_add(Compiler *C, uint32_t c) {
     char buf[4];
     int n = 1;
@@ -902,7 +921,6 @@ static NOINLINE void ascii_maps(Regex *re) {
 static NOINLINE void start_bytes(Regex *re) {
     re->first_byte = -1;
     re->use_start = 0;
-    re->pad = 0;
     memset(re->start, 0, sizeof(re->start));
     const Inst *prog = insts_of(re);
     int32_t *stack = malloc(sizeof(int32_t) * (size_t)re->ninst);
@@ -977,6 +995,7 @@ int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex 
             if (C.names_len) memcpy((char *)names_of(out), C.names, (size_t)C.names_len);
             out->lit_len = C.lit_len;
             out->lit_prefix = C.lit_prefix;
+            out->lit_rare = rarest_byte(C.lit, C.lit_len);
             if (C.lit_len) memcpy((char *)literal_of(out), C.lit, (size_t)C.lit_len);
             ascii_maps(out);
             start_bytes(out);  // needs the program in place
@@ -1248,7 +1267,7 @@ static int backtrack(const VM *vm, unsigned char *w, size_t start, int mode, siz
     for (;;) {
         if (mode == RE_SEARCH) {  // the Pike VM's skipping ahead
             if (re->lit_prefix && lit_len > 1) {
-                const char *hit = sabf_memmem((const char *)vm->s + p, len - p, lit, lit_len);
+                const char *hit = memmem_at((const char *)vm->s + p, len - p, lit, lit_len, (size_t)re->lit_rare);
                 if (!hit) return 0;
                 p = (size_t)((const unsigned char *)hit - vm->s);
             } else if (re->first_byte >= 0) {
@@ -1290,7 +1309,7 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
 
     const char *lit = literal_of(re);
     size_t lit_len = (size_t)re->lit_len;
-    if (lit_len && (start > len || !sabf_memmem(s + start, len - start, lit, lit_len))) return false;
+    if (lit_len && (start > len || !memmem_at(s + start, len - start, lit, lit_len, (size_t)re->lit_rare))) return false;
     if (start <= len) {
         int r = backtrack(&vm, w, start, mode, not_empty_at, (uint32_t *)fresh, caps);
         if (r >= 0) return r == 1;
@@ -1303,7 +1322,7 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
     for (;;) {
         if (!matched && (mode == RE_SEARCH || pos == start)) {
             if (clist->count == 0 && mode == RE_SEARCH && re->lit_prefix && lit_len > 1) {
-                const char *hit = sabf_memmem(s + pos, len - pos, lit, lit_len);
+                const char *hit = memmem_at(s + pos, len - pos, lit, lit_len, (size_t)re->lit_rare);
                 if (!hit) break;
                 pos = (size_t)(hit - s);
             } else if (clist->count == 0 && mode == RE_SEARCH && re->first_byte >= 0) {

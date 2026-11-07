@@ -705,6 +705,8 @@ static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
+int   int_to_text(int64_t n, char *buf);  // decimal, buf >= 21 bytes; returns the length
+double fast_strtod(const char *s, char **end);  // strtod, faster for common decimals
 void  scratch_reset(SabfState *S);
 void  scratch_append(SabfState *S, const char *s, size_t len);
 char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch

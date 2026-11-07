@@ -2074,9 +2074,14 @@ static bool equals_ignore_case(const char *a, const char *b, size_t n) {
 
 // int("42"), int(" -0x1f ", 16), int("0o755", 0): Python's rules, including _ between digits.
 // Base 0 reads the prefix like a literal, so a decimal can't have leading zeros.
-static Value int_from_text(SabfState *S, Value text, int base, int line) {
-    char what[64];
+static void SABF_NORETURN invalid_int(SabfState *S, int base, Value text, int line) {
+    char what[64];  // made only on an error: int() is called in loops
     snprintf(what, sizeof(what), "Invalid literal for int() with base %d", base);
+    invalid_text(S, what, text, line);
+}
+
+static Value int_from_text(SabfState *S, Value text, int base, int line) {
+    int given = base;
     number_text(S, text);  // trimmed, with digits from any script as ASCII
     const char *p = S->scratch, *end = p + S->scratch_len;
 
@@ -2095,7 +2100,7 @@ static Value int_from_text(SabfState *S, Value text, int base, int line) {
         base = 10;
         if (p < end && *p == '0')
             for (const char *q = p; q < end; ++q)
-                if (*q != '0' && *q != '_') invalid_text(S, what, text, line);
+                if (*q != '0' && *q != '_') invalid_int(S, given, text, line);
     }
 
     uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
@@ -2104,12 +2109,12 @@ static Value int_from_text(SabfState *S, Value text, int base, int line) {
     for (; p < end; ++p) {
         if (*p == '_' && digits > 0 && p + 1 < end && p[1] != '_') continue;
         int d = digit_value(*p);
-        if (d >= base) invalid_text(S, what, text, line);
+        if (d >= base) invalid_int(S, given, text, line);
         if (value > (limit - d) / base) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
         value = value * base + d;
         digits++;
     }
-    if (digits == 0) invalid_text(S, what, text, line);
+    if (digits == 0) invalid_int(S, given, text, line);
     if (!negative) return make_int((int64_t)value);
     return make_int(value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value);
 }
@@ -2170,7 +2175,7 @@ static Value float_from_text(SabfState *S, Value text, int line) {
     }
     *w = '\0';
     char *stop;
-    double d = w > p ? strtod(p, &stop) : 0.0;
+    double d = w > p ? fast_strtod(p, &stop) : 0.0;
     if (w == p || stop != w) invalid_text(S, what, text, line);
     return make_float(d);
 }
