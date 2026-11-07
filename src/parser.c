@@ -97,6 +97,7 @@ static Expr *new_expr(Parser *P, ExprKind kind, int line) {
     memset(e, 0, sizeof(*e));
     e->kind = kind;
     e->line = line;
+    e->fn = eval_generic;
     return e;
 }
 
@@ -921,6 +922,7 @@ static Stmt *new_stmt(Parser *P, StmtKind kind, int line) {
     memset(st, 0, sizeof(*st));
     st->kind = kind;
     st->line = line;
+    st->fn = exec_generic;
     return st;
 }
 

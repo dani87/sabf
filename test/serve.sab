@@ -39,6 +39,12 @@ def hook(r):
             while true: pass
         finally:
             return true  # a result that comes after the time limit still counts as a timeout
+    if p == "/spin":  # loops of statements that run through node functions of their own (interp.c)
+        n = 0
+        while n >= 0: n += 1
+    if p == "/count":
+        for i in range(1000000000000):
+            n = i
 
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
 print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 29 requests; the socket was removed: true

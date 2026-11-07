@@ -11,22 +11,6 @@
 #include "unicode.h"
 #include "utils.h"
 
-Value make_int(int64_t i) {
-    Value v; v.type = VAL_INT; v.as.i = i; return v;
-}
-
-Value make_float(double f) {
-    Value v; v.type = VAL_FLOAT; v.as.f = f; return v;
-}
-
-Value make_bool(int boolean) {
-    Value v; v.type = VAL_BOOL; v.as.i = boolean ? 1 : 0; return v;
-}
-
-Value make_nil(void) {
-    Value v; v.type = VAL_NIL; v.as.i = 0; return v;
-}
-
 static Value obj_value(Obj *obj) {
     Value v; v.type = obj->type; v.as.obj = obj; return v;
 }
@@ -193,14 +177,6 @@ const char *value_type_to_string(ValueType type) {
         case VAL_MODULE: return "module";
         default:         return "unknown";
     }
-}
-
-int is_number(Value v) {
-    return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL;
-}
-
-double as_float(Value v) {
-    return v.type == VAL_FLOAT ? v.as.f : (double)v.as.i;
 }
 
 int is_truthy(Value v) {

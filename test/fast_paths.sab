@@ -1,0 +1,133 @@
+# The node functions (interp.c) for common nodes, and the general paths they fall back to
+
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# int arithmetic, and what eval_binary still handles
+x = 7
+print(x + 2, x - 9, x * 3, x // 2, -x // 2, x % 3, -x % 3, x & 3, x | 8, x ^ 5)  # 9 -2 21 3 -4 1 2 3 15 2
+print(x / 2, x ** 2, x << 2, x >> 1, x + 0.5, x + true, "a" + "b", [1] + [2])  # 3.5 49 28 3 7.5 8 ab [1, 2]
+show(lambda: x // 0)  # ZeroDivisionError: Floor division by zero
+show(lambda: x % 0)  # ZeroDivisionError: Modulo by zero
+show(lambda: 9223372036854775807 + x)  # OverflowError: Integer overflow
+show(lambda: -9223372036854775808 // -1)  # OverflowError: Integer overflow
+show(lambda: x + "a")  # TypeError: Unsupported '+' between types int and string
+
+# single comparisons, as values and as conditions
+print(x < 8, x > 8, x <= 7, x >= 8, x == 7, x != 7, x in [7], x not in range(3))  # true false true false true false true true
+print(1 < x < 8, "a" < "b", 1.5 < x, x == 7.0)  # true true true true
+print("yes" if x > 3 else "no", "yes" if x > 30 else "no", "yes" if [] else "no")  # yes no no
+show(lambda: x < "a")  # TypeError: Cannot order int and string
+
+# op= on a name in the current call: ints, then anything else
+def aug():
+    n = 5
+    n += 2
+    n *= 3
+    n -= 1
+    n //= 4
+    s = "a"
+    s += "b"
+    lst = [1]
+    lst += [2]
+    f = 1
+    f /= 4
+    return [n, s, lst, f]
+print(aug())  # [5, "ab", [1, 2], 0.25]
+
+def aug_unset():
+    m += 1
+    m = 0
+show(aug_unset)  # NameError: Local variable 'm' used before it was assigned
+
+def aug_overflow():
+    big = 9223372036854775807
+    big += 1
+show(aug_overflow)  # OverflowError: Integer overflow
+
+# for: a range or a list into a name of the current call or a global, else, break, continue, return
+total = 0
+for i in range(10):
+    if i % 2 == 0:
+        continue
+    total += i
+print(total, i)  # 25 9
+for i in range(10, 0, -3):
+    print(i, end=" ")
+print()  # 10 7 4 1
+for i in range(0):
+    print("never")
+else:
+    print("empty range, else ran")  # empty range, else ran
+for i in range(5):
+    if i == 2:
+        break
+else:
+    print("never")
+print("broke at", i)  # broke at 2
+
+def first_big(xs):
+    for v in xs:
+        if v > 10:
+            return v
+    return nil
+print(first_big([3, 12, 40]), first_big(range(5)), first_big(range(8, 20)))  # 12 nil 11
+
+def loop_var_reassigned():
+    seen = []
+    for k in range(3):
+        seen = seen + [k]
+        k = 100
+    return seen
+print(loop_var_reassigned())  # [0, 1, 2]
+
+for word in ["a", "b"]:
+    pass
+print(word)  # b
+
+def outer():
+    n = nil
+    def inner():
+        nonlocal n
+        for n in range(3):  # a name in an enclosing call: the general path
+            pass
+    inner()
+    return n
+print(outer())  # 2
+
+for [a, b] in [[1, 2], [3, 4]]:  # unpacking: the general path
+    pass
+print(a, b)  # 3 4
+
+counts = {}
+for ch in "héllo":
+    counts[ch] = counts.get(ch, 0) + 1
+print(counts)  # {"h": 1, "é": 1, "l": 2, "o": 1}
+
+# while, with a comparison as the condition
+n = 0
+while n < 5:
+    n += 1
+else:
+    print("while ended at", n)  # while ended at 5
+
+# calls and recursion
+def fib(k):
+    return k if k < 2 else fib(k - 1) + fib(k - 2)
+print(fib(20))  # 6765
+
+def deep(k):
+    return 1 + deep(k + 1)
+show(lambda: deep(0))  # RecursionError: Maximum recursion depth exceeded
+
+# a global read before it's set, and a local before it's assigned
+show(lambda: later)  # NameError: Undefined variable: later
+later = 1
+
+def before():
+    print(v)
+    v = 1
+show(before)  # NameError: Local variable 'v' used before it was assigned
