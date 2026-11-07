@@ -7,3 +7,4 @@ net.tcp_check("127.0.0.1", 9, timeout=200ms)
 print(net.conntrack_drop(dport=9))  # 1
 print(net.conntrack_drop(all=true))  # 1
 print(len(net.conntrack()))  # 1: still there
+# needs: full (left out of MODULES=core builds)

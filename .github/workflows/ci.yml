@@ -64,3 +64,18 @@ jobs:
         with:
           name: sabf-linux-x86_64-static
           path: sabf
+
+  core:
+    name: Core build (MODULES=core, Alpine/musl)
+    runs-on: ubuntu-latest
+    container: alpine:3.20
+    steps:
+      - name: Install toolchain
+        run: apk add --no-cache build-base bash file
+      - uses: actions/checkout@v4
+      - name: Build & test (without fw, net's netlink functions, systemd, journal, http, serve)
+        run: make test MODULES=core CFLAGS="-Wall -Wextra -Werror -std=c99 -O2" LDFLAGS="-static -s"
+      - name: Report binary
+        run: |
+          file sabf
+          ls -l sabf

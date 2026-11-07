@@ -30,3 +30,4 @@ check(lambda: systemd.start("systemd-journald"))  # false: running
 check(lambda: systemd.enable("systemd-journald"))  # ValueError: static
 check(lambda: systemd.start("nope"))  # CommandError
 run("rm", "/etc/systemd/system/sabf-dry.service", readonly=true)
+# needs: full (left out of MODULES=core builds)

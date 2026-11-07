@@ -58,3 +58,4 @@ try:
     journal.read(match={"FAIL": "1"})
 except CommandError as e:
     print(e)
+# needs: full (left out of MODULES=core builds)

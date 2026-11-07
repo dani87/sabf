@@ -89,3 +89,4 @@ try:
     fw.apply([legacy], takeover=true)
 except ValueError as e:
     print(e)
+# needs: full (left out of MODULES=core builds)

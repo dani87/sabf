@@ -81,3 +81,4 @@ print(net.route_del("::/0", link="d0"))  # true
 for r in routes(): print(r)
 check(lambda: net.route_add("10.5.0.0/16", gateway="192.168.9.1"))  # ValueError: can't be reached
 check(lambda: net.route_add("10.5.0.0/16", gateway="192.168.9.1", link="d0"))  # OSError: Network is unreachable
+# needs: full (left out of MODULES=core builds)

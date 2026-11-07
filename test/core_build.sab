@@ -1,0 +1,32 @@
+# needs: core
+# A `make MODULES=core` build leaves out fw, net's netlink functions, systemd, journal, http and serve. Their names
+# stay, and using one is an ImportError that says why; everything else works as usual.
+import http
+from net import ip
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+check(lambda: fw.apply([]))  # ImportError: fw isn't in this build of sabf (built with MODULES=core)
+check(lambda: http.get("https://example.com", timeout=5s))  # ImportError: http isn't in this build of sabf (built with MODULES=core)
+check(lambda: systemd.unit("sshd"))  # ImportError: systemd isn't in this build of sabf (built with MODULES=core)
+check(lambda: journal.read)  # ImportError: journal isn't in this build of sabf (built with MODULES=core)
+check(lambda: serve.auth(lambda r: true))  # ImportError: serve isn't in this build of sabf (built with MODULES=core)
+check(lambda: net.links())  # ImportError: net.links isn't in this build of sabf (built with MODULES=core)
+check(lambda: net.link_set("eth0", up=true))  # ImportError: net.link_set isn't in this build of sabf (built with MODULES=core)
+check(lambda: net.nonsense)  # AttributeError: net has no member 'nonsense'
+print(ip("10.0.0.1").is_private, net.cidr("10.0.0.0/8").size, net.tcp_check("127.0.0.1", 1, timeout=1s))  # true 16777216 false
+
+# The CLI's --confirm and --rollback use fw.confirm() and net.confirm()
+r = run("./sabf", "--confirm", check=false)
+print(r.code, r.err.strip())  # 1 ImportError: fw isn't in this build of sabf (built with MODULES=core) on line 2
+
+# from ... import checks the name before anything runs
+path = run("mktemp").out.strip()
+fs.write(path, "print(1)\nfrom systemd import unit\n")
+r = run("./sabf", path, check=false)
+fs.rm(path)
+print(r.out, r.err.strip())  # ImportError: systemd isn't in this build of sabf (built with MODULES=core) on line 2

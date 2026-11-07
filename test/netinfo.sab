@@ -97,3 +97,4 @@ listening = net.sockets(state="listen", processes=true)[0]
 print(listening["process"], listening["pid"] > 0, listening["inode"] > 0, listening["send_q"])  # python3 true true 5
 print("pid" in net.sockets(state="listen")[0])  # false: only with processes=true
 run("kill", str(listening["pid"]))
+# needs: full (left out of MODULES=core builds)

@@ -53,3 +53,4 @@ client("fn")
 serve.spoe(lambda m: {"name": m.name, "args": len(m.args), "first": m.args.get(0)}, listen=sock)
 finish()
 print(fs.exists(sock))  # false
+# needs: full (left out of MODULES=core builds)

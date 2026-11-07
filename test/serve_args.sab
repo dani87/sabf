@@ -35,3 +35,4 @@ try:
 except OSError as e:
     print(e.kind.name, str(e).startswith("serve.auth(): can't resolve \"no-such-host.invalid\""))  # OSError true
 print(fs.read(sock))  # not a socket
+# needs: full (left out of MODULES=core builds)

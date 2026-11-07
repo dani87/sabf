@@ -4,3 +4,4 @@
 print([l["name"] for l in net.links()])  # ["lo"]
 print(net.sockets())  # []
 run("true")  # NotAllowedError
+# needs: full (left out of MODULES=core builds)

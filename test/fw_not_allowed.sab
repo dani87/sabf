@@ -3,3 +3,4 @@
 fw.apply([fw.table("filter", []), fw.table("filter", [], family="ip6"), fw.table("nat", [], family="ip")])
 print("allowed")  # allowed
 fw.apply([fw.table("nat", [])])  # inet nat isn't allowed
+# needs: full (left out of MODULES=core builds)

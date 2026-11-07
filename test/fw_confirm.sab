@@ -77,3 +77,4 @@ print(fw.apply([fw.table("fresh", [fw.chain("c")])], mode="ruleset", confirm=60s
 print(live())
 print(fw.rollback())  # true
 print(live() == before)  # true
+# needs: full (left out of MODULES=core builds)

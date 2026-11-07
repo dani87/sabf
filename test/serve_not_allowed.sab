@@ -10,3 +10,4 @@ def hook(r): return true
 show(lambda: serve.auth(hook, listen="127.0.0.1:10"))  # NotAllowedError
 show(lambda: serve.auth(hook, listen="localhost:9"))  # NotAllowedError
 serve.auth(hook, listen=fs.join(env.get("SABF_RUNTIME_DIR", "/tmp"), "na.sock"))  # NotAllowedError
+# needs: full (left out of MODULES=core builds)

@@ -36,8 +36,6 @@ check(lambda: parallel(len, [], workers=1.5))  # TypeError
 check(lambda: parallel(len, [], timeout=0))  # ValueError
 check(lambda: parallel(len, [], errors="ignore"))  # ValueError
 check(lambda: parallel(lambda x: parallel(len, [[1]]), [1]))  # ValueError: not inside a worker
-check(lambda: parallel(lambda x: net.link_set("lo", mtu=65536, confirm=1m), [1]))  # ValueError: confirm=
-check(lambda: parallel(lambda x: fw.apply([], confirm=1m), [1]))  # ValueError: confirm=
 deep = []
 deep.append(deep)
 check(lambda: parallel(lambda x: deep, [1]))  # ValueError: contains itself

@@ -400,6 +400,7 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         }
         return SABF_OK;
     }
+#ifndef SABF_CORE  // without systemd, the items are never checked
     if (what == GUARD_SYSTEMD) {  // a unit name, as systemd takes it ("nginx" is nginx.service)
         char unit[256];
         const char *bad = systemd_unit_name(item, false, unit);
@@ -413,6 +414,7 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         }
         return SABF_OK;
     }
+#endif
     if (what == GUARD_NETCFG) {  // a link name, as the kernel takes it
         size_t n = strlen(item);
         if (n == 0 || n > 15 || strpbrk(item, "/: \t\n\r\v\f") || strcmp(item, ".") == 0 || strcmp(item, "..") == 0) {

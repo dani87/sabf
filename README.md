@@ -53,7 +53,7 @@ install -m 755 sabf-linux-x86_64 /usr/local/bin/sabf
 sabf --version
 ```
 
-To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`.
+To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary about half the size (about 465 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build.
 
 ---
 

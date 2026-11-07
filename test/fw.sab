@@ -143,3 +143,6 @@ check(lambda: fw.ban("filter", "a", "10.0.0.1", timeout=-1))
 check(lambda: fw.ban("filter", "a"))
 check(lambda: fw.unban("filter", "a", "10.0.0.1", timeout=1))
 check(lambda: fw.bans(1, "a"))
+# confirm= can't wait for a confirmation from inside a parallel() worker
+check(lambda: parallel(lambda x: fw.apply([], confirm=1m), [1]))  # ValueError: confirm=
+# needs: full (left out of MODULES=core builds)

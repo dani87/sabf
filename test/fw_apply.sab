@@ -104,3 +104,4 @@ print(repr(live()))  # ""
 many = fw.set("many", [net.ip("10.0.0.0") + i * 2 for i in range(20000)])
 fw.apply([fw.table("big", [many, fw.chain("in", hook="input", rules=[fw.drop(src=many)])])])
 print(len(re.findall(r"10\.\d+\.\d+\.\d+", run("nft", "list set inet big many").out)))  # 20000
+# needs: full (left out of MODULES=core builds)

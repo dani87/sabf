@@ -71,3 +71,4 @@ print(fw.list("filter")["sets"])  # []
 print(fw.rollback())  # true
 print(bans("banned"))  # [[203.0.113.8, 7200, true], [203.0.113.10, 1800, true]]
 print(bans("nets"))  # [[10.0.0.1, 90, true]]
+# needs: full (left out of MODULES=core builds)

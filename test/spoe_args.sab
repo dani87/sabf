@@ -18,3 +18,4 @@ show(lambda: serve.spoe(handler, listen=sock, timeout=0))  # ValueError
 show(lambda: serve.spoe(handler, listen=sock, on_error="allow"))  # TypeError: no on_error
 show(lambda: serve.spoe(handler, listen="127.0.0.1:12345", mode=0o600))  # ValueError: for a unix socket
 show(lambda: serve.spoe(handler))  # ValueError: needs listen= (or systemd socket activation)
+# needs: full (left out of MODULES=core builds)
