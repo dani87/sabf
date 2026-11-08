@@ -1182,7 +1182,14 @@ static Value format_float_spec(SabfState *S, double x, const FormatSpec *f, char
     if (type == 0 && precision < 0) {  // the shortest text that reads back exactly, as str() does
         char buf[64];
         format_float(a, buf, sizeof(buf));
-        scratch_append(S, buf, strlen(buf));
+        char *e = strchr(buf, 'e');
+        if (f->alternate && e && !strchr(buf, '.')) {  // '#' keeps the point: 1.e-05, as Python
+            scratch_append(S, buf, (size_t)(e - buf));
+            scratch_append(S, ".", 1);
+            scratch_append(S, e, strlen(e));
+        } else {
+            scratch_append(S, buf, strlen(buf));
+        }
     } else if (type == 0 && isfinite(a)) {
         // A precision but no type: like 'g' with that many digits, except that the exponent form
         // starts one digit earlier and fixed notation keeps a digit after the point (Python's rule).
