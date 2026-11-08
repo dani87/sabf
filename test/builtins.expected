@@ -47,3 +47,7 @@ TypeError: abs() needs a number, not string
 TypeError: Cannot order string and int
 TypeError: Cannot order string and int
 TypeError: enumerate() start must be an int, not float
+true false true true
+true false true true
+[[1, "y", 0], [1, "z"], [2, "a"], [2, "b"]]
+Cannot order string and int
