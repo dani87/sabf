@@ -106,6 +106,7 @@ static void scan_string_body(Lexer *L, char quote, bool triple, bool fstring, bo
             }
             L->p++;
             if (*L->p == '\0') unterminated(L, triple, line);
+            if (*L->p == '\r' && L->p[1] == '\n') L->p++;  // backslash-CRLF continues the line, as backslash-LF
             if (*L->p == '\n') L->line++;
         } else if (fstring && c == '{') {
             if (L->p[1] == '{') {
