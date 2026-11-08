@@ -323,7 +323,7 @@ static Value m_splitlines(Call *c) {
     bool keepends = c->argc > 0 && is_truthy(c->args[0]);
     push(c->S, new_list(c->S, 0));
     const char *p = start_of(c), *end = end_of(c);
-    bool ascii = c->s->length == c->s->len;  // bytes or ASCII text: a byte is a character
+    bool ascii = FAST(c->s->length == c->s->len);  // bytes or ASCII text: a byte is a character
     while (p < end) {
         const char *line = p, *eol = NULL, *next = end;
         while (p < end) {
@@ -576,7 +576,7 @@ static void ascii_case(char *out, const char *in, size_t n, bool upper) {
 
 static Value change_case(Call *c, bool upper) {
     SabfState *S = c->S;
-    if (c->s->length == c->s->len) {  // bytes or ASCII text: one byte each way
+    if (FAST(c->s->length == c->s->len)) {  // bytes or ASCII text: one byte each way
         ObjString *out = new_string(S, c->self.type, c->s->len, c->s->len);
         ascii_case(out->chars, c->s->chars, c->s->len, upper);
         return string_value(out);
@@ -951,7 +951,7 @@ static bool number_space(uint32_t cp) {
 void number_text(SabfState *S, Value text) {
     ObjString *s = AS_STRING(text);
     const char *p = s->chars, *end = p + s->len;
-    if (s->length == s->len) {  // ASCII: only trimming to do
+    if (FAST(s->length == s->len)) {  // ASCII: only trimming to do
         while (p < end && number_space((unsigned char)*p)) p++;
         while (end > p && number_space((unsigned char)end[-1])) end--;
         scratch_reset(S);

@@ -147,7 +147,7 @@ static Value parse_key(Parser *P) {
     if (q >= limit || *q != '"') return parse_string(P);
     size_t n = (size_t)(q - text);
     ObjString **slot = &P->keys[(h ^ (uint32_t)n) & (KEY_MEMO - 1)];
-    if (*slot && (*slot)->len == n && bytes_equal((*slot)->chars, text, n)) {
+    if (FAST(*slot && (*slot)->len == n && bytes_equal((*slot)->chars, text, n))) {
         P->p = q + 1;
         return string_value(*slot);
     }

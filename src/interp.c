@@ -280,12 +280,12 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         ObjList *a = AS_LIST(left), *b = AS_LIST(right);
         for (int i = 0; i < a->count && i < b->count; ++i) {
             Value x = a->items[i], y = b->items[i];
-            if (x.type == VAL_INT && y.type == VAL_INT) {  // the common items in one step: equal, or the order
+            if (FAST(x.type == VAL_INT && y.type == VAL_INT)) {  // the common items in one step: equal, or the order
                 if (x.as.i == y.as.i) continue;
                 c = x.as.i < y.as.i ? -1 : 1;
                 goto ordered;
             }
-            if (x.type == VAL_STRING && y.type == VAL_STRING) {
+            if (FAST(x.type == VAL_STRING && y.type == VAL_STRING)) {
                 ObjString *p = AS_STRING(x), *q = AS_STRING(y);
                 c = bytes_compare(p->chars, q->chars, p->len < q->len ? p->len : q->len);
                 if (c == 0) c = (p->len > q->len) - (p->len < q->len);
@@ -796,7 +796,7 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
 
     // A new environment, its slots VAL_UNDEF. One from a finished call of a function without a def or lambda
     // inside: nothing can hold on to those once the call returns.
-    bool reuse = !decl->inner && decl->local_count <= SPARE_ENV_SLOTS;
+    bool reuse = FAST(!decl->inner && decl->local_count <= SPARE_ENV_SLOTS);
     ObjEnv *env = reuse ? S->spare_envs[decl->local_count] : NULL;
     if (env) {
         S->spare_envs[decl->local_count] = env->parent;
@@ -918,7 +918,7 @@ static Value eval_fstring(SabfState *S, Expr *e) {
         if (part->time_only)
             sabf_raise(S, ERR_VALUE, part->value->line, "Format spec '%s' is for times, not %s", part->spec_text,
                        part->conversion ? "string" : value_type_to_string(v.type));
-        if (plain_field(part, v)) continue;
+        if (FAST(plain_field(part, v))) continue;
         if (part->conversion == 'r') {
             scratch_reset(S);
             format_value(S, v, true);
@@ -1269,8 +1269,9 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
     Expr *target = st->as.for_.target;
     Value iterable = eval(S, st->as.for_.iterable);
     push(S, iterable);
-    ObjEnv *env = target->kind == EXPR_LOCAL && target->as.var.depth == 0 ? S->frames[S->frame_count - 1] : NULL;
-    bool global = target->kind == EXPR_GLOBAL;
+    bool local0 = FAST(target->kind == EXPR_LOCAL && target->as.var.depth == 0);
+    ObjEnv *env = local0 ? S->frames[S->frame_count - 1] : NULL;
+    bool global = FAST(target->kind == EXPR_GLOBAL);
     int slot = env ? target->as.var.index : global ? target->as.var.slot : -1;
     ExecStatus result = EXEC_NORMAL;
     if (iterable.type == VAL_RANGE && (env || global)) {
@@ -1713,7 +1714,7 @@ static Value ev_binary(SabfState *S, Expr *e) {
     depth_in(S, e);
     int op = e->as.binary.op;
     Value left = eval(S, e->as.binary.left), result;
-    if (left.type == VAL_INT) {  // nothing to root while the right side runs
+    if (FAST(left.type == VAL_INT)) {  // nothing to root while the right side runs
         Value right = eval(S, e->as.binary.right);
         if (right.type != VAL_INT || !int_op(S, op, left.as.i, right.as.i, e->line, &result))
             result = rooted_binary(S, op, left, right, e->line);
@@ -1771,10 +1772,10 @@ static Value ev_not(SabfState *S, Expr *e);
 static bool test_logical(SabfState *S, Expr *e);
 
 static inline bool test(SabfState *S, Expr *e) {
-    if (e->fn == ev_compare) return compare_test(S, e);
-    if (e->fn == ev_logical || e->fn == ev_not) return test_logical(S, e);
+    if (FAST(e->fn == ev_compare)) return compare_test(S, e);
+    if (FAST(e->fn == ev_logical || e->fn == ev_not)) return test_logical(S, e);
     Value v = eval(S, e);
-    if (v.type == VAL_BOOL || v.type == VAL_INT) return v.as.i != 0;
+    if (FAST(v.type == VAL_BOOL || v.type == VAL_INT)) return v.as.i != 0;
     return is_truthy(v);
 }
 
@@ -1802,7 +1803,7 @@ static Value ev_call(SabfState *S, Expr *e) {
     push(S, eval(S, e->as.call.callee));
     int argc = e->as.call.argc, kwcount = e->as.call.kwcount;
     Value *args = eval_args(S, e->as.call.args, argc + kwcount), result;
-    if (args[-1].type == VAL_FUNCTION) {
+    if (FAST(args[-1].type == VAL_FUNCTION)) {
         ObjFunction *fn = AS_FUNCTION(args[-1]);
         result = call_function(S, fn, args, argc, e->as.call.kwnames, kwcount,
                                kwcount ? keyword_indexes(S, e, fn) : NULL, e->line);
@@ -1829,7 +1830,7 @@ static Value ev_logical(SabfState *S, Expr *e) {
     // As in Python, the result is the operand that decided it: "" or "default" is "default"
     depth_in(S, e);
     Value v = eval(S, e->as.binary.left);
-    bool truthy = v.type == VAL_BOOL ? v.as.i != 0 : is_truthy(v);
+    bool truthy = FAST(v.type == VAL_BOOL) ? v.as.i != 0 : is_truthy(v);
     if (e->as.binary.op == TOK_AND ? truthy : !truthy) v = eval(S, e->as.binary.right);
     S->depth--;
     return v;
@@ -1845,7 +1846,7 @@ static Value ev_not(SabfState *S, Expr *e) {
 static Value ev_unary(SabfState *S, Expr *e) {  // - + ~
     depth_in(S, e);
     Value v = eval(S, e->as.unary.operand);
-    if (e->as.unary.op == TOK_MINUS && v.type == VAL_INT && v.as.i != INT64_MIN) v.as.i = -v.as.i;
+    if (FAST(e->as.unary.op == TOK_MINUS && v.type == VAL_INT && v.as.i != INT64_MIN)) v.as.i = -v.as.i;
     else v = eval_unary(S, e->as.unary.op, v, e->line);
     S->depth--;
     return v;
@@ -1855,7 +1856,7 @@ static Value ev_index(SabfState *S, Expr *e) {
     depth_in(S, e);
     push(S, eval(S, e->as.index.object));
     Value object = S->stack[S->sp - 1], index = eval(S, e->as.index.index), result;
-    if (object.type == VAL_LIST && index.type == VAL_INT) {
+    if (FAST(object.type == VAL_LIST && index.type == VAL_INT)) {
         result = list_get(S, AS_LIST(object), index.as.i, e->line);
     } else {
         push(S, index);
@@ -1884,7 +1885,7 @@ static Value ev_method(SabfState *S, Expr *e) {
     Value target = args[-1], result;
     if (target.type + 1 != e->as.method.cache_type) {  // find the method by name, and keep its index if any
         int index = method_index(target, e->as.method.name);
-        if (index < 0) {
+        if (!FAST(index >= 0)) {
             result = call_method(S, target, e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
                                  e->as.method.kwcount, e->line);
             goto done;
@@ -1944,10 +1945,10 @@ Value eval_generic(SabfState *S, Expr *e) {
         case EXPR_NIL:     fn = ev_nil; break;
         case EXPR_STRING:
         case EXPR_BYTES:   fn = ev_literal; break;
-        case EXPR_LOCAL:   fn = e->as.var.depth == 0 ? ev_local0 : ev_local; break;
+        case EXPR_LOCAL:   fn = FAST(e->as.var.depth == 0) ? ev_local0 : ev_local; break;
         case EXPR_GLOBAL:  fn = ev_global; break;
         case EXPR_BINARY:  fn = ev_binary; break;
-        case EXPR_COMPARE: if (e->as.compare.count == 2) fn = ev_compare; break;
+        case EXPR_COMPARE: if (FAST(e->as.compare.count == 2)) fn = ev_compare; break;
         case EXPR_TERNARY: fn = ev_ternary; break;
         case EXPR_CALL:    fn = ev_call; break;
         case EXPR_LOGICAL: fn = ev_logical; break;
@@ -2065,13 +2066,13 @@ ExecStatus exec_generic(SabfState *S, Stmt *st) {
     switch (st->kind) {
         case STMT_EXPR: fn = st_expr; break;
         case STMT_ASSIGN:
-            if (current_name(st->as.assign.target)) fn = st_assign_local;
-            else if (st->as.assign.target->kind == EXPR_GLOBAL) fn = st_assign_global;
+            if (FAST(current_name(st->as.assign.target))) fn = st_assign_local;
+            else if (FAST(st->as.assign.target->kind == EXPR_GLOBAL)) fn = st_assign_global;
             else fn = st_assign;
             break;
         case STMT_AUGASSIGN:
-            if (current_name(st->as.assign.target)) fn = st_augassign_local;
-            else if (st->as.assign.target->kind == EXPR_LOCAL || st->as.assign.target->kind == EXPR_GLOBAL)
+            if (FAST(current_name(st->as.assign.target))) fn = st_augassign_local;
+            else if (FAST(st->as.assign.target->kind == EXPR_LOCAL || st->as.assign.target->kind == EXPR_GLOBAL))
                 fn = st_augassign_name;
             break;
         case STMT_IF:     fn = st_if; break;

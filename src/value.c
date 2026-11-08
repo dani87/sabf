@@ -525,7 +525,7 @@ double fast_strtod(const char *s, char **end) {
             p = q;
         }
     }
-    if (m > (uint64_t)1 << 53 || scale < -22 || scale > 22) return strtod(s, end);
+    if (!FAST(m <= (uint64_t)1 << 53 && scale >= -22 && scale <= 22)) return strtod(s, end);
     double d = (double)m;
     if (m) d = scale < 0 ? d / pow10[-scale] : d * pow10[scale];
     if (end) *end = (char *)p;
