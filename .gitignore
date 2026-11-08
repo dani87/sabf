@@ -54,3 +54,4 @@ dkms.conf
 sabf
 api_test
 build/
+fuzz-out/
