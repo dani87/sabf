@@ -54,3 +54,8 @@ for f in [lambda: net.ip("1.2." + "3"), lambda: net.ip("01.2" + ".3.4"), lambda:
         f()
     except Error as e:
         print(e.kind.name + ":", e)
+
+try:
+    list(net.cidr("0.0.0.0/2"))
+except MemoryError as e:
+    print(e)  # Out of memory: network too large for a list

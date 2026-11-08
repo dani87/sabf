@@ -88,3 +88,33 @@ try:
     raise PermissionError("no access")
 except OSError as e:
     print(e.kind, e)                            # PermissionError no access
+
+# raise needs an error or a kind, except needs a kind, and a bare raise needs an error being handled
+def raise_kind():
+    raise ValueError
+def raise_int():
+    raise 5
+def raise_bare():
+    raise
+def except_int():
+    try:
+        raise ValueError("x")
+    except 5:
+        pass
+for f in [raise_kind, raise_int, raise_bare, except_int]:
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+# ValueError:
+# TypeError: raise needs an error, such as raise ValueError("...")
+# Error: 'raise' with no error is only allowed inside 'except'
+# TypeError: except needs an error kind, such as ValueError
+
+# Deep expressions count toward the recursion limit as calls do
+def deep(n):
+    return - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - deep(n + 1)  # 100 nested operators per call
+try:
+    deep(0)
+except RecursionError as e:
+    print(e)                                    # Maximum recursion depth exceeded

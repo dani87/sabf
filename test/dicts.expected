@@ -43,3 +43,5 @@ TypeError Dict item 1 must be a [key, value] list, not int
 ValueError Dict item 1 has 1 item; a [key, value] pair needs 2
 {"name": "loop", "self": {...}}
 {nan: 3} 3 true 1
+Can't make a dict from an int
+Can't make a dict from an error kind

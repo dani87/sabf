@@ -16,6 +16,10 @@ greet.set_greeting("hi")
 print(greet.greeting, g)                         # hi hello
 print(hello("c"))                                # hi, c (4)
 print(greet.squares, greet.adder(1))             # [0, 1, 4, 9] 9: 1 + 4 + count
+try:
+    greet.made_later
+except AttributeError as e:
+    print(e)                                     # module 'modules.greet' has no attribute 'made_later' (not set yet)
 greet.later()
 print(greet.made_later)                          # 2: `global` in a module function is the module's
 step = greet.counter()
@@ -50,7 +54,7 @@ except ValueError as e:
 try:
     int("x")
 except ValueError as e:
-    print(e.line, e.file)                        # 51 nil
+    print(e.line, e.file)                        # 55 nil
 
 real_print = print
 def print(x):

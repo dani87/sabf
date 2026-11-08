@@ -52,6 +52,10 @@ for e in s:
         break
 s.close()
 print(s.closed, list(s))  # true []
+try:
+    s + 1
+except TypeError as e:
+    print(e)  # Unsupported '+' between types stream and int
 
 # journalctl failing is a CommandError with the last line it wrote
 try:

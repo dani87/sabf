@@ -1,0 +1,52 @@
+SyntaxError: '(' was never closed on line 1
+SyntaxError: Expected an indented block but found end of file on line 1
+SyntaxError: Unexpected indent on line 2
+SyntaxError: Expected an indented block but found 'print' on line 2
+SyntaxError: Expected end of line but found string on line 1
+SyntaxError: Expected end of line but found bytes on line 1
+SyntaxError: Expected end of line but found f-string on line 1
+SyntaxError: Too many nested brackets on line 1
+SyntaxError: Expression nested too deeply on line 1
+SyntaxError: 'class' is not supported yet on line 1
+ab
+ab 2
+A1é
+SyntaxError: Octal escapes aren't supported; use '\x' (a lone '\0' is NUL) on line 1
+SyntaxError: '\u' escapes aren't allowed in bytes; use '\x' on line 1
+SyntaxError: '\x' escape needs 2 hex digits on line 1
+SyntaxError: Invalid character U+D800 in escape on line 1
+SyntaxError: Invalid escape '\d'; write '\\d' for a backslash, or use a raw string r"..." on line 1
+SyntaxError: Invalid escape after '\'; write '\\' for a backslash on line 1
+1.0
+SyntaxError: Number too large: '99999999999999999999KB' on line 1
+SyntaxError: Leading zeros are not allowed in numbers; use 0o for octal (0o755) on line 1
+SyntaxError: Leading zeros are not allowed in numbers; use 0o for octal (0o755) on line 1
+SyntaxError: Module name too long (more than 200 characters) on line 1
+SyntaxError: Cannot delete this expression on line 1
+SyntaxError: Cannot assign to this expression on line 1
+SyntaxError: Cannot assign to this expression on line 1
+SyntaxError: Duplicate parameter 'a' on line 1
+SyntaxError: Parameter 'b' without a default follows one with a default on line 1
+SyntaxError: A bare 'except:' must be the last one on line 5
+SyntaxError: 'try' needs at least one 'except' or a 'finally' on line 1
+SyntaxError: Sets aren't supported; use a list comprehension, like [x for x in xs] on line 1
+SyntaxError: The script isn't valid UTF-8 on line 2
+SyntaxError: The script is too long (more than 1048575 lines) on line 1
+SyntaxError: Unterminated string literal on line 1
+SyntaxError: Unterminated triple-quoted string on line 1
+SyntaxError: A single '}' isn't allowed in an f-string; write '}}' on line 1
+SyntaxError: ']' doesn't match '(' in f-string field on line 1
+SyntaxError: f-string conversion '!a' isn't supported; use '!r' on line 1
+SyntaxError: f-string conversion must be '!r' or '!s' on line 1
+SyntaxError: Expected ':' or '}' after '!r' in f-string on line 1
+SyntaxError: Nested fields in f-string format specs aren't supported on line 1
+SyntaxError: f-string field is missing its '}' on line 1
+SyntaxError: f-string field is missing its '}' on line 1
+SyntaxError: Too many indentation levels on line 101
+SyntaxError: Unindent does not match any outer indentation level on line 3
+SyntaxError: Unexpected character '$' on line 1
+SyntaxError: Unexpected character '€' (U+20AC) on line 1
+SyntaxError: Unexpected byte 0x01 on line 1
+SyntaxError: 'x' is declared both global and nonlocal on line 3
+SyntaxError: 'nonlocal' is only allowed inside a function on line 1
+SyntaxError: Parameter 'a' can't also be global or nonlocal on line 1

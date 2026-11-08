@@ -51,3 +51,15 @@ true false true true
 true false true true
 [[1, "y", 0], [1, "z"], [2, "a"], [2, "b"]]
 Cannot order string and int
+Integer overflow
+0
+Integer overflow
+Integer overflow
+wait_for() timeout must be a number of seconds, not string
+exit() takes an int or a string
+Unsupported '+' between types range and int
+Unsupported '+' between types error kind and int
+Unsupported '+' between types namespace and int
+Unsupported '+' between types pattern and int
+Unsupported '+' between types match and int
+Unsupported '+' between types file and int

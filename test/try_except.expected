@@ -13,3 +13,8 @@ Maximum recursion depth exceeded
 [TypeError, ValueError] ValueError
 MemoryError
 PermissionError no access
+ValueError: 
+TypeError: raise needs an error, such as raise ValueError("...")
+Error: 'raise' with no error is only allowed inside 'except'
+TypeError: except needs an error kind, such as ValueError
+Maximum recursion depth exceeded

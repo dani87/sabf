@@ -28,4 +28,5 @@ true
 ["bind() to 0.0.0.0:80 failed (98: Address already in use)"]
 ["... --follow --cursor=c2", "bind() to 0.0.0.0:80 failed (98: Address already in use)"]
 true []
+Unsupported '+' between types stream and int
 journal.read(): journalctl: Failed to add match 'FAIL=1': Invalid argument

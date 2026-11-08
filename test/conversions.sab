@@ -81,3 +81,8 @@ for t in ["\x1c42", "42\x1f", "\x1d1.5", "é\x1e1"]:
         print(float(t) if "." in t else int(t))
     except ValueError as e:
         print(e)  # Invalid literal for int() with base 10 / Could not convert string to float (shown with the text)
+
+try:
+    int(ValueError)
+except TypeError as e:
+    print(e)  # int() can't convert an error kind

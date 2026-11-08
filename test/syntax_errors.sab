@@ -1,0 +1,75 @@
+# Each script below fails to parse, so it runs nothing and sabf prints only the SyntaxError
+def check(src):
+    path = run("mktemp").out.strip()
+    fs.write(path, src)
+    r = run("./sabf", path, check=false)
+    fs.rm(path)
+    return (r.out + r.err).strip()
+
+# What the parser says it found instead
+print(check("x = (1,"))  # '(' was never closed on line 1
+print(check("if 1:"))  # Expected an indented block but found end of file on line 1
+print(check("x = 1\n    y = 2"))  # Unexpected indent on line 2
+print(check("if x:\nprint(1)"))  # Expected an indented block but found 'print' on line 2
+print(check("x = 1 'a'"))  # Expected end of line but found string on line 1
+print(check("x = 1 b'a'"))  # Expected end of line but found bytes on line 1
+print(check("x = 1 f'a'"))  # Expected end of line but found f-string on line 1
+print(check("x = " + "(" * 3001 + "1" + ")" * 3001))  # Too many nested brackets on line 1
+print(check("x = " + "-" * 3001 + "1"))  # Expression nested too deeply on line 1
+print(check("x = class"))  # 'class' is not supported yet on line 1
+
+# Escapes in literals
+print(check("x = \"\"\"a\\\r\nb\"\"\"\nprint(x)"))  # ab
+print(check("x = 'a\\\r\nb'\r\nprint(x, len(r'\\\r\n'))"))  # ab 2
+print(check(r"print(f'\x41{1}\u00e9')"))  # A1é
+print(check(r"x = '\01'"))  # Octal escapes aren't supported; use '\x' (a lone '\0' is NUL) on line 1
+print(check(r"x = b'\u0041'"))  # '\u' escapes aren't allowed in bytes; use '\x' on line 1
+print(check(r"x = '\x4'"))  # '\x' escape needs 2 hex digits on line 1
+print(check(r"x = '\ud800'"))  # Invalid character U+D800 in escape on line 1
+print(check(r"x = '\d'"))  # Invalid escape '\d'; write '\\d' for a backslash, or use a raw string r"..." on line 1
+print(check("x = '\\é'"))  # Invalid escape after '\'; write '\\' for a backslash on line 1
+
+# Numbers
+print(check("print(1." + "0" * 130 + "1)"))  # 1.0
+print(check("x = 99999999999999999999KB"))  # Number too large: '99999999999999999999KB' on line 1
+print(check("x = 0755"))  # Leading zeros are not allowed in numbers; use 0o for octal (0o755) on line 1
+print(check("x = 07s"))  # Leading zeros are not allowed in numbers; use 0o for octal (0o755) on line 1
+
+# Statements
+print(check("import " + "a" * 300))  # Module name too long (more than 200 characters) on line 1
+print(check("del 1"))  # Cannot delete this expression on line 1
+print(check("1 = 2"))  # Cannot assign to this expression on line 1
+print(check("1 += 2"))  # Cannot assign to this expression on line 1
+print(check("def f(a, a): pass"))  # Duplicate parameter 'a' on line 1
+print(check("def f(a=1, b): pass"))  # Parameter 'b' without a default follows one with a default on line 1
+print(check("try:\n    pass\nexcept:\n    pass\nexcept ValueError:\n    pass"))  # A bare 'except:' must be the last one on line 5
+print(check("try:\n    pass\nprint(1)"))  # 'try' needs at least one 'except' or a 'finally' on line 1
+print(check("x = {1 for y in z}"))  # Sets aren't supported; use a list comprehension, like [x for x in xs] on line 1
+
+# The whole file
+print(check(b"x = 1\n\xff\n"))  # The script isn't valid UTF-8 on line 2
+print(check("\n" * 1048576 + "x = 1"))  # The script is too long (more than 1048575 lines) on line 1
+
+# Strings and f-strings
+print(check("x = 'abc"))  # Unterminated string literal on line 1
+print(check("x = '''abc"))  # Unterminated triple-quoted string on line 1
+print(check("x = f'a}b'"))  # A single '}' isn't allowed in an f-string; write '}}' on line 1
+print(check("x = f'{(1]}'"))  # ']' doesn't match '(' in f-string field on line 1
+print(check("x = f'{1!a}'"))  # f-string conversion '!a' isn't supported; use '!r' on line 1
+print(check("x = f'{1!z}'"))  # f-string conversion must be '!r' or '!s' on line 1
+print(check("x = f'{1!r x}'"))  # Expected ':' or '}' after '!r' in f-string on line 1
+print(check("x = f'{1:{2}}'"))  # Nested fields in f-string format specs aren't supported on line 1
+print(check("x = f'{1"))  # f-string field is missing its '}' on line 1
+print(check("x = f'{1:>5'"))  # f-string field is missing its '}' on line 1
+
+# Indentation and characters
+print(check("".join([" " * i + "if 1:\n" for i in range(101)]) + " " * 101 + "pass"))  # Too many indentation levels on line 101
+print(check("if 1:\n    x = 1\n  y = 2"))  # Unindent does not match any outer indentation level on line 3
+print(check("x = 1 $ 2"))  # Unexpected character '$' on line 1
+print(check("x = 1 € 2"))  # Unexpected character '€' (U+20AC) on line 1
+print(check("x = 1 \x01 2"))  # Unexpected byte 0x01 on line 1
+
+# Scopes
+print(check("def f():\n    global x\n    nonlocal x"))  # 'x' is declared both global and nonlocal on line 3
+print(check("nonlocal x"))  # 'nonlocal' is only allowed inside a function on line 1
+print(check("def f(a):\n    global a"))  # Parameter 'a' can't also be global or nonlocal on line 1

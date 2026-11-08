@@ -21,3 +21,23 @@ lst5.append("test")
 print(lst5) # Expected: [nil, 1, 2, "test"]
 lst5.remove(2)
 print(lst5) # Expected: [nil, 1, "test"]
+
+
+# Printing stops 200 levels down
+nested = []
+for i in range(1000):
+    nested = [nested]
+text = str(nested)
+print(text.count("["), text.count("[...]"))  # 201 1
+
+# A list too large to make is a MemoryError before anything is allocated
+try:
+    list(range(10 ** 12))
+except MemoryError as e:
+    print(e)  # Out of memory: range too large for a list
+
+# A list past 1 MB grows with realloc
+big = []
+for i in range(300000):
+    big.append(i)
+print(len(big), big[-1])  # 300000 299999

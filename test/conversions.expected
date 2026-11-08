@@ -42,3 +42,4 @@ Invalid literal for int() with base 10: "\x1c42"
 Invalid literal for int() with base 10: "42\x1f"
 Could not convert string to float: "\x1d1.5"
 Invalid literal for int() with base 10: "é\x1e1"
+int() can't convert an error kind

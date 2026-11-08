@@ -6,6 +6,7 @@ hello, b (3)
 hi hello
 hi, c (4)
 [0, 1, 4, 9] 9
+module 'modules.greet' has no attribute 'made_later'
 2
 2
 ["modules.paths", "paths.sab", "modules", "[1]", "b", "bb"]
@@ -18,6 +19,6 @@ module 'modules.greet' has no attribute 'len'
 A module can't be a dict key (use a string, number, bool, nil or IP address)
 json.text() can't encode a value of type module
 from greet 28 test/modules/greet.sab
-51 nil
+55 nil
 shadow: 2
 main's print: true

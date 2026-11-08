@@ -510,6 +510,13 @@ static void SABF_NORETURN key_error(SabfState *S, Value key, int line) {
     sabf_raise(S, ERR_KEY, line, "%s", S->scratch);
 }
 
+// "an int", "a string": a value's type name with its article, for error messages
+static const char *a_type(Value v, char *buf, size_t size) {
+    const char *name = value_type_to_string(v.type);
+    snprintf(buf, size, "%s %s", strchr("aeiou", name[0]) ? "an" : "a", name);
+    return buf;
+}
+
 // Adds other's pairs to d: another dict, or a list of [key, value] pairs. Both must be rooted.
 static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
     if (other.type == VAL_DICT) {
@@ -519,8 +526,10 @@ static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
                 dict_set(S, d, src->entries[i].key, src->entries[i].value, line);
         return;
     }
-    if (other.type != VAL_LIST)
-        sabf_raise(S, ERR_TYPE, line, "Can't make a dict from a %s", value_type_to_string(other.type));
+    if (other.type != VAL_LIST) {
+        char what[32];
+        sabf_raise(S, ERR_TYPE, line, "Can't make a dict from %s", a_type(other, what, sizeof(what)));
+    }
     ObjList *lst = AS_LIST(other);
     for (int i = 0; i < lst->count; ++i) {
         Value pair = lst->items[i];
@@ -2406,8 +2415,10 @@ static Value native_int(SabfState *S, int argc, Value *args, int line) {
             return make_int((int64_t)x.as.f);
         case VAL_STRING:
             return int_from_text(S, x, 10, line);
-        default:
-            sabf_raise(S, ERR_TYPE, line, "int() can't convert a %s", value_type_to_string(x.type));
+        default: {
+            char what[32];
+            sabf_raise(S, ERR_TYPE, line, "int() can't convert %s", a_type(x, what, sizeof(what)));
+        }
     }
 }
 
@@ -2454,8 +2465,10 @@ static Value native_float(SabfState *S, int argc, Value *args, int line) {
         case VAL_INT:
         case VAL_BOOL:   return make_float((double)x.as.i);
         case VAL_STRING: return float_from_text(S, x, line);
-        default:
-            sabf_raise(S, ERR_TYPE, line, "float() can't convert a %s", value_type_to_string(x.type));
+        default: {
+            char what[32];
+            sabf_raise(S, ERR_TYPE, line, "float() can't convert %s", a_type(x, what, sizeof(what)));
+        }
     }
 }
 
