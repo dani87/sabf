@@ -2200,15 +2200,17 @@ static Value int_from_text(SabfState *S, Value text, int base, int line) {
     uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
     uint64_t value = 0;
     int digits = 0;
+    bool overflow = false;  // reported once the whole text is known to be a number: int("9" * 20 + "x") is a ValueError
     for (; p < end; ++p) {
         if (*p == '_' && digits > 0 && p + 1 < end && p[1] != '_') continue;
         int d = digit_value(*p);
         if (d >= base) invalid_int(S, given, text, line);
-        if (value > (limit - d) / base) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
-        value = value * base + d;
+        if (value > (limit - d) / base) overflow = true;
+        else value = value * base + d;
         digits++;
     }
     if (digits == 0) invalid_int(S, given, text, line);
+    if (overflow) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     if (!negative) return make_int((int64_t)value);
     return make_int(value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value);
 }

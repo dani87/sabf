@@ -46,6 +46,7 @@ show(int, "1__0")        # ValueError: Invalid literal for int() with base 10: "
 show(int, "_1")          # ValueError: Invalid literal for int() with base 10: "_1"
 show(int, "1.5")         # ValueError: Invalid literal for int() with base 10: "1.5"
 show(int, "9223372036854775808")  # OverflowError: Integer overflow
+show(int, "99999999999999999999x")  # ValueError: Invalid literal for int() with base 10: "99999999999999999999x"
 show(int, 1e300)         # OverflowError: Integer overflow
 show(int, float("nan"))  # ValueError: Cannot convert nan to int
 show(int, float("inf"))  # OverflowError: Cannot convert infinity to int
