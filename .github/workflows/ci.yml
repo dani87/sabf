@@ -23,6 +23,10 @@ jobs:
         run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
+      # Every built-in function, method, constant and error kind must be used by some test
+      - name: Check that the tests use every built-in
+        if: matrix.cc == 'gcc'
+        run: make inventory CC=gcc CFLAGS="-Wall -Wextra -Werror -std=c99 -O2" && python3 -I tools/inventory.py
       # FAST() shortcuts off (utils.h): the general routes must give the same results
       - name: Build & test without the fast paths
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2 -DSABF_SLOW_PATHS"
