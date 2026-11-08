@@ -1,0 +1,55 @@
+# Patterns with one way forward at each character are matched in one walk over the text (the one-pass tables);
+# the results must be the same as the other engines'.
+
+log = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\w+) (\S+) [^"]*" (\d+) (\d+)')
+m = log.match('10.0.0.1 - - [04/Nov/2026:10:00:00 +0100] "GET /x?q=1 HTTP/1.1" 200 512 "-" "curl/8"')
+print(m.groups())        # ["10.0.0.1", "04/Nov/2026:10:00:00 +0100", "GET", "/x?q=1", "200", "512"]
+print(m.span(4))         # [47, 53]
+print(log.match('10.0.0.1 - - [x] "GET /x HTTP/1.1" 200 -'))    # nil
+print(log.search('10.0.0.1 - - [x] "GET /x HTTP/1.1" 2 3'))      # <match ...>
+print(log.search(' 10.0.0.1 - - [x] "GET /x HTTP/1.1" 2 3'))     # nil: ^ only at the start
+
+# a match found on the way is kept while a longer one is tried
+print(re.match(r'k(?:[0-9]-)*', 'k1x'))            # <match [0, 1] "k">
+print(re.match(r'k(?:[0-9]-)*', 'k1-2-x'))         # <match [0, 5] "k1-2-">
+print(re.match(r'a(?:bc)?', 'abx'))                # <match [0, 1] "a">
+print(re.match(r'a(?:bc)??', 'abc'))               # <match [0, 1] "a">: lazy, the match comes first
+print(re.match(r'(\d+)(?:\.(\d+))?', '12.x').groups())   # ["12", nil]
+print(re.match(r'(\d+)(?:\.(\d+))?', '12.5').groups())   # ["12", "5"]
+
+# fullmatch, captures in loops, alternatives with different first characters
+print(re.fullmatch(r'(\w+)=(\d*)', 'port=80'))     # <match [0, 7] "port=80">
+print(re.fullmatch(r'(\w+)=(\d*)', 'port=80 '))    # nil
+print(re.match(r'(?:(a)|b)+', 'abba').groups())    # ["a"]
+print(re.match(r'(?:(a)|(b))+', 'ab').groups())    # ["a", "b"]
+print(re.match(r'x(?:y|z(w))*', 'xyzwzy').span(1)) # [3, 4]
+
+# assertions on the way
+print(re.match(r'\w+\b', 'abc def'))               # <match [0, 3] "abc">
+print(re.match(r'ab\B', 'ab c'))                   # nil
+print(re.match(r'(?m)a$\n^b', 'a\nb'))             # <match [0, 3] "a\nb">
+print(re.match(r'\d+$', '123\n'))                  # <match [0, 3] "123">
+print(re.match(r'\d+\Z', '123\n'))                 # nil
+
+# empty matches: finditer and sub move on one character
+print([m.span() for m in re.finditer(r'\d*', 'a12b')])   # [[0, 0], [1, 3], [3, 3], [4, 4]]
+print(re.sub(r'x*', '-', 'axxb'))                  # -a--b-
+print(re.split(r' *', 'a b'))                      # ["", "a", "", "b", ""]
+
+# non-ASCII text: a character with two ways forward goes to the other engines
+print(re.match(r'(\w+)é', 'caféé'))                # <match [0, 5] "caféé">
+print(re.match(r'(?:\w|é)x', 'éx'))                # <match [0, 2] "éx">
+print(re.match(r'(\S+) (\S+)', 'naïve café x').groups())  # ["naïve", "café"]
+print(re.match(r'(?i)k+', 'kKKk'))            # <match [0, 4] "kKKk">
+print(re.match(r'(?i)s\w', 'ſx'))             # <match [0, 2] "ſx">
+
+# bytes
+b = re.compile(rb'^(\w+): (\d+)$')
+print(b.match(b'load: 42').groups())               # [b"load", b"42"]
+print(b.match(b'load: 4x'))                        # nil
+print(re.match(rb'[\x80-\xff]+', b'\x80\xffa'))    # <match [0, 2] b"\x80\xff">
+
+# capture slots past 32 (a second word of bits), and past 64 (no tables)
+many = re.match("(.)" * 20 + "-(x*)", "abcdefghijklmnopqrst-xx")
+print(many.group(17), many.group(20), many.span(21))     # q t [21, 23]
+print(re.match("(.)" * 40, "a" * 40).span(40))            # [39, 40]

@@ -54,10 +54,40 @@ struct Regex {
     int32_t lit_rare;       // the offset of the literal's least common byte, which searches look for
     int32_t lit_len;        // every match contains these bytes (literal_of), or 0
     int32_t lit_prefix;     // ... and starts with them
+    int32_t onepass;        // where the one-pass tables start (bytes from the Regex), or 0 if there are none
     uint8_t start[32];      // a bit per byte
     // followed by Inst[ninst], Class[nclasses], uint32_t[2 * nranges], char names[names_len],
-    // uint8_t literal[lit_len]
+    // uint8_t literal[lit_len], then (4-byte aligned) the one-pass tables
 };
+
+// One-pass tables (RE2's term), for patterns where every character has at most one way forward: from each
+// state (the instructions reachable from one place in the program without reading anything) the next character
+// picks at most one instruction that reads it, so a match is one walk over the text. A state's entries are
+// the instructions it reaches that read a character, plus MATCH, in the Pike VM's priority order, with the
+// capture slots set and the assertions passed on the way.
+typedef struct {
+    int32_t nstates, width;  // width: the bytes a table covers (128, or 256 for bytes patterns)
+    int32_t anchored;        // every way from the start passes \A or ^ (not multiline), so a search is one try
+    // followed by OpState[nstates], OpEntry[], uint8_t table[nstates][width]: for each byte 0 if nothing reads it,
+    // 0x80 + the next state if the entry reading it sets nothing, checks nothing and the state has no MATCH,
+    // else the entry + 1 (< 0x80)
+} OnePass;
+
+typedef struct {
+    int32_t first;           // its entries
+    uint8_t count;
+    uint8_t match;           // the MATCH entry + 1, or 0
+    uint16_t pad;
+} OpState;
+
+typedef struct {
+    uint32_t saves[2];       // the capture slots set on the way, a bit each
+    uint16_t conds;          // the assertions passed on the way: a bit per kind, + 8 for \b with ASCII \w
+    uint16_t next;           // the state after reading the character
+    int32_t pc;              // the instruction
+} OpEntry;
+
+#define OP_MAX_TABLE 16384   // bytes of tables (so at most 128 states)
 
 static const Inst *insts_of(const Regex *re) { return (const Inst *)(re + 1); }
 static const Class *classes_of(const Regex *re) { return (const Class *)(insts_of(re) + re->ninst); }
@@ -128,6 +158,21 @@ static bool class_match(const Regex *re, const Class *cl, uint32_t c, int fold) 
     return in != (bool)cl->negated;
 }
 
+// Whether an instruction that reads a character (CHAR, ANY, ANY_NL, CLASS) takes c. Needs the class maps.
+static inline bool reads(const Regex *re, const Inst *in, uint32_t c) {
+    switch (in->op) {
+    case OP_CHAR:
+        if (in->fold == FOLD_NONE) return c == (uint32_t)in->x;
+        return fold_char(c, in->fold == FOLD_ASCII || re->bytes ? FOLD_ASCII : FOLD_UNICODE) == (uint32_t)in->x;
+    case OP_ANY: return c != '\n';
+    case OP_ANY_NL: return true;
+    default: {
+        const Class *cl = &classes_of(re)[in->x];
+        return c < 0x80 ? (cl->map[c >> 3] >> (c & 7)) & 1 : class_match(re, cl, c, in->fold);
+    }
+    }
+}
+
 // ---- parsing ----
 
 enum { N_EMPTY, N_CHAR, N_ANY, N_CLASS, N_CAT, N_ALT, N_REPEAT, N_GROUP, N_ASSERT };
@@ -164,6 +209,7 @@ typedef struct {
     int         lit_len, run_len;
     bool        lit_prefix, run_prefix, before;  // before: the current run may not start the match
     RegexError *err;
+    int         built;          // finish(): 0, or -2 out of memory
     jmp_buf     fail;
 } Compiler;
 
@@ -956,6 +1002,166 @@ static NOINLINE void start_bytes(Regex *re) {
     else re->use_start = 1;
 }
 
+static uint16_t cond_bit(const Inst *in) { return (uint16_t)(1u << (in->x + (in->ascii && in->x >= A_WORD ? 8 : 0))); }
+
+typedef struct {
+    int32_t pc;
+    uint32_t saves[2];
+    uint16_t conds;
+} OpPath;
+
+// Makes the one-pass tables (see OnePass) for a compiled program, or returns NULL if it isn't one-pass (or there's
+// no memory). Each state's instructions are followed in add_thread's order, so its entries have the Pike VM's
+// priorities and captures. It's one-pass if no two entries of a state read the same ASCII character (for non-ASCII
+// ones the search checks as it goes), and if no instruction is reached twice in a state in a way where an
+// assertion could decide which way reaches it first.
+static NOINLINE void *onepass_build(const Regex *re, size_t *size) {
+    int ncap = 2 * (re->ngroups + 1), n = re->ninst, width = re->bytes ? 256 : 128, max = OP_MAX_TABLE / width;
+    if (ncap > 64) return NULL;
+    const Inst *prog = insts_of(re);
+    int32_t *state_of = malloc(sizeof(int32_t) * (size_t)n), *starts = malloc(sizeof(int32_t) * (size_t)max);
+    int32_t *mark = calloc((size_t)n, sizeof(int32_t));
+    uint16_t *seen = malloc(sizeof(uint16_t) * (size_t)n);
+    OpPath *stack = malloc(sizeof(OpPath) * (size_t)n);
+    OpState *states = malloc(sizeof(OpState) * (size_t)max);
+    uint8_t *tables = calloc((size_t)max, (size_t)width);
+    OpEntry *entries = NULL, *grown;
+    int nstates = 0, nentries = 0, cap_entries = 0;
+    void *result = NULL;
+    if (!state_of || !starts || !mark || !seen || !stack || !states || !tables) goto done;
+    for (int i = 0; i < n; ++i) state_of[i] = -1;
+    state_of[0] = 0;
+    starts[nstates++] = 0;
+    for (int s = 0; s < nstates; ++s) {
+        OpState *st = &states[s];
+        uint8_t *table = tables + (size_t)s * (size_t)width;
+        *st = (OpState){nentries, 0, 0, 0};
+        int top = 0;
+        stack[top++] = (OpPath){starts[s], {0, 0}, 0};
+        while (top > 0) {
+            OpPath t = stack[--top];
+            for (;;) {
+                int32_t pc = t.pc;
+                if (mark[pc] == s + 1) {
+                    if (seen[pc] & ~t.conds) goto done;  // reached first here only if some assertion holds
+                    break;
+                }
+                mark[pc] = s + 1;
+                seen[pc] = t.conds;
+                const Inst *in = &prog[pc];
+                if (in->op == OP_JMP) {
+                    t.pc = in->x;
+                } else if (in->op == OP_SPLIT) {
+                    stack[top++] = (OpPath){in->y, {t.saves[0], t.saves[1]}, t.conds};
+                    t.pc = in->x;
+                } else if (in->op == OP_SAVE) {
+                    t.saves[in->x >> 5] |= 1u << (in->x & 31);
+                    t.pc++;
+                } else if (in->op == OP_ASSERT) {
+                    t.conds |= cond_bit(in);
+                    t.pc++;
+                } else {
+                    if (st->count == 127) goto done;
+                    if (nentries == cap_entries) {
+                        cap_entries = cap_entries ? 2 * cap_entries : 64;
+                        if (!(grown = realloc(entries, sizeof(OpEntry) * (size_t)cap_entries))) goto done;
+                        entries = grown;
+                    }
+                    OpEntry *e = &entries[nentries++];
+                    *e = (OpEntry){{t.saves[0], t.saves[1]}, t.conds, 0, pc};
+                    st->count++;
+                    if (in->op == OP_MATCH) {
+                        st->match = st->count;
+                        break;
+                    }
+                    if (state_of[in->y] < 0) {
+                        if (nstates == max) goto done;
+                        state_of[in->y] = nstates;
+                        starts[nstates++] = in->y;
+                    }
+                    e->next = (uint16_t)state_of[in->y];
+                    break;
+                }
+            }
+        }
+        for (int k = 0; k < st->count; ++k) {
+            const OpEntry *e = &entries[st->first + k];
+            const Inst *in = &prog[e->pc];
+            if (in->op == OP_MATCH) continue;
+            bool plain = !e->saves[0] && !e->saves[1] && !e->conds && !st->match;
+            for (int b = 0; b < width; ++b) {
+                if (!reads(re, in, (uint32_t)b)) continue;
+                if (table[b]) goto done;  // two ways forward
+                table[b] = (uint8_t)(plain ? 0x80 | e->next : k + 1);
+            }
+        }
+    }
+    size_t at = sizeof(OnePass), tables_at = at + sizeof(OpState) * (size_t)nstates + sizeof(OpEntry) * (size_t)nentries;
+    *size = tables_at + (size_t)nstates * (size_t)width;
+    if (!(result = malloc(*size))) goto done;
+    OnePass *op = result;
+    op->nstates = nstates;
+    op->width = width;
+    op->anchored = states[0].count > 0;
+    for (int i = 0; i < states[0].count; ++i)
+        if (!(entries[i].conds & (1u << A_BOT | 1u << A_BOL))) op->anchored = 0;
+    memcpy((char *)result + at, states, sizeof(OpState) * (size_t)nstates);
+    memcpy((char *)result + at + sizeof(OpState) * (size_t)nstates, entries, sizeof(OpEntry) * (size_t)nentries);
+    memcpy((char *)result + tables_at, tables, (size_t)nstates * (size_t)width);
+done:
+    free(state_of);
+    free(starts);
+    free(mark);
+    free(seen);
+    free(stack);
+    free(states);
+    free(tables);
+    free(entries);
+    return result;
+}
+
+// Builds the Regex (in out, if given: *size bytes from an earlier call) and sets *size. Returns 0, or -2 when out
+// of memory.
+static NOINLINE int finish(Compiler *C, Regex *out, size_t *size) {
+    size_t base = sizeof(Regex) + sizeof(Inst) * (size_t)C->ninst + sizeof(Class) * (size_t)C->nclasses +
+                  sizeof(uint32_t) * 2 * (size_t)C->nranges + (size_t)C->names_len + (size_t)C->lit_len;
+    size_t at = (base + 3) & ~(size_t)3, opsize = 0;
+    Regex *re = malloc(base);
+    if (!re) return -2;
+    memset(re, 0, sizeof(Regex));
+    re->flags = C->flags;
+    re->ngroups = C->ngroups;
+    re->ninst = C->ninst;
+    re->nclasses = C->nclasses;
+    re->nranges = C->nranges;
+    re->names_len = C->names_len;
+    re->bytes = C->bytes;
+    memcpy((Inst *)insts_of(re), C->insts, sizeof(Inst) * (size_t)C->ninst);
+    if (C->nclasses) memcpy((Class *)classes_of(re), C->classes, sizeof(Class) * (size_t)C->nclasses);
+    if (C->nranges) memcpy((uint32_t *)ranges_of(re), C->ranges, sizeof(uint32_t) * 2 * (size_t)C->nranges);
+    if (C->names_len) memcpy((char *)names_of(re), C->names, (size_t)C->names_len);
+    re->lit_len = C->lit_len;
+    re->lit_prefix = C->lit_prefix;
+    re->lit_rare = rarest_byte(C->lit, C->lit_len);
+    if (C->lit_len) memcpy((char *)literal_of(re), C->lit, (size_t)C->lit_len);
+    ascii_maps(re);
+    start_bytes(re);  // needs the program in place
+    void *op = onepass_build(re, &opsize);
+    if (op && out && at + opsize > *size) {  // no memory for them in the first call
+        free(op);
+        op = NULL;
+    }
+    re->onepass = op ? (int32_t)at : 0;
+    *size = op ? at + opsize : base;
+    if (out) {
+        memcpy(out, re, base);
+        if (op) memcpy((char *)out + at, op, opsize);
+    }
+    free(re);
+    free(op);
+    return 0;
+}
+
 int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex *out, size_t *size, RegexError *err) {
     Compiler C;
     memset(&C, 0, sizeof(C));
@@ -979,34 +1185,14 @@ int regex_compile(const char *pattern, size_t len, int flags, bool bytes, Regex 
         if ((long)C.ninst * 2 * (C.ngroups + 1) > MAX_WORK)
             fail(&C, NULL, "pattern is too large (%d instructions with %d groups)", C.ninst, C.ngroups);
         if (!bytes && !(C.flags & RE_ASCII)) C.flags |= RE_UNICODE;
-        *size = sizeof(Regex) + sizeof(Inst) * (size_t)C.ninst + sizeof(Class) * (size_t)C.nclasses +
-                sizeof(uint32_t) * 2 * (size_t)C.nranges + (size_t)C.names_len + (size_t)C.lit_len;
-        if (out) {
-            out->flags = C.flags;
-            out->ngroups = C.ngroups;
-            out->ninst = C.ninst;
-            out->nclasses = C.nclasses;
-            out->nranges = C.nranges;
-            out->names_len = C.names_len;
-            out->bytes = bytes;
-            memcpy((Inst *)insts_of(out), C.insts, sizeof(Inst) * (size_t)C.ninst);
-            if (C.nclasses) memcpy((Class *)classes_of(out), C.classes, sizeof(Class) * (size_t)C.nclasses);
-            if (C.nranges) memcpy((uint32_t *)ranges_of(out), C.ranges, sizeof(uint32_t) * 2 * (size_t)C.nranges);
-            if (C.names_len) memcpy((char *)names_of(out), C.names, (size_t)C.names_len);
-            out->lit_len = C.lit_len;
-            out->lit_prefix = C.lit_prefix;
-            out->lit_rare = rarest_byte(C.lit, C.lit_len);
-            if (C.lit_len) memcpy((char *)literal_of(out), C.lit, (size_t)C.lit_len);
-            ascii_maps(out);
-            start_bytes(out);  // needs the program in place
-        }
+        C.built = finish(&C, out, size);
     }
     free(C.nodes);
     free(C.classes);
     free(C.ranges);
     free(C.names);
     free(C.insts);
-    return status == 0 ? 0 : status == 1 ? -1 : -2;
+    return status == 0 ? C.built : status == 1 ? -1 : -2;
 }
 
 void regex_error_text(char *buf, size_t size, const RegexError *err, const char *pattern, size_t len) {
@@ -1225,20 +1411,7 @@ static int backtrack_at(const VM *vm, uint64_t *visited, Job *jobs, int njobs, s
                 if (base + pos >= len) break;
                 size_t next;
                 uint32_t c = char_at(vm, base + pos, &next);
-                bool ok;
-                if (in->op == OP_CHAR) {
-                    if (in->fold == FOLD_NONE) ok = c == (uint32_t)in->x;
-                    else ok = fold_char(c, in->fold == FOLD_ASCII || re->bytes ? FOLD_ASCII : FOLD_UNICODE) ==
-                              (uint32_t)in->x;
-                } else if (in->op == OP_ANY) {
-                    ok = c != '\n';
-                } else if (in->op == OP_ANY_NL) {
-                    ok = true;
-                } else {
-                    const Class *cl = &classes_of(re)[in->x];
-                    ok = c < 0x80 ? (cl->map[c >> 3] >> (c & 7)) & 1 : class_match(re, cl, c, in->fold);
-                }
-                if (!ok) break;
+                if (!reads(re, in, c)) break;
                 pc = in->y;
                 pos = next - base;
             }
@@ -1288,6 +1461,79 @@ static int backtrack(const VM *vm, unsigned char *w, size_t start, int mode, siz
     }
 }
 
+static bool conds_hold(const VM *vm, unsigned conds, size_t pos) {
+    for (; conds; conds &= conds - 1) {
+        int k = __builtin_ctz(conds);
+        Inst in = {OP_ASSERT, 0, k >= 8, 0, k & 7, 0};
+        if (!assertion(vm, &in, pos)) return false;
+    }
+    return true;
+}
+
+static inline void put_saves(size_t *cap, const uint32_t saves[2], size_t pos) {
+    for (int w = 0; w < 2; ++w)
+        for (uint32_t m = saves[w]; m; m &= m - 1) cap[32 * w + __builtin_ctz(m)] = pos;
+}
+
+// One attempt at start with the one-pass tables: the one thread the Pike VM would keep, plus the match it found
+// last (a lower-priority one the thread may still improve on). Returns 1 / 0 as regex_exec, or -1 when a
+// non-ASCII character has two ways forward (then the other engines decide).
+static int onepass(const VM *vm, size_t start, int mode, size_t not_empty_at, size_t *cap, size_t *caps) {
+    const Regex *re = vm->re;
+    const OnePass *op = (const OnePass *)((const char *)re + re->onepass);
+    const OpState *states = (const OpState *)(op + 1);
+    const OpEntry *entries = (const OpEntry *)(states + op->nstates);
+    const uint8_t *tables = (const uint8_t *)(entries + states[op->nstates - 1].first + states[op->nstates - 1].count);
+    const unsigned char *s = vm->s;
+    size_t len = vm->len, pos = start, ncap = (size_t)vm->ncap;
+    bool matched = false;
+    for (size_t k = 0; k < ncap; ++k) cap[k] = (size_t)-1;
+    size_t width = (size_t)op->width;  // also the first byte the tables don't cover
+    for (int state = 0;;) {
+        while (pos < len && s[pos] < width) {  // the steps that only move on
+            unsigned t = tables[(size_t)state * width + s[pos]];
+            if (t < 0x80) break;
+            state = (int)(t & 0x7F);
+            pos++;
+        }
+        const OpState *st = &states[state];
+        const OpEntry *e = entries + st->first;
+        int i = -1;  // the entry that reads the next character
+        size_t next = pos;
+        if (pos < len) {
+            if (s[pos] < width) {
+                i = tables[(size_t)state * width + s[pos]] - 1;
+                next = pos + 1;
+            } else {
+                uint32_t c = char_at(vm, pos, &next);
+                for (int k = 0; k < st->count; ++k) {
+                    const Inst *in = &vm->prog[e[k].pc];
+                    if (in->op == OP_MATCH || !reads(re, in, c)) continue;
+                    if (i >= 0) return -1;
+                    i = k;
+                }
+            }
+            if (i >= 0 && e[i].conds && !conds_hold(vm, e[i].conds, pos)) i = -1;
+        }
+        int m = st->match - 1;
+        if (m >= 0) {  // a match here; if the thread goes on (i before m), it may still find a better one
+            const OpEntry *me = &e[m];
+            size_t first = me->saves[0] & 1 ? pos : cap[0];
+            if ((!me->conds || conds_hold(vm, me->conds, pos)) && (mode != RE_FULLMATCH || pos == len) &&
+                !(first == pos && pos == not_empty_at)) {
+                copy_caps(caps, cap, (int)ncap);
+                put_saves(caps, me->saves, pos);
+                matched = true;
+                if (i < 0 || m < i) return 1;  // the ways after it have lower priority
+            }
+        }
+        if (i < 0) return matched;
+        if (e[i].saves[0] | e[i].saves[1]) put_saves(cap, e[i].saves, pos);
+        state = e[i].next;
+        pos = next;
+    }
+}
+
 bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mode, size_t not_empty_at,
                 void *work, size_t *caps) {
     size_t ncap = 2 * (size_t)(re->ngroups + 1), n = (size_t)re->ninst;
@@ -1307,6 +1553,10 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
     size_t *fresh = (size_t *)w;  // the captures of a thread starting a new match
     w += ALIGN_UP(sizeof(size_t) * ncap);
 
+    if (re->onepass && start <= len && (mode != RE_SEARCH || ((const OnePass *)((const char *)re + re->onepass))->anchored)) {
+        int r = onepass(&vm, start, mode, not_empty_at, fresh, caps);  // before the literal: it's one pass too
+        if (r >= 0) return r == 1;
+    }
     const char *lit = literal_of(re);
     size_t lit_len = (size_t)re->lit_len;
     if (lit_len && (start > len || !memmem_at(s + start, len - start, lit, lit_len, (size_t)re->lit_rare))) return false;
