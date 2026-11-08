@@ -87,3 +87,22 @@ try:
     print([1, "a"] < [1, 2])
 except TypeError as e:
     print(e)  # Cannot order string and int
+
+# round() to a power of ten past int64
+for x, n in [[6000000000000000000, -19], [4000000000000000000, -19], [9223372036854775807, -1], [-9223372036854775807, -1]]:
+    try:
+        print(round(x, n))
+    except OverflowError as e:
+        print(e)  # Integer overflow / 0 / Integer overflow / Integer overflow
+
+# Wrong types, named in the error
+for f in [lambda: wait_for(lambda: 1, timeout="1"), lambda: sys.exit([1])]:
+    try:
+        f()
+    except TypeError as e:
+        print(e)  # wait_for() timeout must be a number of seconds, not string / exit() takes an int or a string
+for v in [range(3), ValueError, sys, re.compile("a"), re.match("a", "a"), fs.open("test/hello.sab")]:
+    try:
+        v + 1
+    except TypeError as e:
+        print(e)  # Unsupported '+' between types range and int (then error kind, namespace, pattern, match, file)

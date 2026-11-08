@@ -15,3 +15,5 @@ print(not [0])      # false
 print("a" and [1])  # [1]
 print("" or [])     # []
 print("" or "default")  # default
+
+print(bool(range(0)), bool(range(2)))  # false true

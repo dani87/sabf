@@ -30,3 +30,5 @@ check(lambda: w.add("a", n=2))  # TypeError
 check(lambda: w.nope())  # AttributeError
 check(lambda: w.size)  # AttributeError
 check(lambda: json.text(w))  # TypeError
+
+print(window(1.5), window(2))  # <window 1.5s> <window 2s>

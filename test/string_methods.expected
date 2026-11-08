@@ -36,3 +36,12 @@ b"ABCDEFGH\xe9IJKLMNOPQ\xffRSTUVWXYZ" b"abcdefgh\xc9ijklmnopq\xffrstuvwxyz"
 ["a", "b", "c", "d", "e", "f\x1fg", "h", "i"]
 [b"a\x0bb\x0cc\x1cd\r\n", b"e\r", b"f\n"]
 42 1.5 7
+a'ς a'σb
+b"AB1\xe9" b"ab1\xe9"
+true false true false true
+true false true false
+["", "", "abc"] [b"", b"", b"abc"]
+TypeError: ljust() argument 1 must be int, not nil
+TypeError: encode() argument 1 must be string, not int
+ValueError: Unknown error handler "bogus" (use "strict", "replace" or "ignore")
+TypeError: hex() sep must be a string or bytes, not int

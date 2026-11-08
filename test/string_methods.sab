@@ -55,3 +55,24 @@ print(b"abcdefgh\xe9ijklmnopq\xffRSTUVWXYZ".upper(), b"ABCDEFGH\xc9IJKLMNOPQ\xff
 print("a\x0bb\x0cc\x1cd\x1de\x1ef\x1fg\r\nh\ri".splitlines())  # ["a", "b", "c", "d", "e", "f\x1fg", "h", "i"]
 print(b"a\x0bb\x0cc\x1cd\r\ne\rf\n".splitlines(true))  # [b"a\x0bb\x0cc\x1cd\r\n", b"e\r", b"f\n"]
 print(int("\t 42 \x0c\n"), float(" \r1.5\x0b"), int("\u2028 7 \u3000"))  # 42 1.5 7
+
+
+# A final sigma looks past case-ignorable characters such as apostrophes
+print("A'Σ".lower(), "A'Σb".lower())  # a'ς a'σb
+
+# Bytes change and test ASCII letters only
+print(b"aB1\xe9".upper(), b"aB1\xe9".lower())  # b"AB1\xe9" b"ab1\xe9"
+print(b"12".isdigit(), b"1a".isdigit(), b"a1".isalnum(), b"a-".isalnum(), b" \t".isspace())  # true false true false true
+print(b"AB1".isupper(), b"Ab".isupper(), b"ab1".islower(), b"aB".islower())  # true false true false
+print("abc".rpartition("x"), b"abc".rpartition(b"x"))  # ["", "", "abc"] [b"", b"", b"abc"]
+
+# Wrong arguments
+for f in [lambda: "x".ljust(nil), lambda: "x".encode(1), lambda: "x".encode("utf-8", "bogus"), lambda: b"ab".hex(1)]:
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+# TypeError: ljust() argument 1 must be int, not nil
+# TypeError: encode() argument 1 must be string, not int
+# ValueError: Unknown error handler "bogus" (use "strict", "replace" or "ignore")
+# TypeError: hex() sep must be a string or bytes, not int
