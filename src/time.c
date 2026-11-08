@@ -662,6 +662,7 @@ void time_strftime(SabfState *S, Value v, const char *fmt, size_t len, int line)
 typedef struct {
     int     year, month, day, hour, minute, second, nsec, yday;  // yday 0 if not given
     int     pm;  // -1 if no %p, else 0 / 1
+    bool    twelve;  // the hour came from %I: %p decides AM / PM (AM without one), as Python
     bool    has_offset;
     int32_t offset;
     bool    keep_offset;  // replace(): keep this offset if it's still valid (the second 01:30 when clocks go back)
@@ -676,6 +677,16 @@ static bool digits(const char **p, int min, int max, int *out) {
     }
     *out = v;
     return n >= min;
+}
+
+// %d, %H and %I: one or two digits, or a space and one digit (" 7"), as Python
+static bool digits_or_space(const char **p, int *out) {
+    if (**p == ' ' && (*p)[1] >= '0' && (*p)[1] <= '9') {
+        *out = (*p)[1] - '0';
+        *p += 2;
+        return true;
+    }
+    return digits(p, 1, 2, out);
 }
 
 static bool parse_offset(const char **p, int32_t *out) {
@@ -761,20 +772,26 @@ static bool parse_codes(const char **pp, const char *fmt, size_t len, Fields *f,
         int v;
         switch (fmt[i]) {
             case 'd':
-            case 'e':
-                if (*p == ' ') p++;
-                if (!digits(&p, 1, 2, &f->day)) return false;
+            case 'e':  // fields out of range don't match, as Python (%j would otherwise hide a day 0)
+                if (!digits_or_space(&p, &f->day) || f->day < 1 || f->day > 31) return false;
                 break;
-            case 'm': if (!digits(&p, 1, 2, &f->month)) return false; break;
+            case 'm':
+                if (!digits(&p, 1, 2, &f->month) || f->month < 1 || f->month > 12) return false;
+                break;
             case 'Y': if (!digits(&p, 4, 4, &f->year)) return false; break;
             case 'y':
                 if (!digits(&p, 2, 2, &v)) return false;
                 f->year = v < 69 ? 2000 + v : 1900 + v;  // as POSIX and Python
                 break;
-            case 'H':
-            case 'I': if (!digits(&p, 1, 2, &f->hour)) return false; break;
-            case 'M': if (!digits(&p, 1, 2, &f->minute)) return false; break;
-            case 'S': if (!digits(&p, 1, 2, &f->second)) return false; break;
+            case 'H':  // the later of %H and %I counts, as Python
+            case 'I':
+                if (!digits_or_space(&p, &f->hour) || f->hour > (fmt[i] == 'I' ? 12 : 23) ||
+                    (fmt[i] == 'I' && f->hour < 1))
+                    return false;
+                f->twelve = fmt[i] == 'I';
+                break;
+            case 'M': if (!digits(&p, 1, 2, &f->minute) || f->minute > 59) return false; break;
+            case 'S': if (!digits(&p, 1, 2, &f->second) || f->second > 61) return false; break;
             case 'f': if (!fraction(&p, &f->nsec)) return false; break;
             case 'j':
                 if (!digits(&p, 1, 3, &f->yday) || f->yday < 1) return false;
@@ -1006,10 +1023,7 @@ static Value time_parse(SabfState *S, int argc, Value *args, int line) {
                        format->chars);
         if ((size_t)(p - text->chars) != text->len)
             sabf_raise(S, ERR_VALUE, line, "time.parse(): text left over after the format: \"%.100s\"", p);
-        if (f.pm >= 0) {
-            if (f.hour < 1 || f.hour > 12) sabf_raise(S, ERR_VALUE, line, "Hour must be 1 to 12 with %%p");
-            f.hour = f.hour % 12 + (f.pm ? 12 : 0);
-        }
+        if (f.twelve) f.hour = f.hour % 12 + (f.pm == 1 ? 12 : 0);  // %p without %I is ignored, as Python
         if (f.yday) {
             int max = is_leap(f.year) ? 366 : 365;
             if (f.yday > max) sabf_raise(S, ERR_VALUE, line, "Day of the year must be 1 to %d", max);

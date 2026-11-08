@@ -50,5 +50,8 @@ int  uni_decimal(uint32_t cp);      // 0-9 for decimal digits in any script, els
 // Full case mapping, as Python's str.upper() / str.lower(): writes 1-3 code points, returns the count.
 int uni_upper(uint32_t cp, uint32_t out[3]);
 int uni_lower(uint32_t cp, uint32_t out[3]);
+// The code points a regex's case folding maps to `fold` when they can't all be reached through upper() / lower()
+// of each other (k, K and the Kelvin sign): writes up to 4, returns the count (0 for the other folds).
+int uni_fold_peers(uint32_t fold, uint32_t out[4]);
 
 #endif // SABF_UNICODE_H

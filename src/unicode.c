@@ -200,3 +200,15 @@ int uni_lower(uint32_t cp, uint32_t out[3]) {
     }
     return map_case(cp, out, lower_runs, COUNT(lower_runs), lower_special, COUNT(lower_special));
 }
+
+int uni_fold_peers(uint32_t fold, uint32_t out[4]) {
+    size_t lo = 0, hi = COUNT(fold_peers);  // the first entry with this fold
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (fold_peers[mid][0] < fold) lo = mid + 1;
+        else hi = mid;
+    }
+    int n = 0;
+    while (lo < COUNT(fold_peers) && fold_peers[lo][0] == fold && n < 4) out[n++] = fold_peers[lo++][1];
+    return n;
+}

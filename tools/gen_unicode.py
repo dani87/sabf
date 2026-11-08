@@ -92,6 +92,35 @@ def emit_case(name, runs, special):
     return "\n".join(lines)
 
 
+def fold_peers():
+    """Code points that are equal ignoring case in a regex (src/regex.c's fold_char(): lower(upper(c)) with
+    one-character mappings, and İ to i, its simple lowercase, as Python's re), for the folds whose members
+    can't all be reached through upper() / lower() of each other (K, k and the Kelvin sign)."""
+    def l1(c):
+        m = chars[c].lower()
+        return 0x69 if c == 0x130 else ord(m) if len(m) == 1 else c
+
+    def u1(c):
+        m = chars[c].upper()
+        return ord(m) if len(m) == 1 else c
+
+    groups = {}
+    for c in range(MAX):
+        if not 0xD800 <= c < 0xE000:
+            groups.setdefault(c + 32 if 0x41 <= c <= 0x5A else c if c < 0x80 else l1(u1(c)), []).append(c)
+    out = []
+    for f, members in sorted(groups.items()):
+        reach = lambda c: {c, l1(c), u1(c), l1(u1(c)), u1(l1(u1(c)))}
+        if len(members) > 1 and not all(set(members) <= reach(c) for c in members):
+            assert len(members) <= 4 and f < 0x10000 and all(c < 0x10000 for c in members)
+            out += [(f, c) for c in members]
+    lines = [f"static const uint16_t fold_peers[][2] = {{  // {len(out)} [fold, code point], sorted"]
+    for i in range(0, len(out), 6):
+        lines.append("    " + " ".join(f"{{0x{f:X}, 0x{c:X}}}," for f, c in out[i:i + 6]))
+    lines.append("};")
+    return "\n".join(lines)
+
+
 zeros = [c for c in range(MAX) if unicodedata.decimal(chars[c], None) == 0]
 for z in zeros:
     assert all(unicodedata.decimal(chr(z + i), None) == i for i in range(10)), hex(z)
@@ -114,6 +143,7 @@ parts = [
     "};",
     emit_case("upper", *case_map(str.upper)),
     emit_case("lower", *case_map(str.lower)),
+    fold_peers(),
     "",
 ]
 with open("src/unicode_tables.h", "w") as f:
