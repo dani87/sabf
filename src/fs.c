@@ -1516,7 +1516,7 @@ static Value file_read(SabfState *S, ObjFile *f, Value count, int line) {
     check_open(S, f, false, line);
     int64_t n = -1;
     if (count.type != VAL_NIL) {
-        if (count.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "read() size must be an int, not %s",
+        if (!int_like(count)) sabf_raise(S, ERR_TYPE, line, "read() size must be an int, not %s",
                                               value_type_to_string(count.type));
         if (count.as.i >= 0) n = count.as.i;
     }

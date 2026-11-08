@@ -65,3 +65,9 @@ print(9007199254740993 > 9007199254740992.0, 9007199254740992.0 < 90071992547409
 print(9223372036854775807 < 9223372036854775808.0, -9223372036854775808 > -9223372036854775808.0)  # true false
 print(9007199254740993 <= 9007199254740992.0, 5 < float("nan"), 5 > float("nan"))  # true false false
 print(sorted([9007199254740993, 9007199254740992.0, 9007199254740991]))  # [9007199254740991, 9007199254740992.0, 9007199254740993]
+
+# bools: unary + gives an int; & | ^ on two bools give a bool, with an int an int
+print(+true, -true, ~true, true | false, true ^ true, true & false, true | 2, false ^ 1)  # 1 -1 -2 true false false 3 1
+b = false
+b |= true
+print(b)                                    # true

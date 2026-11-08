@@ -742,6 +742,8 @@ int64_t range_length(const ObjRange *r);
 const char *value_type_to_string(ValueType type);
 static inline int is_number(Value v) { return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL; }
 static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (double)v.as.i; }
+// An int, or a bool (which counts as 0 / 1 wherever an int is taken, as in Python: lst[true], range(true))
+static inline bool int_like(Value v) { return v.type == VAL_INT || v.type == VAL_BOOL; }
 int   is_truthy(Value v);
 int   values_equal(Value a, Value b);
 void  format_float(double d, char *buf, size_t size);

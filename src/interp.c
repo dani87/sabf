@@ -249,9 +249,11 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return eval_shift(S, op, li, ri, line);
         default:  // & | ^
             if (is_float) sabf_raise(S, ERR_TYPE, line, "Bitwise operations not supported on floats");
-            if (op == TOK_AMPERSAND) return make_int(li & ri);
-            if (op == TOK_PIPE)      return make_int(li | ri);
-            return make_int(li ^ ri);
+            {
+                int64_t bits = op == TOK_AMPERSAND ? li & ri : op == TOK_PIPE ? li | ri : li ^ ri;
+                // two bools give a bool, as in Python (true | false is true); anything else an int
+                return left.type == VAL_BOOL && right.type == VAL_BOOL ? make_bool(bits != 0) : make_int(bits);
+            }
     }
 }
 
@@ -260,7 +262,7 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
     if (!is_number(v))
         sabf_raise(S, ERR_TYPE, line, "Unsupported unary '%s' for type %s",
                    op == TOK_MINUS ? "-" : op == TOK_PLUS ? "+" : "~", value_type_to_string(v.type));
-    if (op == TOK_PLUS) return v;
+    if (op == TOK_PLUS) return v.type == VAL_BOOL ? make_int(v.as.i) : v;  // +true is 1, as in Python
     if (op == TOK_MINUS) {
         if (v.type == VAL_FLOAT) return make_float(-v.as.f);
         return int_sub(S, 0, v.as.i, line);
@@ -272,7 +274,7 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
 static int contains(SabfState *S, Value item, Value container, int line) {
     if (container.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(container);
-        if (item.type != VAL_INT) return 0;
+        if (!int_like(item)) return 0;
         int64_t x = item.as.i;
         if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) return 0;
         uint64_t distance = r->step > 0 ? (uint64_t)x - (uint64_t)r->start : (uint64_t)r->start - (uint64_t)x;
@@ -386,7 +388,7 @@ void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int
 }
 
 int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
     return v.as.i;
 }
 
@@ -792,11 +794,11 @@ static Value *eval_args(SabfState *S, Expr **args, int argc) {
 // object[index] for lists and dicts. Both must be rooted.
 static Value eval_index(SabfState *S, Value object, Value index, int line) {
     if (object.type == VAL_LIST) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
         return list_get(S, AS_LIST(object), index.as.i, line);
     }
     if (object.type == VAL_STRING || object.type == VAL_BYTES) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s index must be an integer",
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "%s index must be an integer",
                                               object.type == VAL_STRING ? "String" : "Bytes");
         return string_index(S, object, index.as.i, line);
     }
@@ -808,7 +810,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
     }
     if (object.type == VAL_MATCH) return re_match_index(S, object, index, line);
     if (object.type == VAL_NET) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
         return net_item(S, object, index.as.i, line);
     }
     sabf_raise(S, ERR_TYPE, line, "A %s can't be indexed", value_type_to_string(object.type));
@@ -817,7 +819,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
 // object[index] = value. All three must be rooted.
 static void store_index(SabfState *S, Value object, Value index, Value value, int line) {
     if (object.type == VAL_LIST) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
         list_set(S, AS_LIST(object), index.as.i, value, line);
     } else if (object.type == VAL_DICT) {
         dict_set(S, AS_DICT(object), index, value, line);
@@ -1442,7 +1444,7 @@ static void exec_del(SabfState *S, Stmt *st) {
         push(S, eval(S, target->as.index.index));
         Value index = S->stack[S->sp - 1];
         if (object.type == VAL_LIST) {
-            if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+            if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
             ObjList *lst = AS_LIST(object);
             list_get(S, lst, index.as.i, line);  // IndexError if out of range
             int64_t pos = index.as.i < 0 ? index.as.i + lst->count : index.as.i;
@@ -2286,7 +2288,7 @@ static Value native_int(SabfState *S, int argc, Value *args, int line) {
     if (argc == 0) return make_int(0);
     Value x = args[0];
     if (argc == 2) {
-        if (args[1].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "int() base must be an int");
+        if (!int_like(args[1])) sabf_raise(S, ERR_TYPE, line, "int() base must be an int");
         int64_t base = args[1].as.i;
         if (base != 0 && (base < 2 || base > 36)) sabf_raise(S, ERR_VALUE, line, "int() base must be 0 or 2 to 36");
         if (x.type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "int() with a base needs a string");
@@ -2361,7 +2363,7 @@ static Value native_float(SabfState *S, int argc, Value *args, int line) {
 static Value native_range(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "range", argc, 1, 3, line);
     for (int i = 0; i < argc; ++i)
-        if (args[i].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "range() arguments must be integers");
+        if (!int_like(args[i])) sabf_raise(S, ERR_TYPE, line, "range() arguments must be integers");
     ObjRange *r = (ObjRange *)alloc_obj(S, sizeof(ObjRange), VAL_RANGE);
     r->start = argc == 1 ? 0 : args[0].as.i;
     r->stop = argc == 1 ? args[0].as.i : args[1].as.i;
