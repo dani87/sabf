@@ -57,6 +57,9 @@ print(time.parse("2026-11-04t09:30", zone="Asia/Kolkata"))  # 2026-11-04T09:30:0
 print(time.parse("04/Nov/2026:09:30:00 +0100", "%d/%b/%Y:%H:%M:%S %z"))  # 2026-11-04T09:30:00+01:00
 print(time.parse("Nov  4 09:30:00", "%b %d %H:%M:%S", zone="UTC"))  # 1900-11-04T09:30:00Z
 print(time.parse("11/04/26 9:05 pm", "%m/%d/%y %I:%M %p", zone="UTC"))  # 2026-11-04T21:05:00Z
+# %p only changes an hour from %I, %I alone is AM, the later of %H and %I counts, and " 7" is a number (as Python)
+print(time.parse("15 pm", "%H %p", zone="UTC").hour, time.parse("12", "%I", zone="UTC").hour, time.parse("12 PM", "%I %p", zone="UTC").hour)  # 15 0 12
+print(time.parse("02 14", "%I %H", zone="UTC").hour, time.parse(" 7/ 4", "%H/%d", zone="UTC"))  # 14 1900-01-04T07:00:00Z
 print(time.parse("2026-308", "%Y-%j", zone="UTC"))  # 2026-11-04T00:00:00Z
 print(time.parse("WEDNESDAY 4 november 2026", "%A %d %B %Y", zone="UTC"))  # 2026-11-04T00:00:00Z
 
@@ -77,7 +80,8 @@ for bad in [lambda: time.at(2026, 2, 29), lambda: time.at(2026, 13, 1), lambda: 
             lambda: time.unix(1e12), lambda: t.in_zone("Mars/Olympus"), lambda: t.in_zone("../etc/passwd"),
             lambda: time.parse("2026-11-04 09:30"[:12]), lambda: time.parse("12:00x", "%H:%M"),
             lambda: time.parse("12:00", "%H:%Q"), lambda: t.format("%Q"), lambda: t + "1h", lambda: t * 2,
-            lambda: t < 5, lambda: f"{5:%H}", lambda: {t: 1}, lambda: t.replace(hour=24)]:
+            lambda: t < 5, lambda: f"{5:%H}", lambda: {t: 1}, lambda: t.replace(hour=24),
+            lambda: time.parse("0 036", "%d %j")]:
     try:
         bad()
     except Error as e:
