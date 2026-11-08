@@ -67,3 +67,56 @@ The exit code is 1 if anything differed. Each run gets 10 seconds and 1 GiB of a
 - a program that runs longer on either side is reported as a timeout and skipped (rare: a loop that makes a list
   grow exponentially);
 - a test that ran out of memory on either side isn't compared, since the two run out at different points.
+
+## difffuzz.py: the subsystems checked against Python
+
+```sh
+python3 -I tools/fuzz/difffuzz.py                         # every area, 2000 cases each, seed 1
+python3 -I tools/fuzz/difffuzz.py -n 20000 --seed 7 re ip  # some areas, more cases
+python3 -I tools/fuzz/difffuzz.py --sabf build-x/sabf tables casefold
+```
+
+Each area generates random cases. Every case is one SABF expression plus the Python code that should give the same
+result. All of an area's cases run in one SABF script. Both results are reduced to the same JSON form before
+they're compared:
+
+- floats as their 64 bits;
+- bytes as hex;
+- an error as its kind, with Python's `struct.error`, `re.error` and `JSONDecodeError` counted as ValueError;
+- a Python int past int64 as an OverflowError, as SABF raises.
+
+| Area | What it compares |
+| --- | --- |
+| `re` | random patterns and texts (str and bytes, the flags): search, match, fullmatch, findall, finditer, sub, subn, split |
+| `ip` | `net.ip` / `net.cidr` from valid and mutated text against `ipaddress`: text, `is_*`, packed, masks, size, subnets, supernet, `in`, `+`, overlaps |
+| `struct` | pack, unpack, unpack_from, iter_unpack, calcsize with every code and byte order; `to_bytes`, `int.from_bytes`, `bytes.fromhex`, `hex(sep)` |
+| `time` | `time.unix` fields and `time.at(...).unix` in many zones against `zoneinfo`; `format` against `strftime`; `parse` against `strptime` |
+| `json` | `json.text` against `json.dumps(ensure_ascii=False)`; `json.parse` on valid and mutated text against a strict `json.loads` |
+| `format` | f-string format specs on ints, floats, strings and bools |
+| `float` | `str(float)`, `.Nf` / `e` / `g` precision, `float(text)`, `round(x, n)` |
+| `number` | `/ // % * + -` and comparisons near the int64 limits, `sum`, `round(int, n)`, `int` / `float` / `abs` |
+| `unicode` | `upper` / `lower` / `is*` on tricky strings, `decode` / `encode` with every error mode |
+| `tables` | every code point: case maps, `is*` and `int()` of digits (not random) |
+| `casefold` | every pair of code points related by case: does `re.I` match one with the other, as a literal and in a class (not random) |
+
+The generators leave out the documented differences:
+
+- float `==` is approximate;
+- lone surrogates, since SABF strings are always UTF-8;
+- the `z` format flag and `n` type;
+- strftime codes outside Python's documented set;
+- possessive quantifiers;
+- floats from 1e15 to 1e17 in `json.text` (SABF writes `11438753425908126.0`, Python `1.1438753425908126e+16`);
+- day 366 from strptime's `%j` in a year that isn't a leap year (Python rolls over to the next year, SABF raises);
+- names in mutated strptime text (SABF's `%b` takes `June` and `%B` takes `Jun`; Python's don't);
+- in text that isn't JSON at all, which error comes first when it also holds a number past int64;
+- adjacent numeric strptime fields with nothing between them (Python's strptime is a regex that backtracks, SABF
+  reads each field greedily);
+- `subnets()` of a /32 or `supernet()` of a /0 with an explicit `new_prefix`. Python returns the network itself
+  whatever the number says.
+
+Each area writes its differences to `DIR/AREA-SEED.txt` (default `fuzz-out/`): the SABF expression and both
+results. A case SABF can't parse is reported as `syntax` and the rest still run. A case that stops the script is
+reported as `stopped` with the exit code and stderr. A case Python needs over 2 seconds for is skipped and counted
+("too slow in Python"): Python's re backtracks, so a pattern like `(a*)*b` can take exponential time there. The exit
+code is 1 if anything differed.
