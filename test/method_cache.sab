@@ -61,3 +61,22 @@ for i in range(3):             # a cached site raising its own error, again and 
         [1].index(i + 5)
     except ValueError as e:
         print(i, e)  # 0 list.index(x): x not in list (and 1, 2)
+
+# A method is found before its arguments are evaluated, as in Python: a missing one runs none of them
+def side(x):
+    print("argument", x)
+    return x
+for v in [[1, 2], "ab", 5, nil]:
+    try:
+        v.nope(side(1))
+    except AttributeError as e:
+        print(e)
+# Unknown list method 'nope'
+# Unknown string method 'nope'
+# Unknown method 'nope' for type int
+# Unknown method 'nope' for type nil
+try:
+    fs.nope(side(2))
+except AttributeError as e:
+    print(e)                                # fs has no member 'nope'
+print(fs.basename(side("/a/b")))            # argument /a/b, then b

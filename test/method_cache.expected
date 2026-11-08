@@ -16,3 +16,10 @@ Unknown list method 'upper'
 0 list.index(x): x not in list
 1 list.index(x): x not in list
 2 list.index(x): x not in list
+Unknown list method 'nope'
+Unknown string method 'nope'
+Unknown method 'nope' for type int
+Unknown method 'nope' for type nil
+fs has no member 'nope'
+argument /a/b
+b

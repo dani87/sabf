@@ -99,12 +99,24 @@ try:
         config["new"] = 1
 except RuntimeError as e:
     print(e.message)                       # Dict changed size during iteration
-try:
-    dict([[1, 2, 3]])
-except TypeError as e:
-    print(e.message)                       # Dict items must be [key, value] pairs; item 0 isn't one
+for items in [[[1, 2, 3]], [["a", 1], 5], [[1, 2], [3]]]:  # as Python: a wrong length is a ValueError
+    try:
+        dict(items)
+    except Error as e:
+        print(e.kind.name, e.message)
+# ValueError Dict item 0 has 3 items; a [key, value] pair needs 2
+# TypeError Dict item 1 must be a [key, value] list, not int
+# ValueError Dict item 1 has 1 item; a [key, value] pair needs 2
 
 # A dict that contains itself prints safely
 loop = {"name": "loop"}
 loop["self"] = loop
 print(loop)                                # {"name": "loop", "self": {...}}
+
+# Every nan is one dict key (Python finds a nan by identity, which floats don't have here)
+nan = float("nan")
+d = {}
+d[nan] = 1
+d[float("nan")] = 2
+d[-nan] = 3
+print(d, d.get(nan), nan in d, len({x: 1 for x in [nan, nan * 2, 0.0 * float("inf")]}))  # {nan: 3} 3 true 1

@@ -36,7 +36,10 @@ where the two differ on purpose:
 - float `==` is approximate;
 - values print the SABF way;
 - `reversed` / `enumerate` / `zip` / `items()` give lists;
-- `startswith` takes a list.
+- `startswith` takes a list;
+- a negative number to a fractional power is a ValueError (no complex numbers);
+- every nan is one dict key;
+- there's no `dict | dict`.
 
 Differences that are still undecided are emulated there too, marked `pending`, so that one known difference
 doesn't hide everything else. Any other difference is a finding: a bug in SABF, or a difference to document and

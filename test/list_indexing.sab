@@ -20,3 +20,12 @@ print(lst)  # Should print [10, 25, 30, 45, 50]
 # print(lst["string"])  # Non-integer index
 # list_index = 3
 # print(list_index[0])  # Indexing non-list
+
+# A bool is an int wherever an index is taken, as in Python
+xs = [5, 6, 7]
+print(xs[true], "ab"[true], b"ab"[true], xs[-true])  # 6 b 98 7
+xs[true] = 9
+del xs[false]
+xs.insert(false, 1)
+print(xs, xs.index(7, true), list(range(true, 3)), true in range(2))  # [1, 9, 7] 2 [1, 2] true
+print(xs.pop(true), xs, int("11", true + true))  # 9 [1, 7] 3

@@ -79,6 +79,7 @@ static uint32_t key_hash(SabfState *S, Value key) {
             return (uint32_t)mix64((uint64_t)key.as.i ^ S->hash_seed[0]);
         case VAL_FLOAT:
             if (float_as_int(key.as.f, &i)) return (uint32_t)mix64((uint64_t)i ^ S->hash_seed[0]);
+            if (isnan(key.as.f)) return (uint32_t)mix64(0x7ff8000000000000u ^ S->hash_seed[1]);  // every nan alike
             {
                 uint64_t bits;
                 memcpy(&bits, &key.as.f, sizeof(bits));
@@ -104,7 +105,8 @@ static bool keys_equal(Value a, Value b) {
     bool b_num = b.type == VAL_INT || b.type == VAL_BOOL || b.type == VAL_FLOAT;
     if (a_num && b_num) {
         if (a.type != VAL_FLOAT && b.type != VAL_FLOAT) return a.as.i == b.as.i;
-        if (a.type == VAL_FLOAT && b.type == VAL_FLOAT) return a.as.f == b.as.f;
+        // every nan is one key (Python finds a nan by identity, which floats here don't have)
+        if (a.type == VAL_FLOAT && b.type == VAL_FLOAT) return a.as.f == b.as.f || (isnan(a.as.f) && isnan(b.as.f));
         int64_t i;
         double f = a.type == VAL_FLOAT ? a.as.f : b.as.f;
         int64_t other = a.type == VAL_FLOAT ? b.as.i : a.as.i;

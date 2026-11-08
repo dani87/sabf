@@ -106,17 +106,59 @@ static const char *op_name(int op) {
     }
 }
 
+// a / b for ints, correctly rounded as Python's: dividing the doubles would round a and b past 2^53 first
+// (2081918845191089988 / 484 is 4301485217336963.0, not ...962.5). Long division by bits gives the quotient's
+// first 54 significant bits (53 + a rounding bit) and whether anything is left over (sticky). b is not 0.
+static double int_true_divide(int64_t a, int64_t b) {
+    const int64_t exact = (int64_t)1 << 53;
+    if (FAST(a >= -exact && a <= exact && b >= -exact && b <= exact)) return (double)a / (double)b;
+    bool negative = (a < 0) != (b < 0);
+    uint64_t x = a < 0 ? 0 - (uint64_t)a : (uint64_t)a, y = b < 0 ? 0 - (uint64_t)b : (uint64_t)b;
+    if (x == 0) return negative ? -0.0 : 0.0;  // 0 / -b is -0.0, as in Python
+    uint64_t q = x / y, r = x % y, top = (uint64_t)1 << 54;  // q ends in [2^53, 2^54)
+    int exp = 0;
+    bool sticky = false;
+    while (q >= top) {
+        sticky |= q & 1;
+        q >>= 1;
+        ++exp;
+    }
+    while (q < top / 2) {  // bring down bits of the remainder: r < y <= 2^63, so 2r fits
+        r *= 2;
+        q = 2 * q + (r >= y);
+        if (r >= y) r -= y;
+        --exp;
+    }
+    sticky |= r != 0;
+    bool round = q & 1;
+    q >>= 1;
+    ++exp;
+    if (round && (sticky || (q & 1))) ++q;
+    double d = ldexp((double)q, exp);
+    return negative ? -d : d;
+}
+
 static void SABF_NORETURN unsupported(SabfState *S, int op, Value l, Value r, int line) {
     sabf_raise(S, ERR_TYPE, line, "Unsupported '%s' between types %s and %s", op_name(op),
                value_type_to_string(l.type), value_type_to_string(r.type));
 }
 
+// x ** y on floats, as Python's: zero to a finite negative power is a ZeroDivisionError (0.0 ** -inf is inf), a
+// finite result too large for a float an OverflowError, and a negative number to a fractional power a ValueError
+// (Python gives a complex number; there are none here).
+static Value float_power(SabfState *S, double x, double y, int line) {
+    if (x == 0.0 && y < 0 && isfinite(y))
+        sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
+    if (x < 0 && isfinite(x) && isfinite(y) && y != floor(y))
+        sabf_raise(S, ERR_VALUE, line, "Negative number cannot be raised to a fractional power");
+    double result = pow(x, y);
+    if (isinf(result) && isfinite(x) && isfinite(y))
+        sabf_raise(S, ERR_OVERFLOW, line, "Result of '**' is too large for a float");
+    return make_float(result);
+}
+
 static Value eval_power(SabfState *S, Value left, Value right, int line) {
-    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-        if (as_float(left) == 0.0 && as_float(right) < 0)
-            sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
-        return make_float(pow(as_float(left), as_float(right)));
-    }
+    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) return float_power(S, as_float(left), as_float(right), line);
 
     if (right.as.i < 0) {
         if (left.as.i == 0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
@@ -188,7 +230,7 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return is_float ? make_float(lf * rf) : int_mul(S, li, ri, line);
         case TOK_SLASH:
             if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Division by zero");
-            return make_float(lf / rf);
+            return make_float(is_float ? lf / rf : int_true_divide(li, ri));
         case TOK_PERCENT:
             if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Modulo by zero");
             if (!is_float) return make_int(int_mod(li, ri));
@@ -207,9 +249,11 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return eval_shift(S, op, li, ri, line);
         default:  // & | ^
             if (is_float) sabf_raise(S, ERR_TYPE, line, "Bitwise operations not supported on floats");
-            if (op == TOK_AMPERSAND) return make_int(li & ri);
-            if (op == TOK_PIPE)      return make_int(li | ri);
-            return make_int(li ^ ri);
+            {
+                int64_t bits = op == TOK_AMPERSAND ? li & ri : op == TOK_PIPE ? li | ri : li ^ ri;
+                // two bools give a bool, as in Python (true | false is true); anything else an int
+                return left.type == VAL_BOOL && right.type == VAL_BOOL ? make_bool(bits != 0) : make_int(bits);
+            }
     }
 }
 
@@ -218,7 +262,7 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
     if (!is_number(v))
         sabf_raise(S, ERR_TYPE, line, "Unsupported unary '%s' for type %s",
                    op == TOK_MINUS ? "-" : op == TOK_PLUS ? "+" : "~", value_type_to_string(v.type));
-    if (op == TOK_PLUS) return v;
+    if (op == TOK_PLUS) return v.type == VAL_BOOL ? make_int(v.as.i) : v;  // +true is 1, as in Python
     if (op == TOK_MINUS) {
         if (v.type == VAL_FLOAT) return make_float(-v.as.f);
         return int_sub(S, 0, v.as.i, line);
@@ -230,7 +274,7 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
 static int contains(SabfState *S, Value item, Value container, int line) {
     if (container.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(container);
-        if (item.type != VAL_INT) return 0;
+        if (!int_like(item)) return 0;
         int64_t x = item.as.i;
         if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) return 0;
         uint64_t distance = r->step > 0 ? (uint64_t)x - (uint64_t)r->start : (uint64_t)r->start - (uint64_t)x;
@@ -251,6 +295,20 @@ static int contains(SabfState *S, Value item, Value container, int line) {
 }
 
 // Evaluates `left op right` for == != < > <= >= in, and "not in" (TOK_NOT).
+// The order of an int and a float, exactly, as Python compares them: -1, 0 or 1, or -2 / 2 if f is nan (so that
+// negating keeps it unordered). Converting i to a double would round it past 2^53: 9007199254740993 >
+// 9007199254740992.0 is true.
+static int int_float_order(int64_t i, double f) {
+    if (isnan(f)) return 2;
+    if (FAST(i >= -((int64_t)1 << 53) && i <= (int64_t)1 << 53)) return ((double)i > f) - ((double)i < f);
+    if (f >= 9223372036854775808.0) return -1;
+    if (f < -9223372036854775808.0) return 1;
+    double whole = trunc(f);
+    int64_t fi = (int64_t)whole;
+    if (i != fi) return i < fi ? -1 : 1;
+    return (f < whole) - (f > whole);  // i == trunc(f): f's fraction decides
+}
+
 static int compare_values(SabfState *S, int op, Value left, Value right, int line) {
     if (op == TOK_IN)   return contains(S, left, right, line);
     if (op == TOK_NOT)  return !contains(S, left, right, line);
@@ -261,11 +319,15 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
     if (is_number(left) && is_number(right)) {
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
             double l = as_float(left), r = as_float(right);
+            int o;  // the exact order: -1, 0, 1, or 2 if a nan makes them unordered
+            if (left.type == VAL_FLOAT && right.type == VAL_FLOAT) o = l < r ? -1 : l > r ? 1 : l == r ? 0 : 2;
+            else if (left.type == VAL_FLOAT) o = -int_float_order(right.as.i, l);
+            else o = int_float_order(left.as.i, r);
             switch (op) {
-                case TOK_LT: return l < r;
-                case TOK_GT: return l > r;
-                case TOK_LE: return l < r || FLOAT_EQ(l, r);
-                default:     return l > r || FLOAT_EQ(l, r);  // TOK_GE
+                case TOK_LT: return o == -1;
+                case TOK_GT: return o == 1;
+                case TOK_LE: return o == -1 || FLOAT_EQ(l, r);
+                default:     return o == 1 || FLOAT_EQ(l, r);  // TOK_GE
             }
         }
         c = (left.as.i > right.as.i) - (left.as.i < right.as.i);
@@ -326,7 +388,7 @@ void expect_argc(SabfState *S, const char *name, int argc, int min, int max, int
 }
 
 int64_t expect_int_arg(SabfState *S, const char *name, Value v, int line) {
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() index must be int", name);
     return v.as.i;
 }
 
@@ -462,8 +524,12 @@ static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
     ObjList *lst = AS_LIST(other);
     for (int i = 0; i < lst->count; ++i) {
         Value pair = lst->items[i];
-        if (pair.type != VAL_LIST || AS_LIST(pair)->count != 2)
-            sabf_raise(S, ERR_TYPE, line, "Dict items must be [key, value] pairs; item %d isn't one", i);
+        if (pair.type != VAL_LIST)  // as Python: TypeError for an item that isn't a pair, ValueError for a wrong length
+            sabf_raise(S, ERR_TYPE, line, "Dict item %d must be a [key, value] list, not %s", i,
+                       value_type_to_string(pair.type));
+        if (AS_LIST(pair)->count != 2)
+            sabf_raise(S, ERR_VALUE, line, "Dict item %d has %d item%s; a [key, value] pair needs 2", i,
+                       AS_LIST(pair)->count, AS_LIST(pair)->count == 1 ? "" : "s");
         dict_set(S, d, AS_LIST(pair)->items[0], AS_LIST(pair)->items[1], line);
     }
 }
@@ -732,11 +798,11 @@ static Value *eval_args(SabfState *S, Expr **args, int argc) {
 // object[index] for lists and dicts. Both must be rooted.
 static Value eval_index(SabfState *S, Value object, Value index, int line) {
     if (object.type == VAL_LIST) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
         return list_get(S, AS_LIST(object), index.as.i, line);
     }
     if (object.type == VAL_STRING || object.type == VAL_BYTES) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s index must be an integer",
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "%s index must be an integer",
                                               object.type == VAL_STRING ? "String" : "Bytes");
         return string_index(S, object, index.as.i, line);
     }
@@ -748,7 +814,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
     }
     if (object.type == VAL_MATCH) return re_match_index(S, object, index, line);
     if (object.type == VAL_NET) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
         return net_item(S, object, index.as.i, line);
     }
     sabf_raise(S, ERR_TYPE, line, "A %s can't be indexed", value_type_to_string(object.type));
@@ -757,7 +823,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
 // object[index] = value. All three must be rooted.
 static void store_index(SabfState *S, Value object, Value index, Value value, int line) {
     if (object.type == VAL_LIST) {
-        if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
         list_set(S, AS_LIST(object), index.as.i, value, line);
     } else if (object.type == VAL_DICT) {
         dict_set(S, AS_DICT(object), index, value, line);
@@ -1382,7 +1448,7 @@ static void exec_del(SabfState *S, Stmt *st) {
         push(S, eval(S, target->as.index.index));
         Value index = S->stack[S->sp - 1];
         if (object.type == VAL_LIST) {
-            if (index.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+            if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
             ObjList *lst = AS_LIST(object);
             list_get(S, lst, index.as.i, line);  // IndexError if out of range
             int64_t pos = index.as.i < 0 ? index.as.i + lst->count : index.as.i;
@@ -1450,6 +1516,34 @@ static bool protected_block(SabfState *S, Block *block, ExecStatus *status) {
     return true;
 }
 
+// The value for `except MemoryError as e`. Making it can run out of memory too, while whatever filled memory is
+// still held; then the one made at startup is used (message "Out of memory", this error's line), so that except
+// always catches a MemoryError, as in Python, which keeps MemoryErrors ready for this.
+static Value memory_error_value(SabfState *S) {
+    jmp_buf on_error, *outer = S->error_jmp;
+    push(S, S->err_details);  // sabf_raise sets it to nil
+    int sp = S->sp, depth = S->depth, line = S->err_line;
+    char message[ERROR_MAX];
+    memcpy(message, S->err_message, ERROR_MAX);
+    Value err;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) == 0) {
+        err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), line);
+    } else {  // the second MemoryError is dropped: the first is the one being caught
+        S->sp = sp;
+        S->depth = depth;
+        S->err_kind = S->kinds[ERR_MEMORY];
+        memcpy(S->err_message, message, ERROR_MAX);
+        S->err_line = line;
+        S->err_details = S->stack[sp - 1];
+        err = S->memory_error;
+        AS_ERROR(err)->line = line;
+    }
+    S->error_jmp = outer;
+    S->sp = sp - 1;
+    return err;
+}
+
 static ExecStatus exec_try(SabfState *S, Stmt *st) {
     ExecStatus status = EXEC_NORMAL;
     bool pending = protected_block(S, &st->as.try_.body, &status);
@@ -1465,7 +1559,8 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
                 if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
             }
 
-            Value err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+            Value err = S->err_kind == S->kinds[ERR_MEMORY] ? memory_error_value(S)
+                      : make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
             AS_ERROR(err)->details = S->err_details;
             push(S, err);
             if (h->target) assign(S, h->target, err, h->line);
@@ -1875,16 +1970,66 @@ static Value ev_attr(SabfState *S, Expr *e) {
     return result;
 }
 
+// Whether target has a method called name. Types without a method table look their methods up by name inside their
+// call_*_method; their names are listed here, so keep the lists in step with those functions (a name missing here
+// makes that method unreachable, which any test of it shows).
+static bool has_method(Value target, const char *name) {
+    static const char *const ints[] = {"to_bytes", NULL};
+    static const char *const patterns[] = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
+                                           "split", NULL};
+    static const char *const matches[] = {"group", "groups", "groupdict", "start", "end", "span", "expand", NULL};
+    static const char *const nets[] = {"overlaps", "subnets", "supernet", NULL};
+    static const char *const times[] = {"replace", "format", "utc", "local", "in_zone", NULL};
+    static const char *const files[] = {"readline", "read", "write", "close", NULL};
+    static const char *const windows[] = {"add", "count", "reset", "keys", NULL};
+    static const char *const streams[] = {"close", NULL};
+    const char *const *names;
+    switch (target.type) {
+        case VAL_LIST: case VAL_DICT: case VAL_STRING: case VAL_BYTES: return method_index(target, name) >= 0;
+        case VAL_INT: case VAL_BOOL: names = ints; break;
+        case VAL_PATTERN: names = patterns; break;
+        case VAL_MATCH:   names = matches; break;
+        case VAL_NET:     names = nets; break;
+        case VAL_TIME:    names = times; break;
+        case VAL_FILE:    names = files; break;
+        case VAL_WINDOW:  names = windows; break;
+        case VAL_STREAM:  names = streams; break;
+        default:          return false;
+    }
+    for (; *names; ++names)
+        if (strcmp(*names, name) == 0) return true;
+    return false;
+}
+
+// x.name(args). As in Python, the method is found before the arguments are evaluated: a missing one raises
+// AttributeError without running them, and a namespace or module member is fetched first, then called.
 static Value ev_method(SabfState *S, Expr *e) {
     depth_in(S, e);
     int base = S->sp;
+    const char *name = e->as.method.name;
     push(S, eval(S, e->as.method.object));
+    Value target = S->stack[base], result;
+    bool member = false;
+    if (target.type + 1 != e->as.method.cache_type) {
+        if ((target.type == VAL_NAMESPACE && !(strcmp(name, "json") == 0 && http_is_response(target))) ||
+            (target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE) ||
+            target.type == VAL_MODULE) {
+            S->stack[base] = get_attribute(S, target, name, e->line);
+            member = true;
+        } else if (!has_method(target, name)) {  // the type's own error, before any argument runs
+            call_method(S, target, name, NULL, 0, NULL, 0, e->line);
+        }
+    }
     Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
-    Value target = args[-1], result;
+    if (member) {
+        result = call_value(S, args[-1], args, e->as.method.argc, e->as.method.kwnames, e->as.method.kwcount, e->line);
+        goto done;
+    }
+    target = args[-1];
     if (target.type + 1 != e->as.method.cache_type) {  // find the method by name, and keep its index if any
-        int index = method_index(target, e->as.method.name);
+        int index = method_index(target, name);
         if (!FAST(index >= 0)) {
-            result = call_method(S, target, e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
+            result = call_method(S, target, name, args, e->as.method.argc, e->as.method.kwnames,
                                  e->as.method.kwcount, e->line);
             goto done;
         }
@@ -2226,7 +2371,7 @@ static Value native_int(SabfState *S, int argc, Value *args, int line) {
     if (argc == 0) return make_int(0);
     Value x = args[0];
     if (argc == 2) {
-        if (args[1].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "int() base must be an int");
+        if (!int_like(args[1])) sabf_raise(S, ERR_TYPE, line, "int() base must be an int");
         int64_t base = args[1].as.i;
         if (base != 0 && (base < 2 || base > 36)) sabf_raise(S, ERR_VALUE, line, "int() base must be 0 or 2 to 36");
         if (x.type != VAL_STRING) sabf_raise(S, ERR_TYPE, line, "int() with a base needs a string");
@@ -2301,7 +2446,7 @@ static Value native_float(SabfState *S, int argc, Value *args, int line) {
 static Value native_range(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "range", argc, 1, 3, line);
     for (int i = 0; i < argc; ++i)
-        if (args[i].type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "range() arguments must be integers");
+        if (!int_like(args[i])) sabf_raise(S, ERR_TYPE, line, "range() arguments must be integers");
     ObjRange *r = (ObjRange *)alloc_obj(S, sizeof(ObjRange), VAL_RANGE);
     r->start = argc == 1 ? 0 : args[0].as.i;
     r->stop = argc == 1 ? args[0].as.i : args[1].as.i;
@@ -2817,6 +2962,7 @@ static void define_kinds(SabfState *S) {
         v.as.obj = &kind->obj;
         define_global(S, names[i], v);
     }
+    S->memory_error = make_error(S, S->kinds[ERR_MEMORY], "Out of memory", 13, 0);
 }
 
 static void define_sys(SabfState *S) {

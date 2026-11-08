@@ -152,12 +152,12 @@ static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern,
     sc->subject = subject;
     sc->re = REGEX(p);
     sc->ncap = 2 * (regex_groups(sc->re) + 1);
-    if (pos.type != VAL_NIL && pos.type != VAL_INT)
+    if (pos.type != VAL_NIL && !int_like(pos))
         sabf_raise(S, ERR_TYPE, line, "%s: pos must be an int, not %s", fname, value_type_to_string(pos.type));
-    if (endpos.type != VAL_NIL && endpos.type != VAL_INT)
+    if (endpos.type != VAL_NIL && !int_like(endpos))
         sabf_raise(S, ERR_TYPE, line, "%s: endpos must be an int, not %s", fname, value_type_to_string(endpos.type));
-    sc->pos = pos.type == VAL_INT ? byte_at(text, pos.as.i) : 0;
-    sc->end = endpos.type == VAL_INT ? byte_at(text, endpos.as.i) : text->len;
+    sc->pos = int_like(pos) ? byte_at(text, pos.as.i) : 0;
+    sc->end = int_like(endpos) ? byte_at(text, endpos.as.i) : text->len;
     sc->not_empty = (size_t)-1;
     // A pattern lends its work memory to one scan at a time (run_op() gives it back); a scan
     // started meanwhile (from a sub() callback) or after an error, or one that needs more room for
@@ -425,9 +425,9 @@ static Value do_sub(Scan *sc, Value repl, Value count_arg, bool subn) {
     SabfState *S = sc->S;
     const char *fname = sc->fname;
     int line = sc->line;
-    if (count_arg.type != VAL_NIL && count_arg.type != VAL_INT)
+    if (count_arg.type != VAL_NIL && !int_like(count_arg))
         sabf_raise(S, ERR_TYPE, line, "%s: count must be an int, not %s", fname, value_type_to_string(count_arg.type));
-    int64_t count = count_arg.type == VAL_INT ? count_arg.as.i : 0;
+    int64_t count = int_like(count_arg) ? count_arg.as.i : 0;
     if (count < 0) sabf_raise(S, ERR_VALUE, line, "%s: count must not be negative", fname);
     ValueType type = sc->subject.type;
     bool call = is_callable(repl);
@@ -507,10 +507,10 @@ static Value run_op(SabfState *S, int op, const char *fname, Value pattern, cons
         scan_begin(&sc, S, fname, pattern, a[1], make_nil(), make_nil(), line);
         result = do_sub(&sc, a[0], a[2], op == OP_SUBN);
     } else if (op == OP_SPLIT) {
-        if (a[1].type != VAL_NIL && a[1].type != VAL_INT)
+        if (a[1].type != VAL_NIL && !int_like(a[1]))
             sabf_raise(S, ERR_TYPE, line, "%s: maxsplit must be an int, not %s", fname, value_type_to_string(a[1].type));
         scan_begin(&sc, S, fname, pattern, a[0], make_nil(), make_nil(), line);
-        result = do_split(&sc, a[1].type == VAL_INT ? a[1].as.i : 0);
+        result = do_split(&sc, int_like(a[1]) ? a[1].as.i : 0);
     } else {
         scan_begin(&sc, S, fname, pattern, a[0], a[1], a[2], line);
         if (op == OP_FINDALL || op == OP_FINDITER) {

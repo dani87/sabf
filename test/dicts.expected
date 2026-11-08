@@ -38,5 +38,8 @@ TypeError
 pop: "nope"
 Cannot order dict and dict
 Dict changed size during iteration
-Dict items must be [key, value] pairs; item 0 isn't one
+ValueError Dict item 0 has 3 items; a [key, value] pair needs 2
+TypeError Dict item 1 must be a [key, value] list, not int
+ValueError Dict item 1 has 1 item; a [key, value] pair needs 2
 {"name": "loop", "self": {...}}
+{nan: 3} 3 true 1
