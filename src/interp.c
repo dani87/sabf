@@ -1906,14 +1906,20 @@ static Value ev_fstring(SabfState *S, Expr *e) {
     return v;
 }
 
-static Value ev_list(SabfState *S, Expr *e) {  // the items go on the stack, then into a list of that size
+// The list is made first and each item stored as soon as it's evaluated, so a literal of any length takes one
+// stack slot (items on the stack made more than STACK_MAX items "too complex").
+static Value ev_list(SabfState *S, Expr *e) {
     depth_in(S, e);
     int count = e->as.list.count;
-    Value *items = eval_args(S, e->as.list.items, count);
+    Expr **items = e->as.list.items;
     Value v = new_list(S, count);
-    if (count) memcpy(AS_LIST(v)->items, items, sizeof(Value) * (size_t)count);
-    AS_LIST(v)->count = count;
-    pop(S, count);
+    push(S, v);
+    ObjList *lst = AS_LIST(v);
+    for (int i = 0; i < count; ++i) {
+        Value item = eval(S, items[i]);
+        lst->items[lst->count++] = item;
+    }
+    pop(S, 1);
     S->depth--;
     return v;
 }
