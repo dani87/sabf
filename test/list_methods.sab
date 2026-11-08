@@ -99,6 +99,14 @@ try:
 except TypeError as e:
     print(e)  # Unsupported '*' between types list and string
 
+# repeating copies by doubling; an empty sequence is empty at once, however large the count
+print([1, 2] * 5, len([0, 1, 2] * 100001), "ab" * 3, b"xy" * 2, len("é" * 100001))  # [1, 2, 1, 2, 1, 2, 1, 2, 1, 2] 300003 ababab b"xyxy" 100001
+print([] * 9223372036854775807, "" * 9223372036854775807 == "", b"" * 4294967297)  # [] true b""
+e = []
+e *= 9223372036854775807
+print(e, 4294967297 * [])  # [] []
+print(("abc" * 1000)[2997:], ("abc" * 1000)[:4], ["a", 1] * 2)  # abc abca ["a", 1, "a", 1]
+
 # extend() appends any iterable's items, like +=, and returns nil
 x = [1]
 y = x

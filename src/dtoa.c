@@ -12,13 +12,44 @@
 #include "lang.h"
 #include "utils.h"
 
+// Adds one to the last digit of "[-]d.ddde+x" and drops trailing zeros, as %g would; false if it carries out of
+// the first digit.
+static bool digit_up(char *t) {
+    char *e = strchr(t, 'e');
+    for (char *p = e - 1;; --p) {
+        if (*p == '.') continue;
+        if (*p != '9') { ++*p; break; }
+        *p = '0';
+        if (p == t || p[-1] == '-') return false;
+    }
+    char *end = e;
+    while (end[-1] == '0') --end;
+    if (end[-1] == '.') --end;
+    memmove(end, e, strlen(e) + 1);
+    return true;
+}
+
 // The old way, for doubles outside the tables below (and compilers without 128-bit integers): any decimal of up
 // to 15 digits survives a round trip through a normal double, so %.15g already gives the shortest text when
 // that's 15 digits or fewer. Subnormals hold fewer digits: 5e-324, not 4.94065645841247e-324.
+// A power of 2 is the exception: the gap to the next double above is twice the gap below, so the nearest
+// decimal of a length can miss while the one a digit above it reads back (2^-496: 4.887898181599368e-150, not
+// ...367e-150). Those are e-notation: up to 15 digits, powers of 2 between 1e-4 and 1e15 are exact.
 static void format_float_printf(double d, char *buf, size_t size) {
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof(bits));
+    bool power_of_2 = (bits & (((uint64_t)1 << 52) - 1)) == 0;
     for (int precision = fabs(d) < DBL_MIN ? 1 : 15; precision <= 17; ++precision) {
         snprintf(buf, size, "%.*g", precision, d);
         if (fast_strtod(buf, NULL) == d) break;
+        if (power_of_2 && strchr(buf, 'e') && size >= 32) {
+            char up[32];
+            snprintf(up, sizeof(up), "%.*e", precision - 1, d);
+            if (digit_up(up) && fast_strtod(up, NULL) == d) {
+                memcpy(buf, up, strlen(up) + 1);
+                break;
+            }
+        }
     }
     if (!strpbrk(buf, ".e")) strncat(buf, ".0", size - strlen(buf) - 1);
 }
@@ -253,7 +284,7 @@ void format_float(double d, char *buf, size_t size) {
     if (signbit(d)) *p++ = '-';
     if (d == 0) {
         memcpy(p, "0.0", 4);
-    } else if (!shortest(fabs(d), &out, &e10)) {
+    } else if (!FAST(shortest(fabs(d), &out, &e10))) {
         format_float_printf(d, buf, size);
         return;
     } else {

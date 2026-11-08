@@ -717,10 +717,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
     int index = method_index(target, name);
-    if (index < 0) {
-        if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+    if (index < 0)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", target.type == VAL_LIST ? "list" : "dict", name);
-    }
     return call_method_at(S, target, index, args, argc, kwnames, kwcount, line);
 }
 
@@ -1908,14 +1906,20 @@ static Value ev_fstring(SabfState *S, Expr *e) {
     return v;
 }
 
-static Value ev_list(SabfState *S, Expr *e) {  // the items go on the stack, then into a list of that size
+// The list is made first and each item stored as soon as it's evaluated, so a literal of any length takes one
+// stack slot (items on the stack made more than STACK_MAX items "too complex").
+static Value ev_list(SabfState *S, Expr *e) {
     depth_in(S, e);
     int count = e->as.list.count;
-    Value *items = eval_args(S, e->as.list.items, count);
+    Expr **items = e->as.list.items;
     Value v = new_list(S, count);
-    if (count) memcpy(AS_LIST(v)->items, items, sizeof(Value) * (size_t)count);
-    AS_LIST(v)->count = count;
-    pop(S, count);
+    push(S, v);
+    ObjList *lst = AS_LIST(v);
+    for (int i = 0; i < count; ++i) {
+        Value item = eval(S, items[i]);
+        lst->items[lst->count++] = item;
+    }
+    pop(S, 1);
     S->depth--;
     return v;
 }
@@ -2202,15 +2206,17 @@ static Value int_from_text(SabfState *S, Value text, int base, int line) {
     uint64_t limit = negative ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
     uint64_t value = 0;
     int digits = 0;
+    bool overflow = false;  // reported once the whole text is known to be a number: int("9" * 20 + "x") is a ValueError
     for (; p < end; ++p) {
         if (*p == '_' && digits > 0 && p + 1 < end && p[1] != '_') continue;
         int d = digit_value(*p);
         if (d >= base) invalid_int(S, given, text, line);
-        if (value > (limit - d) / base) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
-        value = value * base + d;
+        if (value > (limit - d) / base) overflow = true;
+        else value = value * base + d;
         digits++;
     }
     if (digits == 0) invalid_int(S, given, text, line);
+    if (overflow) sabf_raise(S, ERR_OVERFLOW, line, "Integer overflow");
     if (!negative) return make_int((int64_t)value);
     return make_int(value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value);
 }

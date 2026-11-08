@@ -23,6 +23,7 @@ ValueError: Invalid literal for int() with base 10: "1__0"
 ValueError: Invalid literal for int() with base 10: "_1"
 ValueError: Invalid literal for int() with base 10: "1.5"
 OverflowError: Integer overflow
+ValueError: Invalid literal for int() with base 10: "99999999999999999999x"
 OverflowError: Integer overflow
 ValueError: Cannot convert nan to int
 OverflowError: Cannot convert infinity to int

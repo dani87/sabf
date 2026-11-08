@@ -30,6 +30,10 @@ true
 []
 [[1]]
 Unsupported '*' between types list and string
+[1, 2, 1, 2, 1, 2, 1, 2, 1, 2] 300003 ababab b"xyxy" 100001
+[] true b""
+[] []
+abc abca ["a", 1, "a", 1]
 [1, 2, "a", "b", 0, 1, "k", 1, 2, "a", "b", 0, 1, "k"]
 nil
 'int' is not iterable

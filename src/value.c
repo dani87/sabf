@@ -90,25 +90,36 @@ Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b) {
     return obj_value(&str->obj);
 }
 
+// Fills total bytes at dst with copies of the size bytes at src, doubling what's done each time ("7" * 3e9 is 32
+// copies, not 3e9).
+static void fill_repeated(void *dst, const void *src, size_t size, size_t total) {
+    char *out = dst;
+    if (total == 0) return;
+    memcpy(out, src, size);
+    for (size_t done = size; done < total; done *= 2) memcpy(out + done, out, done < total - done ? done : total - done);
+}
+
 // "-" * 40, b"\x00" * 4, [0] * 8. A count below 1 gives an empty value, as in Python.
 Value repeat_value(SabfState *S, Value v, int64_t count, int line) {
     if (count < 0) count = 0;
     if (v.type == VAL_LIST) {
         ObjList *lst = AS_LIST(v);
         int64_t n = lst->count;
+        if (n == 0) count = 0;  // [] * 10**18 is [] at once, not 10**18 empty copies
         if (n && count > (INT32_MAX / (int64_t)sizeof(Value)) / n)
             sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated list too large");
         Value result = new_list(S, (int)(n * count));
         ObjList *out = AS_LIST(result);
-        for (int64_t i = 0; i < count; ++i) memcpy(out->items + i * n, lst->items, sizeof(Value) * (size_t)n);
+        fill_repeated(out->items, lst->items, sizeof(Value) * (size_t)n, sizeof(Value) * (size_t)(n * count));
         out->count = (int)(n * count);
         return result;
     }
     ObjString *str = AS_STRING(v);
+    if (str->len == 0) count = 0;
     if (str->len && (uint64_t)count > (SIZE_MAX / 2) / str->len)
         sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated %s too large", value_type_to_string(v.type));
     ObjString *out = new_string(S, v.type, str->len * (size_t)count, str->length * (size_t)count);
-    for (int64_t i = 0; i < count; ++i) memcpy(out->chars + i * str->len, str->chars, str->len);
+    fill_repeated(out->chars, str->chars, str->len, str->len * (size_t)count);
     return obj_value(&out->obj);
 }
 
@@ -437,7 +448,8 @@ void list_assign_slice(SabfState *S, ObjList *lst, int64_t start, int64_t step, 
         lst->items = sabf_realloc(S, lst->items, sizeof(Value) * (size_t)lst->capacity, sizeof(Value) * (size_t)total);
         lst->capacity = (int)total;
     }
-    memmove(lst->items + start + m, lst->items + start + count, sizeof(Value) * (size_t)(n - start - count));
+    if (n - start - count)  // an empty list's items may be NULL, and memmove(NULL, NULL, 0) is undefined
+        memmove(lst->items + start + m, lst->items + start + count, sizeof(Value) * (size_t)(n - start - count));
     if (m) memcpy(lst->items + start, items->items, sizeof(Value) * (size_t)m);
     lst->count = (int)total;
 }

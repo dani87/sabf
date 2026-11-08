@@ -50,6 +50,12 @@ try:
 except TypeError as e:
     print(e)  # append() takes no keyword arguments
 
+for v in [{}, [1]]:            # a method the type doesn't have is an AttributeError, keywords or not
+    try:
+        v.sort(reverse=true) if v == {} else v.upper(x=1)
+    except AttributeError as e:
+        print(e)  # Unknown dict method 'sort' / Unknown list method 'upper'
+
 for i in range(3):             # a cached site raising its own error, again and again
     try:
         [1].index(i + 5)
