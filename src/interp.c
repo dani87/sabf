@@ -717,10 +717,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
     int index = method_index(target, name);
-    if (index < 0) {
-        if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", name);
+    if (index < 0)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", target.type == VAL_LIST ? "list" : "dict", name);
-    }
     return call_method_at(S, target, index, args, argc, kwnames, kwcount, line);
 }
 
