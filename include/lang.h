@@ -811,6 +811,10 @@ Value format_with_spec(SabfState *S, Value v, const FormatSpec *spec, int line);
 Value call_string_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                          const char *const *kwnames, int kwcount, int line);
 int   string_method_index(const char *name, bool bytes);
+// For tools/inventory.c: each_method() calls fn for every method of every type (interp.c, strings.c)
+typedef void (*MethodFn)(void *ctx, const char *type, const char *name, const char *const *params, int nparams);
+void  each_method(MethodFn fn, void *ctx);
+void  each_string_method(MethodFn fn, void *ctx);
 Value call_string_method_at(SabfState *S, int index, Value target, Value *args, int argc,
                             const char *const *kwnames, int kwcount, int line);
 Value string_index(SabfState *S, Value str, int64_t index, int line);

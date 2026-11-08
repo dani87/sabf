@@ -11,3 +11,5 @@ now an IndexError
 Maximum recursion depth exceeded
 <function down>
 [TypeError, ValueError] ValueError
+MemoryError
+PermissionError no access

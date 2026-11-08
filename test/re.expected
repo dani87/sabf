@@ -37,6 +37,7 @@ error|warn 42 0
 {"a": 1, "c": 3}
 true false
 2 2 8 16 64 256 0
+16 64 256 32 32
 ["one", "two"]
 ["a\nb"] []
 <match [3, 7] "12  ">
