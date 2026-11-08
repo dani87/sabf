@@ -106,17 +106,59 @@ static const char *op_name(int op) {
     }
 }
 
+// a / b for ints, correctly rounded as Python's: dividing the doubles would round a and b past 2^53 first
+// (2081918845191089988 / 484 is 4301485217336963.0, not ...962.5). Long division by bits gives the quotient's
+// first 54 significant bits (53 + a rounding bit) and whether anything is left over (sticky). b is not 0.
+static double int_true_divide(int64_t a, int64_t b) {
+    const int64_t exact = (int64_t)1 << 53;
+    if (FAST(a >= -exact && a <= exact && b >= -exact && b <= exact)) return (double)a / (double)b;
+    bool negative = (a < 0) != (b < 0);
+    uint64_t x = a < 0 ? 0 - (uint64_t)a : (uint64_t)a, y = b < 0 ? 0 - (uint64_t)b : (uint64_t)b;
+    if (x == 0) return negative ? -0.0 : 0.0;  // 0 / -b is -0.0, as in Python
+    uint64_t q = x / y, r = x % y, top = (uint64_t)1 << 54;  // q ends in [2^53, 2^54)
+    int exp = 0;
+    bool sticky = false;
+    while (q >= top) {
+        sticky |= q & 1;
+        q >>= 1;
+        ++exp;
+    }
+    while (q < top / 2) {  // bring down bits of the remainder: r < y <= 2^63, so 2r fits
+        r *= 2;
+        q = 2 * q + (r >= y);
+        if (r >= y) r -= y;
+        --exp;
+    }
+    sticky |= r != 0;
+    bool round = q & 1;
+    q >>= 1;
+    ++exp;
+    if (round && (sticky || (q & 1))) ++q;
+    double d = ldexp((double)q, exp);
+    return negative ? -d : d;
+}
+
 static void SABF_NORETURN unsupported(SabfState *S, int op, Value l, Value r, int line) {
     sabf_raise(S, ERR_TYPE, line, "Unsupported '%s' between types %s and %s", op_name(op),
                value_type_to_string(l.type), value_type_to_string(r.type));
 }
 
+// x ** y on floats, as Python's: zero to a finite negative power is a ZeroDivisionError (0.0 ** -inf is inf), a
+// finite result too large for a float an OverflowError, and a negative number to a fractional power a ValueError
+// (Python gives a complex number; there are none here).
+static Value float_power(SabfState *S, double x, double y, int line) {
+    if (x == 0.0 && y < 0 && isfinite(y))
+        sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
+    if (x < 0 && isfinite(x) && isfinite(y) && y != floor(y))
+        sabf_raise(S, ERR_VALUE, line, "Negative number cannot be raised to a fractional power");
+    double result = pow(x, y);
+    if (isinf(result) && isfinite(x) && isfinite(y))
+        sabf_raise(S, ERR_OVERFLOW, line, "Result of '**' is too large for a float");
+    return make_float(result);
+}
+
 static Value eval_power(SabfState *S, Value left, Value right, int line) {
-    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
-        if (as_float(left) == 0.0 && as_float(right) < 0)
-            sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
-        return make_float(pow(as_float(left), as_float(right)));
-    }
+    if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) return float_power(S, as_float(left), as_float(right), line);
 
     if (right.as.i < 0) {
         if (left.as.i == 0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Zero cannot be raised to a negative power");
@@ -188,7 +230,7 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return is_float ? make_float(lf * rf) : int_mul(S, li, ri, line);
         case TOK_SLASH:
             if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Division by zero");
-            return make_float(lf / rf);
+            return make_float(is_float ? lf / rf : int_true_divide(li, ri));
         case TOK_PERCENT:
             if (rf == 0.0) sabf_raise(S, ERR_ZERO_DIVISION, line, "Modulo by zero");
             if (!is_float) return make_int(int_mod(li, ri));
@@ -251,6 +293,20 @@ static int contains(SabfState *S, Value item, Value container, int line) {
 }
 
 // Evaluates `left op right` for == != < > <= >= in, and "not in" (TOK_NOT).
+// The order of an int and a float, exactly, as Python compares them: -1, 0 or 1, or -2 / 2 if f is nan (so that
+// negating keeps it unordered). Converting i to a double would round it past 2^53: 9007199254740993 >
+// 9007199254740992.0 is true.
+static int int_float_order(int64_t i, double f) {
+    if (isnan(f)) return 2;
+    if (FAST(i >= -((int64_t)1 << 53) && i <= (int64_t)1 << 53)) return ((double)i > f) - ((double)i < f);
+    if (f >= 9223372036854775808.0) return -1;
+    if (f < -9223372036854775808.0) return 1;
+    double whole = trunc(f);
+    int64_t fi = (int64_t)whole;
+    if (i != fi) return i < fi ? -1 : 1;
+    return (f < whole) - (f > whole);  // i == trunc(f): f's fraction decides
+}
+
 static int compare_values(SabfState *S, int op, Value left, Value right, int line) {
     if (op == TOK_IN)   return contains(S, left, right, line);
     if (op == TOK_NOT)  return !contains(S, left, right, line);
@@ -261,11 +317,15 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
     if (is_number(left) && is_number(right)) {
         if (left.type == VAL_FLOAT || right.type == VAL_FLOAT) {
             double l = as_float(left), r = as_float(right);
+            int o;  // the exact order: -1, 0, 1, or 2 if a nan makes them unordered
+            if (left.type == VAL_FLOAT && right.type == VAL_FLOAT) o = l < r ? -1 : l > r ? 1 : l == r ? 0 : 2;
+            else if (left.type == VAL_FLOAT) o = -int_float_order(right.as.i, l);
+            else o = int_float_order(left.as.i, r);
             switch (op) {
-                case TOK_LT: return l < r;
-                case TOK_GT: return l > r;
-                case TOK_LE: return l < r || FLOAT_EQ(l, r);
-                default:     return l > r || FLOAT_EQ(l, r);  // TOK_GE
+                case TOK_LT: return o == -1;
+                case TOK_GT: return o == 1;
+                case TOK_LE: return o == -1 || FLOAT_EQ(l, r);
+                default:     return o == 1 || FLOAT_EQ(l, r);  // TOK_GE
             }
         }
         c = (left.as.i > right.as.i) - (left.as.i < right.as.i);

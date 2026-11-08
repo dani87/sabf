@@ -25,3 +25,17 @@ false
 5497558138880
 3
 [1, 2, 9, 3]
+OverflowError Result of '**' is too large for a float
+OverflowError Result of '**' is too large for a float
+ValueError Negative number cannot be raised to a fractional power
+ZeroDivisionError Zero cannot be raised to a negative power
+[inf, 64.0, -0.5, 0.0]
+[inf, inf, 1.0, 1.0]
+4301485217336963.0
+-3.0744573456182584e+18 -1.0
+1.0842021724855044e-19 -0.0 9007199254740992.0
+0.5 3.5
+true true
+true false
+true false false
+[9007199254740991, 9007199254740992.0, 9007199254740993]
