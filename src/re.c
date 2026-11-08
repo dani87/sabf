@@ -37,7 +37,7 @@ static const NamedInt flag_constants[] = {
 
 static int flags_arg(SabfState *S, const char *fname, Value v, int line) {
     if (v.type == VAL_NIL) return 0;
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s: flags must be an int, not %s", fname, value_type_to_string(v.type));
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s: flags must be an int, not %s", fname, value_type_to_string(v.type));
     if (v.as.i & ~(int64_t)RE_ALL_FLAGS)
         sabf_raise(S, ERR_VALUE, line, "%s: unknown flags %" PRId64 " (use re.I, re.M, re.S, re.X, re.A)", fname, v.as.i);
     return (int)v.as.i;

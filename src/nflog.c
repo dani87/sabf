@@ -295,7 +295,7 @@ static size_t add_attr(uint8_t *p, size_t off, int type, const void *data, size_
 // fw.packets(group, timeout=nil, copy=256)
 Value fw_packets(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fw.packets", argc, 1, 3, line);
-    if (args[0].type != VAL_INT)
+    if (!int_like(args[0]))
         sabf_raise(S, ERR_TYPE, line, "fw.packets() takes an NFLOG group number (log={\"group\": 5}), not %s",
                    value_type_to_string(args[0].type));
     if (args[0].as.i < 0 || args[0].as.i > 65535) sabf_raise(S, ERR_VALUE, line, "fw.packets(): the group must be from 0 to 65535");
@@ -310,7 +310,7 @@ Value fw_packets(SabfState *S, int argc, Value *args, int line) {
     }
     int copy = COPY_RANGE;
     if (argc > 2 && args[2].type != VAL_NIL) {
-        if (args[2].type != VAL_INT)
+        if (!int_like(args[2]))
             sabf_raise(S, ERR_TYPE, line, "fw.packets() copy takes a number of bytes, not %s", value_type_to_string(args[2].type));
         if (args[2].as.i < 1 || args[2].as.i > 65535)
             sabf_raise(S, ERR_VALUE, line, "fw.packets() copy must be from 1 to 65535 bytes");

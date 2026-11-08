@@ -1105,7 +1105,7 @@ Value call_time_method(SabfState *S, Value target, const char *name, Value *args
         if (args[6].type == VAL_NIL) {
             f.nsec = c.nsec;
         } else {
-            if (args[6].type != VAL_INT || args[6].as.i < 0 || args[6].as.i > 999999999)
+            if (!int_like(args[6]) || args[6].as.i < 0 || args[6].as.i > 999999999)
                 sabf_raise(S, ERR_VALUE, line, "replace() nanosecond must be an int from 0 to 999999999");
             f.nsec = (int)args[6].as.i;
         }

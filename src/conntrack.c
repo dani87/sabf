@@ -208,7 +208,7 @@ void net_addr_filter(SabfState *S, const char *fname, const char *what, Value v,
 }
 
 int net_port_filter(SabfState *S, const char *fname, const char *what, Value v, int line) {
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s(): %s takes a port number, not %s", fname, what, value_type_to_string(v.type));
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s(): %s takes a port number, not %s", fname, what, value_type_to_string(v.type));
     if (v.as.i < 0 || v.as.i > 65535) sabf_raise(S, ERR_VALUE, line, "%s(): %s must be from 0 to 65535", fname, what);
     return (int)v.as.i;
 }
@@ -228,7 +228,7 @@ static int read_filter(SabfState *S, const char *fname, int argc, Value *kw, Fil
         f->family = s[2] ? 10 : 2;
     }
     v = kw[K_PROTO];
-    if (v.type == VAL_INT) {
+    if (int_like(v)) {
         if (v.as.i < 0 || v.as.i > 255) sabf_raise(S, ERR_VALUE, line, "%s(): proto must be from 0 to 255", fname);
         f->proto = (int)v.as.i;
     } else if (v.type == VAL_STRING) {

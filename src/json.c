@@ -545,7 +545,7 @@ static void encode(Encoder *E, Value v) {
 
 static int indent_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
     if (v.type == VAL_NIL) return fallback;
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() indent must be an int", fname);
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() indent must be an int", fname);
     if (v.as.i < 0 || v.as.i > 16) sabf_raise(S, ERR_VALUE, line, "%s() indent must be 0 to 16", fname);
     return (int)v.as.i;
 }

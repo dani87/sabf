@@ -657,7 +657,7 @@ static Value native_parallel(SabfState *S, int argc, Value *args, int line) {
         sabf_raise(S, ERR_TYPE, line, "parallel() fn must be a function, not %s", value_type_to_string(a[0].type));
     int workers = 8;
     if (a[2].type != VAL_NIL) {
-        if (a[2].type != VAL_INT)
+        if (!int_like(a[2]))
             sabf_raise(S, ERR_TYPE, line, "parallel() workers must be an int, not %s", value_type_to_string(a[2].type));
         if (a[2].as.i < 1 || a[2].as.i > WORKERS_MAX)
             sabf_raise(S, ERR_VALUE, line, "parallel() workers must be 1 to %d", WORKERS_MAX);

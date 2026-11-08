@@ -1,0 +1,35 @@
+# A bool counts as an int (0 / 1) wherever a built-in takes an int, as in Python. Seconds (timeout=, confirm=,
+# window spans) still refuse bools: timeout=true is almost certainly a mistake, not "one second".
+print(json.text([1, [2]], indent=true))
+# [
+#  1,
+#  [
+#   2
+#  ]
+# ]
+print(re.findall("a", "A a", true * re.I), re.findall("a", "A a", flags=false))  # ["A", "a"] ["a"]
+
+dir = run("mktemp", "-d").out.strip()
+path = fs.join(dir, "f")
+fs.write(path, "x", mode=0o600)
+fs.chmod(path, 0o400 | true)
+print(oct(fs.stat(path).mode & 0o777))               # 0o401
+fs.rm(dir, recursive=true)
+
+a = net.ip("10.0.0.1")
+print(a + true, true + a, a - true)                  # 10.0.0.2 10.0.0.2 10.0.0.0
+print(net.cidr("10.0.0.0/30").subnets(new_prefix=31 + true))  # [10.0.0.0/32, 10.0.0.1/32, 10.0.0.2/32, 10.0.0.3/32]
+print(net.tcp_check("127.0.0.1", true, timeout=1))  # false  (nothing listens on port 1)
+print(parallel(lambda x: x * 2, [1, 2, 3], workers=true))  # [2, 4, 6]
+print(time.at(2024, 1, 2, zone="UTC").replace(nanosecond=true).nanosecond)  # 1
+
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e.message)
+check(lambda: sleep(true))                           # TypeError: sleep() takes a number of seconds, not bool
+check(lambda: run("true", timeout=true))             # TypeError: run() timeout must be a number of seconds, not bool
+check(lambda: window(true))                          # TypeError: window() takes seconds (window(10m)), not bool
+
+sys.exit(true)                                       # exit code 1, no message

@@ -127,7 +127,7 @@ static void listen_unix(SabfState *S, Serve *sv, const char *path, Value mode, i
         sv->unix_dev = st.st_dev;
         sv->unix_ino = st.st_ino;
     }
-    if (mode.type == VAL_INT && chmod(path, (mode_t)mode.as.i) != 0) {
+    if (int_like(mode) && chmod(path, (mode_t)mode.as.i) != 0) {
         int err = errno;
         close(fd);
         os_error(S, line, err, "%s(): can't set the mode of %s", sv->name, path);
@@ -720,7 +720,7 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
             if (e->key.type == VAL_UNDEF) continue;
             const char *k = e->key.type == VAL_STRING ? AS_STRING(e->key)->chars : NULL;
             if (k && strcmp(k, "status") == 0) {
-                if (e->value.type != VAL_INT)
+                if (!int_like(e->value))
                     sabf_raise(S, ERR_TYPE, line, "serve.auth(): status must be an int, not %s",
                                value_type_to_string(e->value.type));
                 if (e->value.as.i < 200 || e->value.as.i > 599)
@@ -1116,7 +1116,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
         if (AS_STRING(item)->chars[0] == '/') unix_given = true;
     }
     if (mode.type != VAL_NIL) {
-        if (mode.type != VAL_INT)
+        if (!int_like(mode))
             sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int (0o660), not %s", fname, value_type_to_string(mode.type));
         if (mode.as.i < 0 || mode.as.i > 0777)
             sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o777", fname);

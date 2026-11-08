@@ -195,3 +195,12 @@ TypeError: fw.ban() takes 3 to 4 arguments, got 2
 TypeError: fw.unban() takes no keyword arguments
 TypeError: fw.bans(): expected a table name such as "inet filter", not int
 ValueError: fw.apply(): confirm= can't be used in a parallel() worker
+table inet b {
+	comment "managed by sabf"
+	chain c {
+		type filter hook input priority filter + 1; policy accept;
+		tcp dport 1 log group 1 accept
+		meta mark 0x00000001 accept
+	}
+}
+

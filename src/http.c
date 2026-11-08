@@ -1558,7 +1558,7 @@ static void download_args(Req *r, const Value *o) {
     }
     r->mode = fs_mode_arg(S, r->fname, o[O_MODE], -1, r->line);
     if (max.type != VAL_NIL) {
-        if (max.type != VAL_INT)
+        if (!int_like(max))
             sabf_raise(S, ERR_TYPE, r->line, "%s() max_size must be an int (bytes, like 500MB), not %s", r->fname,
                        value_type_to_string(max.type));
         if (max.as.i <= 0) sabf_raise(S, ERR_VALUE, r->line, "%s() max_size must be more than 0", r->fname);
@@ -1787,7 +1787,7 @@ static Value http_check(SabfState *S, int argc, Value *args, int line) {
         if (n > 64) sabf_raise(S, ERR_VALUE, line, "http.check() status takes at most 64 codes");
         for (int i = 0; i < n; ++i) {
             Value v = want.type == VAL_LIST ? AS_LIST(want)->items[i] : want;
-            if (v.type != VAL_INT)
+            if (!int_like(v))
                 sabf_raise(S, ERR_TYPE, line, "http.check() status must be an int or a list of ints, not %s",
                            value_type_to_string(v.type));
             if (v.as.i < 100 || v.as.i > 599) sabf_raise(S, ERR_VALUE, line, "http.check() status must be 100 to 599");

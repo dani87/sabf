@@ -674,7 +674,7 @@ static void describe(Value v, char *buf, size_t size) {
 // One number of a numeric type: an int, or a name of the type's
 static uint64_t parse_number(Ctx *C, const char *field, int type, int len, Value v) {
     const DataType *t = &types[type];
-    if (v.type == VAL_INT) {
+    if (int_like(v)) {
         if (v.as.i < 0 || (uint64_t)v.as.i > max_of(len))
             fail(C, ERR_VALUE, "%s: %lld is out of range for a %s (0 to %llu)", field, (long long)v.as.i, t->what,
                  (unsigned long long)max_of(len));
@@ -791,7 +791,7 @@ static void parse_val(Ctx *C, const char *field, int type, int len, Value v, Val
         if (first != last) o->form = F_RANGE;
         return;
     }
-    if (v.type != VAL_INT && !(v.type == VAL_STRING && t->syms)) {
+    if (!int_like(v) && !(v.type == VAL_STRING && t->syms)) {
         describe(v, d, sizeof(d));
         fail(C, ERR_TYPE, "%s: expected a %s%s, not %s", field, t->what,
              type == T_SERVICE ? " (a number, range() or \"first-last\")" : t->syms ? " (a name or number)" : "", d);
@@ -1153,7 +1153,7 @@ static void compile_nat(Ctx *C, Value d, bool snat) {
     st->len = a->version == 4 ? 4 : 16;
     st->prefix = -1;  // no port
     if (port.type != VAL_UNDEF && port.type != VAL_NIL) {
-        if (port.type != VAL_INT || port.as.i < 1 || port.as.i > 65535)
+        if (!int_like(port) || port.as.i < 1 || port.as.i > 65535)
             fail(C, ERR_VALUE, "%s: port must be a number from 1 to 65535", what);
         if (!C->l4set && C->l4 != 6 && C->l4 != 17 && C->l4 != 132 && C->l4 != 136)
             fail(C, ERR_VALUE, "%s: a port needs the rule to match tcp or udp (proto=, tcp= or udp=)", what);
@@ -1283,7 +1283,7 @@ static void compile_expr(Ctx *C, Value e) {
         if (level.type != VAL_UNDEF && group.type != VAL_UNDEF)
             fail(C, ERR_VALUE, "a log takes a level or an NFLOG group, not both (a group's packets go to a program, not the kernel log)");
         if (group.type != VAL_UNDEF) {
-            if (group.type != VAL_INT) fail(C, ERR_TYPE, "log group takes an int (0 to 65535), not %s", value_type_to_string(group.type));
+            if (!int_like(group)) fail(C, ERR_TYPE, "log group takes an int (0 to 65535), not %s", value_type_to_string(group.type));
             if (group.as.i < 0 || group.as.i > 65535) fail(C, ERR_VALUE, "log group must be from 0 to 65535");
             C->F->stmts[C->F->nstmts - 1].num2 = (int32_t)group.as.i;
         }
@@ -1425,7 +1425,7 @@ static void chain_head(Ctx *C, Value d, Chain *ch) {
     if (ch->type == 1 && ch->hook == 2) fail(C, ERR_VALUE, "chain %s: a nat chain can't use the forward hook", name->chars);
     if (ch->type == 2 && ch->hook != 3) fail(C, ERR_VALUE, "chain %s: a route chain needs the output hook", name->chars);
     ch->priority = default_priority(ch->type, ch->hook);
-    if (prio.type == VAL_INT) {
+    if (int_like(prio)) {
         if (prio.as.i < -2147483647 || prio.as.i > 2147483647) fail(C, ERR_VALUE, "chain %s: priority out of range", name->chars);
         ch->priority = (int)prio.as.i;
     } else if (prio.type == VAL_STRING) {
