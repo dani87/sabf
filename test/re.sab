@@ -75,6 +75,8 @@ print(m, m.span())                                 # <match [2, 6] "café"> [2, 
 print(re.findall(r"\d", "1٣۴"), re.findall(r"\d", "1٣۴", re.A))  # ["1", "٣", "۴"] ["1"]
 print(re.search("straße", "STRAẞE", re.I))         # <match [0, 6] "STRAẞE">
 print(re.findall("k", "KkK", re.I))           # ["K", "k", "K"]
+print(re.findall("[ſ]", "sSſ", re.I), re.findall("[K]", "kK", re.I))  # ["s", "S", "ſ"] ["k", "K"]
+print(re.findall("i", "Iiİı", re.I), re.findall("[A-Z]", "İı", re.I))  # ["I", "i", "İ", "ı"] ["İ", "ı"]
 print(re.sub(r"\s+", " ", "a  b"))       # a b
 
 # bytes

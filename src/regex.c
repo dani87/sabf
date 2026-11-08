@@ -108,10 +108,12 @@ static uint32_t upper1(uint32_t c) {
 }
 
 // Characters that are equal ignoring case fold to the same one: lower(upper(c)) maps the
-// Kelvin sign and k, long s and s, micro sign and mu together, as Python does.
+// Kelvin sign and k, long s and s, micro sign and mu together, as Python does. İ folds to i, its
+// simple lowercase (Python's re uses those), so I, i, İ and ı are one. tools/gen_unicode.py follows this.
 static uint32_t fold_char(uint32_t c, int fold) {
     if (fold == FOLD_ASCII) return c >= 'A' && c <= 'Z' ? c + 32 : c;
     if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    if (c == 0x130) return 'i';
     return lower1(upper1(c));
 }
 
@@ -150,9 +152,12 @@ static bool class_match(const Regex *re, const Class *cl, uint32_t c, int fold) 
             if (c >= 'a' && c <= 'z') in = class_has(re, cl, c - 32);
             else if (c >= 'A' && c <= 'Z') in = class_has(re, cl, c + 32);
         } else {
-            uint32_t l = lower1(c), u = upper1(c), f = lower1(u);
+            uint32_t l = lower1(c), u = upper1(c), f = lower1(u), peers[4];
             in = (l != c && class_has(re, cl, l)) || (u != c && class_has(re, cl, u)) ||
                  (f != c && f != l && class_has(re, cl, f)) || (f != u && class_has(re, cl, upper1(f)));
+            // [ſ] takes s and S: folds with members upper() / lower() don't lead to
+            for (int i = 0, n = in ? 0 : uni_fold_peers(fold_char(c, fold), peers); i < n && !in; ++i)
+                in = peers[i] != c && class_has(re, cl, peers[i]);
         }
     }
     return in != (bool)cl->negated;
