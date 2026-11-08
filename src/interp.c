@@ -524,8 +524,12 @@ static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
     ObjList *lst = AS_LIST(other);
     for (int i = 0; i < lst->count; ++i) {
         Value pair = lst->items[i];
-        if (pair.type != VAL_LIST || AS_LIST(pair)->count != 2)
-            sabf_raise(S, ERR_TYPE, line, "Dict items must be [key, value] pairs; item %d isn't one", i);
+        if (pair.type != VAL_LIST)  // as Python: TypeError for an item that isn't a pair, ValueError for a wrong length
+            sabf_raise(S, ERR_TYPE, line, "Dict item %d must be a [key, value] list, not %s", i,
+                       value_type_to_string(pair.type));
+        if (AS_LIST(pair)->count != 2)
+            sabf_raise(S, ERR_VALUE, line, "Dict item %d has %d item%s; a [key, value] pair needs 2", i,
+                       AS_LIST(pair)->count, AS_LIST(pair)->count == 1 ? "" : "s");
         dict_set(S, d, AS_LIST(pair)->items[0], AS_LIST(pair)->items[1], line);
     }
 }
