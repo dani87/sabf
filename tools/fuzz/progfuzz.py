@@ -117,6 +117,8 @@ def _eq(a, b):
         return a == b
     if type(a) is not type(b):
         return False
+    if (type(a) is list or type(a) is dict) and a is b:
+        return True  # as SABF: the same list or dict is equal to itself, even one that contains itself
     if type(a) is list:
         return len(a) == len(b) and all(_eq(x, y) for x, y in zip(a, b))
     if type(a) is dict:
