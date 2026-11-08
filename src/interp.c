@@ -1937,16 +1937,66 @@ static Value ev_attr(SabfState *S, Expr *e) {
     return result;
 }
 
+// Whether target has a method called name. Types without a method table look their methods up by name inside their
+// call_*_method; their names are listed here, so keep the lists in step with those functions (a name missing here
+// makes that method unreachable, which any test of it shows).
+static bool has_method(Value target, const char *name) {
+    static const char *const ints[] = {"to_bytes", NULL};
+    static const char *const patterns[] = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
+                                           "split", NULL};
+    static const char *const matches[] = {"group", "groups", "groupdict", "start", "end", "span", "expand", NULL};
+    static const char *const nets[] = {"overlaps", "subnets", "supernet", NULL};
+    static const char *const times[] = {"replace", "format", "utc", "local", "in_zone", NULL};
+    static const char *const files[] = {"readline", "read", "write", "close", NULL};
+    static const char *const windows[] = {"add", "count", "reset", "keys", NULL};
+    static const char *const streams[] = {"close", NULL};
+    const char *const *names;
+    switch (target.type) {
+        case VAL_LIST: case VAL_DICT: case VAL_STRING: case VAL_BYTES: return method_index(target, name) >= 0;
+        case VAL_INT: case VAL_BOOL: names = ints; break;
+        case VAL_PATTERN: names = patterns; break;
+        case VAL_MATCH:   names = matches; break;
+        case VAL_NET:     names = nets; break;
+        case VAL_TIME:    names = times; break;
+        case VAL_FILE:    names = files; break;
+        case VAL_WINDOW:  names = windows; break;
+        case VAL_STREAM:  names = streams; break;
+        default:          return false;
+    }
+    for (; *names; ++names)
+        if (strcmp(*names, name) == 0) return true;
+    return false;
+}
+
+// x.name(args). As in Python, the method is found before the arguments are evaluated: a missing one raises
+// AttributeError without running them, and a namespace or module member is fetched first, then called.
 static Value ev_method(SabfState *S, Expr *e) {
     depth_in(S, e);
     int base = S->sp;
+    const char *name = e->as.method.name;
     push(S, eval(S, e->as.method.object));
+    Value target = S->stack[base], result;
+    bool member = false;
+    if (target.type + 1 != e->as.method.cache_type) {
+        if ((target.type == VAL_NAMESPACE && !(strcmp(name, "json") == 0 && http_is_response(target))) ||
+            (target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE) ||
+            target.type == VAL_MODULE) {
+            S->stack[base] = get_attribute(S, target, name, e->line);
+            member = true;
+        } else if (!has_method(target, name)) {  // the type's own error, before any argument runs
+            call_method(S, target, name, NULL, 0, NULL, 0, e->line);
+        }
+    }
     Value *args = eval_args(S, e->as.method.args, e->as.method.argc + e->as.method.kwcount);
-    Value target = args[-1], result;
+    if (member) {
+        result = call_value(S, args[-1], args, e->as.method.argc, e->as.method.kwnames, e->as.method.kwcount, e->line);
+        goto done;
+    }
+    target = args[-1];
     if (target.type + 1 != e->as.method.cache_type) {  // find the method by name, and keep its index if any
-        int index = method_index(target, e->as.method.name);
+        int index = method_index(target, name);
         if (!FAST(index >= 0)) {
-            result = call_method(S, target, e->as.method.name, args, e->as.method.argc, e->as.method.kwnames,
+            result = call_method(S, target, name, args, e->as.method.argc, e->as.method.kwnames,
                                  e->as.method.kwcount, e->line);
             goto done;
         }
