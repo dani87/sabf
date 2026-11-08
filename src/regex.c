@@ -1553,14 +1553,16 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
     size_t *fresh = (size_t *)w;  // the captures of a thread starting a new match
     w += ALIGN_UP(sizeof(size_t) * ncap);
 
-    if (re->onepass && start <= len && (mode != RE_SEARCH || ((const OnePass *)((const char *)re + re->onepass))->anchored)) {
+    if (FAST(re->onepass && start <= len &&
+             (mode != RE_SEARCH || ((const OnePass *)((const char *)re + re->onepass))->anchored))) {
         int r = onepass(&vm, start, mode, not_empty_at, fresh, caps);  // before the literal: it's one pass too
         if (r >= 0) return r == 1;
     }
     const char *lit = literal_of(re);
     size_t lit_len = (size_t)re->lit_len;
-    if (lit_len && (start > len || !memmem_at(s + start, len - start, lit, lit_len, (size_t)re->lit_rare))) return false;
-    if (start <= len) {
+    if (FAST(lit_len && (start > len || !memmem_at(s + start, len - start, lit, lit_len, (size_t)re->lit_rare))))
+        return false;
+    if (FAST(start <= len)) {
         int r = backtrack(&vm, w, start, mode, not_empty_at, (uint32_t *)fresh, caps);
         if (r >= 0) return r == 1;
     }

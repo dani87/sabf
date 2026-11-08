@@ -23,6 +23,9 @@ jobs:
         run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
+      # FAST() shortcuts off (utils.h): the general routes must give the same results
+      - name: Build & test without the fast paths
+        run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2 -DSABF_SLOW_PATHS"
 
   sanitizers:
     name: Sanitizers (${{ matrix.name }})

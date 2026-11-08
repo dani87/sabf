@@ -8,6 +8,14 @@
 #include <string.h>
 #include <math.h>
 
+// A shortcut that has a general route next to it is written `if (FAST(cond))`. A test build with -DSABF_SLOW_PATHS
+// turns every one off, so the tests and fuzzers can check that both routes give the same results.
+#ifdef SABF_SLOW_PATHS
+#define FAST(cond) (0 && (cond))
+#else
+#define FAST(cond) (cond)
+#endif
+
 // Float == is approximate: equal if within one part in a billion (relative), or 1e-12 near zero.
 #define REL_TOL 1e-9
 #define ABS_TOL 1e-12

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "lang.h"
+#include "utils.h"
 
 // The old way, for doubles outside the tables below (and compilers without 128-bit integers): any decimal of up
 // to 15 digits survives a round trip through a normal double, so %.15g already gives the shortest text when
@@ -175,6 +176,7 @@ static bool exact_decimal(double d, uint64_t digits, int exp10) {
 // than they have; then, unless the shortest digits are exactly a, it returns -1 and the caller uses snprintf.
 // Returns the length.
 int format_fixed(double a, int decimals, bool point, char *buf) {
+    if (!FAST(true)) return -1;  // the general route: snprintf
 #ifdef SHORTEST_DIGITS
     char dig[20], num[FIXED_MAX + 1];
     int n = 1, x = 0;
