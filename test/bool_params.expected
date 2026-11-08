@@ -1,0 +1,17 @@
+[
+ 1,
+ [
+  2
+ ]
+]
+["A", "a"] ["a"]
+0o401
+10.0.0.2 10.0.0.2 10.0.0.0
+[10.0.0.0/32, 10.0.0.1/32, 10.0.0.2/32, 10.0.0.3/32]
+false
+[2, 4, 6]
+1
+TypeError: sleep() takes a number of seconds, not bool
+TypeError: run() timeout must be a number of seconds, not bool
+TypeError: window() takes seconds (window(10m)), not bool
+[exit 1]

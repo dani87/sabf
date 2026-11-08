@@ -540,7 +540,7 @@ Value net_item(SabfState *S, Value net, int64_t i, int line) {
 bool addr_binary(SabfState *S, int op, Value a, Value b, Value *out, int line) {
     if (op != TOK_PLUS && op != TOK_MINUS) return false;
     Value ip = a.type == VAL_IP ? a : b, n = a.type == VAL_IP ? b : a;
-    if (ip.type != VAL_IP || n.type != VAL_INT || (op == TOK_MINUS && a.type != VAL_IP)) return false;
+    if (ip.type != VAL_IP || !int_like(n) || (op == TOK_MINUS && a.type != VAL_IP)) return false;
     const ObjAddr *x = AS_ADDR(ip);
     int64_t delta = n.as.i;
     if (op == TOK_MINUS) {
@@ -611,7 +611,7 @@ static Value new_net(SabfState *S, int version, int prefix, U128 value) {
 }
 
 static int prefix_arg(SabfState *S, const char *fname, Value v, int line) {
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() prefix must be an int, not %s", fname,
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() prefix must be an int, not %s", fname,
                                       value_type_to_string(v.type));
     return (int)(v.as.i < -1 || v.as.i > 200 ? 200 : v.as.i);
 }

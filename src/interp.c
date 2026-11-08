@@ -2867,7 +2867,7 @@ static Value native_exit(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "exit", argc, 0, 1, line);
     S->exit_code = 0;
     S->err_message[0] = '\0';
-    if (argc == 1 && args[0].type == VAL_INT) {
+    if (argc == 1 && int_like(args[0])) {
         S->exit_code = (int)args[0].as.i;
     } else if (argc == 1 && args[0].type == VAL_STRING) {
         S->exit_code = 1;

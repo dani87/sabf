@@ -265,7 +265,7 @@ static uint32_t table_arg(SabfState *S, const Change *c, Value v, int line) {
         sabf_raise(S, ERR_VALUE, line, "%s(): table must be \"main\", \"local\", \"default\" or a number, not \"%.40s\"",
                    c->fname, s);
     }
-    if (v.type != VAL_INT)
+    if (!int_like(v))
         sabf_raise(S, ERR_TYPE, line, "%s(): table takes a name or number, not %s", c->fname, value_type_to_string(v.type));
     if (v.as.i < 1 || v.as.i > UINT32_MAX) sabf_raise(S, ERR_VALUE, line, "%s(): table must be from 1 to 4294967295", c->fname);
     return (uint32_t)v.as.i;
@@ -273,7 +273,7 @@ static uint32_t table_arg(SabfState *S, const Change *c, Value v, int line) {
 
 static int64_t uint_arg(SabfState *S, const Change *c, const char *what, Value v, int64_t min, int64_t max, int line) {
     if (v.type == VAL_NIL) return -1;
-    if (v.type != VAL_INT)
+    if (!int_like(v))
         sabf_raise(S, ERR_TYPE, line, "%s(): %s takes an int, not %s", c->fname, what, value_type_to_string(v.type));
     if (v.as.i < min || v.as.i > max)
         sabf_raise(S, ERR_VALUE, line, "%s(): %s must be from %lld to %lld", c->fname, what, (long long)min, (long long)max);

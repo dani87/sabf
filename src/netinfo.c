@@ -852,7 +852,7 @@ Value net_routes(SabfState *S, int argc, Value *args, int line) {
             if (strcmp(tables[i].name, s) == 0) o.table = tables[i].value, name = s;
         if (!o.table && !name)
             sabf_raise(S, ERR_VALUE, line, "net.routes(): table must be \"main\", \"local\", \"default\", \"all\" or a number, not \"%.40s\"", s);
-    } else if (t.type == VAL_INT) {
+    } else if (int_like(t)) {
         if (t.as.i < 1 || t.as.i > UINT32_MAX) sabf_raise(S, ERR_VALUE, line, "net.routes(): table must be from 1 to 4294967295");
         o.table = t.as.i;
     } else if (t.type != VAL_NIL) {

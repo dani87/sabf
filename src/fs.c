@@ -78,7 +78,7 @@ static Value change_done(SabfState *S) {
 
 int fs_mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line) {
     if (v.type == VAL_NIL) return fallback;
-    if (v.type != VAL_INT) sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int, like 0o644", fname);
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int, like 0o644", fname);
     if (v.as.i < 0 || v.as.i > 07777) sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o7777", fname);
     return (int)v.as.i;
 }
@@ -1147,7 +1147,7 @@ static const char *const chown_params[] = {NULL, "user", "group"};
 // A user (i == 0) or group (i == 1) given by name or id; nil gives -1 (unchanged)
 static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int line) {
     if (v.type == VAL_NIL) return (unsigned)-1;
-    if (v.type == VAL_INT) {
+    if (int_like(v)) {
         if (v.as.i < 0 || v.as.i > 0x7fffffff) sabf_raise(S, ERR_VALUE, line, "%s() ids must be 0 or more", fname);
         return (unsigned)v.as.i;
     }

@@ -78,7 +78,7 @@ static Value net_tcp_check(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "net.tcp_check", argc, 2, 3, line);
     char name[HOST_MAX + 1];
     const char *host = host_arg(S, "net.tcp_check", args[0], name, line);
-    if (args[1].type != VAL_INT)
+    if (!int_like(args[1]))
         sabf_raise(S, ERR_TYPE, line, "net.tcp_check() port must be an int, not %s", value_type_to_string(args[1].type));
     if (args[1].as.i < 1 || args[1].as.i > 65535)
         sabf_raise(S, ERR_VALUE, line, "net.tcp_check() port must be 1 to 65535, not %lld", (long long)args[1].as.i);

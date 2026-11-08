@@ -186,7 +186,7 @@ static void add(SabfState *S, Query *q, const char *a, const char *b) {
 
 static int priority_arg(SabfState *S, const char *fname, Value v, int unset, int line) {
     if (v.type == VAL_NIL) return unset;
-    if (v.type == VAL_INT) {
+    if (int_like(v)) {
         if (v.as.i < 0 || v.as.i > 7) sabf_raise(S, ERR_VALUE, line, "%s(): priority must be from 0 (emerg) to 7 (debug)", fname);
         return (int)v.as.i;
     }
@@ -549,7 +549,7 @@ static void query_flags(SabfState *S, Query *q, const Value *a, int line) {
     q->user = a[A_USER].type == VAL_BOOL && a[A_USER].as.i;
     q->lines = -1;
     if (a[A_LINES].type != VAL_NIL) {
-        if (a[A_LINES].type != VAL_INT)
+        if (!int_like(a[A_LINES]))
             sabf_raise(S, ERR_TYPE, line, "%s(): lines takes an int, not %s", q->fname, value_type_to_string(a[A_LINES].type));
         if (a[A_LINES].as.i < 0 || a[A_LINES].as.i > INT_MAX) sabf_raise(S, ERR_VALUE, line, "%s(): lines must be 0 or more", q->fname);
         q->lines = (int)a[A_LINES].as.i;
