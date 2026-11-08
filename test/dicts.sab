@@ -120,3 +120,10 @@ d[nan] = 1
 d[float("nan")] = 2
 d[-nan] = 3
 print(d, d.get(nan), nan in d, len({x: 1 for x in [nan, nan * 2, 0.0 * float("inf")]}))  # {nan: 3} 3 true 1
+
+# Neither a dict nor a list of pairs
+for f in [lambda: dict(5), lambda: {}.update(ValueError)]:
+    try:
+        f()
+    except TypeError as e:
+        print(e)  # Can't make a dict from an int / Can't make a dict from an error kind
