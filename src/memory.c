@@ -408,6 +408,7 @@ void sabf_collect(SabfState *S) {
     for (int i = 0; i < S->frame_count; ++i) mark_obj(S, &S->frames[i]->obj);
     mark_value(S, S->return_value);
     mark_value(S, S->handling);
+    mark_value(S, S->memory_error);
     mark_value(S, S->err_details);
     mark_value(S, S->args);
     mark_value(S, S->env);

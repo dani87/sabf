@@ -1516,6 +1516,34 @@ static bool protected_block(SabfState *S, Block *block, ExecStatus *status) {
     return true;
 }
 
+// The value for `except MemoryError as e`. Making it can run out of memory too, while whatever filled memory is
+// still held; then the one made at startup is used (message "Out of memory", this error's line), so that except
+// always catches a MemoryError, as in Python, which keeps MemoryErrors ready for this.
+static Value memory_error_value(SabfState *S) {
+    jmp_buf on_error, *outer = S->error_jmp;
+    push(S, S->err_details);  // sabf_raise sets it to nil
+    int sp = S->sp, depth = S->depth, line = S->err_line;
+    char message[ERROR_MAX];
+    memcpy(message, S->err_message, ERROR_MAX);
+    Value err;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) == 0) {
+        err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), line);
+    } else {  // the second MemoryError is dropped: the first is the one being caught
+        S->sp = sp;
+        S->depth = depth;
+        S->err_kind = S->kinds[ERR_MEMORY];
+        memcpy(S->err_message, message, ERROR_MAX);
+        S->err_line = line;
+        S->err_details = S->stack[sp - 1];
+        err = S->memory_error;
+        AS_ERROR(err)->line = line;
+    }
+    S->error_jmp = outer;
+    S->sp = sp - 1;
+    return err;
+}
+
 static ExecStatus exec_try(SabfState *S, Stmt *st) {
     ExecStatus status = EXEC_NORMAL;
     bool pending = protected_block(S, &st->as.try_.body, &status);
@@ -1531,7 +1559,8 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
                 if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
             }
 
-            Value err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+            Value err = S->err_kind == S->kinds[ERR_MEMORY] ? memory_error_value(S)
+                      : make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
             AS_ERROR(err)->details = S->err_details;
             push(S, err);
             if (h->target) assign(S, h->target, err, h->line);
@@ -2933,6 +2962,7 @@ static void define_kinds(SabfState *S) {
         v.as.obj = &kind->obj;
         define_global(S, names[i], v);
     }
+    S->memory_error = make_error(S, S->kinds[ERR_MEMORY], "Out of memory", 13, 0);
 }
 
 static void define_sys(SabfState *S) {

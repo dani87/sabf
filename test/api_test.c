@@ -95,6 +95,32 @@ static void test_memory_limit(void) {
     sabf_free(S);
 }
 
+// except catches a MemoryError even when memory is still too full to make the error value: strings of
+// shrinking size, kept in slots made beforehand (so no list has to grow), fill it to the last bytes, and each
+// MemoryError must be caught. The last ones can only be the error made at startup.
+static void test_memory_error_caught_when_full(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 1024 * 1024);
+    const char *source =
+        "keep = [nil] * 20000\n"
+        "i = 0\n"
+        "n = 4096\n"
+        "caught = 0\n"
+        "while n >= 1:\n"
+        "    try:\n"
+        "        while true:\n"
+        "            keep[i] = \"x\" * n\n"
+        "            i += 1\n"
+        "    except MemoryError as e:\n"
+        "        caught += 1\n"
+        "        last = e\n"
+        "        n = n // 2\n"
+        "keep = nil\n"
+        "if caught != 13 or last.message != \"Out of memory\" or last.line != 8: boom()\n";
+    CHECK(sabf_run(S, source) == SABF_OK);
+    sabf_free(S);
+}
+
 static void test_functions_outlive_their_run(void) {
     SabfState *S = sabf_new();
     CHECK(sabf_run(S, "def make(n):\n    def get():\n        return n * 2\n    return get\ng = make(21)") == SABF_OK);
@@ -304,6 +330,7 @@ int main(void) {
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();
     test_memory_limit();
+    test_memory_error_caught_when_full();
     test_command_output_limit();
     test_file_read_limit();
     test_functions_outlive_their_run();

@@ -361,6 +361,7 @@ struct SabfState {
     int      err_line;
     Value    err_details;     // nil, or a namespace whose members the error value gets (e.code, e.out)
     Value    handling;        // the error an except block is handling, for a bare `raise`
+    Value    memory_error;    // a MemoryError made at startup, for except when making one runs out of memory
     bool     exiting;         // sys.exit() is unwinding: try/except doesn't catch it
     int      exit_code;
     char     error[ERROR_MAX + 512];  // full text for sabf_error(): "Kind: message on line N [in PATH]"

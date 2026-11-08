@@ -208,6 +208,7 @@ SabfState *sabf_new(void) {
     S->return_value.type = VAL_NIL;
 
     S->handling.type = VAL_NIL;
+    S->memory_error.type = VAL_NIL;
     S->err_details.type = VAL_NIL;
     S->args.type = VAL_NIL;
     S->env.type = VAL_NIL;
