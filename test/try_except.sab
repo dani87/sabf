@@ -118,3 +118,22 @@ try:
     deep(0)
 except RecursionError as e:
     print(e)                                    # Maximum recursion depth exceeded
+
+# An except expression that fails replaces the error, and finally still runs (as in Python)
+try:
+    try:
+        int("x")
+    except no_such_kind:
+        print("not here")
+    finally:
+        print("finally ran")                    # finally ran
+except NameError as e:
+    print("NameError:", e)                      # NameError: Undefined variable: no_such_kind
+def finally_returns():
+    try:
+        [][1]
+    except 5:
+        pass
+    finally:
+        return "finally's return wins"
+print(finally_returns())                        # finally's return wins

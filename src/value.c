@@ -209,7 +209,7 @@ int is_truthy(Value v) {
     }
 }
 
-int values_equal(Value a, Value b) {
+int values_equal(SabfState *S, Value a, Value b) {
     if (is_number(a) && is_number(b)) {
         if (a.type == VAL_FLOAT || b.type == VAL_FLOAT)
             return FLOAT_EQ(as_float(a), as_float(b));
@@ -222,14 +222,25 @@ int values_equal(Value a, Value b) {
             return AS_STRING(a)->len == AS_STRING(b)->len &&
                    bytes_equal(AS_STRING(a)->chars, AS_STRING(b)->chars, AS_STRING(a)->len);
         case VAL_LIST: {
+            // The same list is equal to itself, as Python's item-by-item identity check makes it (so one that
+            // contains itself compares). Nesting counts towards EVAL_DEPTH_MAX: two different lists that contain
+            // themselves, or very deep ones, are a RecursionError instead of a C stack overflow.
             ObjList *x = AS_LIST(a), *y = AS_LIST(b);
+            if (x == y) return 1;
             if (x->count != y->count) return 0;
-            for (int i = 0; i < x->count; ++i)
-                if (!values_equal(x->items[i], y->items[i])) return 0;
-            return 1;
+            if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Maximum recursion depth exceeded");
+            int equal = 1;
+            for (int i = 0; i < x->count && equal; ++i) equal = values_equal(S, x->items[i], y->items[i]);
+            S->depth--;
+            return equal;
         }
-        case VAL_DICT:
-            return dicts_equal(AS_DICT(a), AS_DICT(b));
+        case VAL_DICT: {  // as lists
+            if (a.as.obj == b.as.obj) return 1;
+            if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Maximum recursion depth exceeded");
+            bool equal = dicts_equal(S, AS_DICT(a), AS_DICT(b));
+            S->depth--;
+            return equal;
+        }
         case VAL_NATIVE:
         case VAL_FUNCTION:
         case VAL_KIND:
@@ -247,7 +258,7 @@ int values_equal(Value a, Value b) {
         case VAL_NET:
             return addr_equal(a, b);
         case VAL_PATTERN:  // same text and flags, as in Python
-            return values_equal(AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
+            return values_equal(S, AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
                    AS_PATTERN(a)->source.type == AS_PATTERN(b)->source.type &&
                    AS_PATTERN(a)->given_flags == AS_PATTERN(b)->given_flags;
         case VAL_RANGE: {
@@ -277,7 +288,7 @@ void list_append(SabfState *S, ObjList *lst, Value item) {
 
 // The first index in [start, stop) whose item == item (values_equal), or -1. stop is at most lst->count. Ints
 // and strings are compared here directly; everything else goes through values_equal.
-int list_find(ObjList *lst, Value item, int start, int stop) {
+int list_find(SabfState *S, ObjList *lst, Value item, int start, int stop) {
     const Value *v = lst->items;
     int n = stop;
     if (item.type == VAL_INT || item.type == VAL_BOOL) {
@@ -303,7 +314,7 @@ int list_find(ObjList *lst, Value item, int start, int stop) {
         return -1;
     }
     for (int i = start; i < n; ++i)
-        if (values_equal(item, v[i])) return i;
+        if (values_equal(S, item, v[i])) return i;
     return -1;
 }
 
@@ -313,14 +324,14 @@ int list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t st
     if (start < 0) start = start + n < 0 ? 0 : start + n;
     if (stop < 0) stop = stop + n < 0 ? 0 : stop + n;
     if (stop > n) stop = n;
-    int i = start < stop ? list_find(lst, item, (int)start, (int)stop) : -1;
+    int i = start < stop ? list_find(S, lst, item, (int)start, (int)stop) : -1;
     if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.index(x): x not in list");
     return i;
 }
 
-int list_count(ObjList *lst, Value item) {
+int list_count(SabfState *S, ObjList *lst, Value item) {
     int count = 0;
-    for (int i = list_find(lst, item, 0, lst->count); i >= 0; i = list_find(lst, item, i + 1, lst->count)) count++;
+    for (int i = list_find(S, lst, item, 0, lst->count); i >= 0; i = list_find(S, lst, item, i + 1, lst->count)) count++;
     return count;
 }
 
@@ -333,7 +344,7 @@ void list_reverse(ObjList *lst) {
 }
 
 void list_remove(SabfState *S, ObjList *lst, Value item, int line) {
-    int i = list_find(lst, item, 0, lst->count);
+    int i = list_find(S, lst, item, 0, lst->count);
     if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.remove(x): x not in list");
     memmove(&lst->items[i], &lst->items[i + 1], sizeof(Value) * (size_t)(lst->count - i - 1));  // slide down one
     lst->count--;

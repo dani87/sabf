@@ -170,7 +170,7 @@ static Value args_option(SabfState *S, int argc, Value *args, int line) {
         for (int d = 0; d < n; ++d) {
             Value v = defaults ? defaults->items[d] : def;
             bool found = false;
-            for (int i = 0; i < l->count && !found; ++i) found = values_equal(l->items[i], v);
+            for (int i = 0; i < l->count && !found; ++i) found = values_equal(S, l->items[i], v);
             if (!found) sabf_raise(S, ERR_VALUE, line, "args.option() default must be one of the choices");
         }
     }
@@ -417,7 +417,7 @@ static Value convert(Parser *p, const Arg *a, Value text) {
     if (a->choices.type == VAL_LIST) {
         ObjList *l = AS_LIST(a->choices);
         bool found = false;
-        for (int i = 0; i < l->count && !found; ++i) found = values_equal(l->items[i], v);
+        for (int i = 0; i < l->count && !found; ++i) found = values_equal(S, l->items[i], v);
         if (!found) {
             char list[300] = "";
             for (int i = 0; i < l->count; ++i) {

@@ -746,7 +746,7 @@ static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (
 // An int, or a bool (which counts as 0 / 1 wherever an int is taken, as in Python: lst[true], range(true))
 static inline bool int_like(Value v) { return v.type == VAL_INT || v.type == VAL_BOOL; }
 int   is_truthy(Value v);
-int   values_equal(Value a, Value b);
+int   values_equal(SabfState *S, Value a, Value b);
 void  format_float(double d, char *buf, size_t size);
 #define FIXED_TEXT 103  // format_fixed()'s buf
 int   format_fixed(double a, int decimals, bool point, char *buf);  // "%.*f" or -1: use snprintf
@@ -771,9 +771,9 @@ Value value_to_string(SabfState *S, Value v);           // str(v); v must be roo
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
-int   list_find(ObjList *lst, Value item, int start, int stop);
+int   list_find(SabfState *S, ObjList *lst, Value item, int start, int stop);
 int   list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t stop, int line);
-int   list_count(ObjList *lst, Value item);
+int   list_count(SabfState *S, ObjList *lst, Value item);
 void  list_reverse(ObjList *lst);
 void  list_remove(SabfState *S, ObjList *lst, Value item, int line);
 void  list_insert(SabfState *S, ObjList *lst, int64_t index, Value item);
@@ -837,7 +837,7 @@ void  dict_set(SabfState *S, ObjDict *d, Value key, Value value, int line);
 bool  dict_remove(SabfState *S, ObjDict *d, Value key, Value *out);  // out may be NULL
 void  dict_clear(SabfState *S, ObjDict *d);
 Value dict_copy(SabfState *S, ObjDict *d);
-bool  dicts_equal(ObjDict *a, ObjDict *b);
+bool  dicts_equal(SabfState *S, ObjDict *a, ObjDict *b);
 size_t dict_alloc_size(int capacity);
 
 #endif // SABF_LANG_H

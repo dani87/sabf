@@ -41,3 +41,23 @@ big = []
 for i in range(300000):
     big.append(i)
 print(len(big), big[-1])  # 300000 299999
+
+# == on lists and dicts that contain themselves: the same one is equal to itself (Python's identity check),
+# two different ones, or nesting past the depth limit, are a RecursionError rather than a crash
+a = [1]
+a.append(a)
+d = {"x": 1}
+d["self"] = d
+print(a == a, a != a, [a] == [a], a in [a], [a].count(a), [a].index(a), d == d, {"k": d} == {"k": d})  # true false true true 1 0 true true
+b = [1]
+b.append(b)
+deep = []
+deep2 = []
+for i in range(10000):
+    deep = [deep]
+    deep2 = [deep2]
+for bad in [lambda: a == b, lambda: [b].remove(a), lambda: deep == deep2, lambda: deep < deep2]:
+    try:
+        bad()
+    except RecursionError as e:
+        print("RecursionError:", e)  # four times: Maximum recursion depth exceeded
