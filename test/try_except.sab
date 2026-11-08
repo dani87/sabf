@@ -83,3 +83,8 @@ print(down)                                     # <function down>
 # Kinds are values
 kinds = [TypeError, ValueError]
 print(kinds, ValueError.name)                   # [TypeError, ValueError] ValueError
+print(MemoryError.name)                         # MemoryError
+try:
+    raise PermissionError("no access")
+except OSError as e:
+    print(e.kind, e)                            # PermissionError no access

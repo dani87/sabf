@@ -61,6 +61,7 @@ print(p.search("x warn", 2), p.search("x warn", 0, 4))  # <match [2, 6] "warn"> 
 print(re.compile(r"(?P<a>.)(.)(?P<c>.)").groupindex)   # {"a": 1, "c": 3}
 print(re.compile("a+") == re.compile("a+"), re.compile("a") == re.compile("a", re.I))  # true false
 print(re.I, re.IGNORECASE, re.M, re.S, re.X, re.A, re.NOFLAG)  # 2 2 8 16 64 256 0
+print(re.DOTALL, re.VERBOSE, re.ASCII, re.U, re.UNICODE)  # 16 64 256 32 32
 print(re.findall(r"^\w+", "one\ntwo", re.M))       # ["one", "two"]
 print(re.findall(r"a.b", "a\nb", re.S), re.findall(r"a.b", "a\nb"))  # ["a\nb"] []
 print(re.search(r"""\d+   # digits
