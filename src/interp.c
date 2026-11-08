@@ -1101,9 +1101,10 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
         case EXPR_LOCAL:
             local_env(S, target)->slots[target->as.var.index] = value;
             return;
-        case EXPR_LIST: {
-            push(S, iterable_to_list(S, value, line));
-            ObjList *items = AS_LIST(S->stack[S->sp - 1]);
+        case EXPR_LIST: {  // the values go onto the stack first: a target like x[0] may change the list itself
+            int base = S->sp;
+            if (value.type != VAL_LIST) push(S, value = iterable_to_list(S, value, line));
+            ObjList *items = AS_LIST(value);
             int expected = target->as.list.count;
             if (items->count < expected)
                 sabf_raise(S, ERR_VALUE, line, "Not enough values to unpack (expected %d, got %d)", expected,
@@ -1111,8 +1112,10 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
             if (items->count > expected)
                 sabf_raise(S, ERR_VALUE, line, "Too many values to unpack (expected %d, got %d)", expected,
                            items->count);
-            for (int i = 0; i < expected; ++i) assign(S, target->as.list.items[i], items->items[i], line);
-            pop(S, 1);
+            int first = S->sp;
+            for (int i = 0; i < expected; ++i) push(S, items->items[i]);
+            for (int i = 0; i < expected; ++i) assign(S, target->as.list.items[i], S->stack[first + i], line);
+            S->sp = base;
             return;
         }
         case EXPR_SLICE:
