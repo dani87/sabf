@@ -34,6 +34,8 @@ print(net.cidr("2001:db8::/64")[-1])  # 2001:db8::ffff:ffff:ffff:ffff
 # Subnets, supernets, other ways to write a network
 print(net.cidr("10.0.0.0/24").subnets(26))  # [10.0.0.0/26, 10.0.0.64/26, 10.0.0.128/26, 10.0.0.192/26]
 print(net.cidr("10.0.0.0/24").subnets(), net.cidr("10.0.0.0/24").supernet(new_prefix=16))
+# The same prefix gives the network itself, as does the default on a /32 or /0 (as Python)
+print(net.cidr("10.0.0.0/8").subnets(8), net.cidr("10.0.0.0/8").supernet(8), net.cidr("1.2.3.4/32").subnets(), net.cidr("::/0").supernet())  # [10.0.0.0/8] 10.0.0.0/8 [1.2.3.4/32] ::/0
 # [10.0.0.0/25, 10.0.0.128/25] 10.0.0.0/16
 print(net.cidr("10.0.0.5/24", strict=false), net.cidr("10.0.0.0/255.255.0.0"), net.cidr("10.0.0.1"), net.cidr(a))
 # 10.0.0.0/24 10.0.0.0/16 10.0.0.1/32 10.0.0.1/32

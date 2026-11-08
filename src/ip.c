@@ -635,10 +635,12 @@ Value call_addr_method(SabfState *S, Value target, const char *name, Value *args
         argc = bind_keywords(S, name, names, 1, false, args, argc, kwnames, kwcount, line);
         expect_argc(S, name, argc, 0, 1, line);
         bool sub = name[1] == 'u' && name[2] == 'b';
-        int p = argc > 0 && args[0].type != VAL_NIL ? prefix_arg(S, name, args[0], line) : n->prefix + (sub ? 1 : -1);
+        // Python's: the same prefix gives the network itself, and so does the default on a /32 (/128) or /0
+        int p = argc > 0 && args[0].type != VAL_NIL ? prefix_arg(S, name, args[0], line)
+                : sub ? (n->prefix < bits ? n->prefix + 1 : bits) : (n->prefix > 0 ? n->prefix - 1 : 0);
         if (sub) {
-            if (p <= n->prefix || p > bits)
-                sabf_raise(S, ERR_VALUE, line, "subnets() new_prefix must be from %d to %d for a /%d", n->prefix + 1, bits,
+            if (p < n->prefix || p > bits)
+                sabf_raise(S, ERR_VALUE, line, "subnets() new_prefix must be from %d to %d for a /%d", n->prefix, bits,
                            n->prefix);
             if (p - n->prefix > 16)
                 sabf_raise(S, ERR_VALUE, line, "subnets(): a /%d has 2**%d /%d subnets, more than %d", n->prefix,
@@ -658,9 +660,8 @@ Value call_addr_method(SabfState *S, Value target, const char *name, Value *args
             pop(S, 1);
             return list;
         }
-        if (p < 0 || p >= n->prefix)
-            sabf_raise(S, ERR_VALUE, line, "supernet() new_prefix must be from 0 to %d for a /%d", n->prefix - 1,
-                       n->prefix);
+        if (p < 0 || p > n->prefix)
+            sabf_raise(S, ERR_VALUE, line, "supernet() new_prefix must be from 0 to %d for a /%d", n->prefix, n->prefix);
         return new_net(S, n->version, p, addr_value(n));
     }
     sabf_raise(S, ERR_ATTRIBUTE, line, "A network has no method '%s'", name);

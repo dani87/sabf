@@ -16,6 +16,7 @@ true true
 2001:db8::ffff:ffff:ffff:ffff
 [10.0.0.0/26, 10.0.0.64/26, 10.0.0.128/26, 10.0.0.192/26]
 [10.0.0.0/25, 10.0.0.128/25] 10.0.0.0/16
+[10.0.0.0/8] 10.0.0.0/8 [1.2.3.4/32] ::/0
 10.0.0.0/24 10.0.0.0/16 10.0.0.1/32 10.0.0.1/32
 {1.2.3.4: 4} true false
 {"allow": ["10.0.0.1", "10.0.0.0/8"]} [  10.0.0.1]
@@ -27,7 +28,7 @@ ValueError: net.cidr(): 10.0.0.5/24 has host bits set (the network is 10.0.0.0/2
 ValueError: net.cidr(): "10.0.0.0/33" is not a valid network: the prefix must be 0 to 32
 ValueError: IP address out of range: 255.255.255.255 + 1
 IndexError: Network index out of range
-ValueError: subnets() new_prefix must be from 25 to 32 for a /24
+ValueError: subnets() new_prefix must be from 24 to 32 for a /24
 ValueError: subnets(): a /8 has 2**22 /30 subnets, more than 65536
 OverflowError: A /64 network has 2**64 addresses, too many for an int
 TypeError: net.ip() needs a string or bytes, not int
