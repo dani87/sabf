@@ -53,19 +53,9 @@ def _pow(a, b):
             if abs(a) > 1 and b > 64:
                 raise OverflowError("int")
             return _i(a ** b)
-    # Pending: SABF gives inf where Python raises OverflowError, nan where
-    # Python gives a complex number (a negative base to a fractional power), and ZeroDivisionError for 0.0 ** -inf
-    # (Python: inf).
-    if a == 0 and b == -math.inf:
-        raise ZeroDivisionError("zero to a negative power")
-    try:
-        r = a ** b
-    except OverflowError:
-        if a != a or b != b: raise
-        return math.inf if a > 0 or float(b).is_integer() and int(b) % 2 == 0 else -math.inf if float(b).is_integer() else math.nan
-    if type(r) is complex:
-        return math.nan
-    return r
+    if _num(a) and _num(b) and -math.inf < a < 0 and math.isfinite(b) and b != math.floor(b):
+        raise ValueError("negative number to a fractional power")  # SABF has no complex numbers; checked first
+    return a ** b
 
 def _shl(a, b):
     if _ints(a, b):
@@ -100,16 +90,15 @@ def _imul(a, b):  # x *= n: a list is repeated in place
         return a
     return _i(a * b)
 
+def _or(a, b):
+    if type(a) is dict and type(b) is dict: raise TypeError("SABF has no dict |")  # Python 3.9+ merges them
+    return _i(a | b)
+
 def _mod(a, b):
     if type(a) in (str, bytes): raise TypeError("SABF has no % formatting")
     return _i(a % b)
 
 def _div(a, b):
-    # Pending: SABF divides two ints as doubles, so past 2^53 it can round differently from
-    # Python's correctly rounded int / int.
-    if _ints(a, b):
-        if b == 0: raise ZeroDivisionError("division by zero")
-        return float(a) / float(b)
     return a / b
 
 def _num(v):
@@ -136,8 +125,6 @@ def _eq(a, b):
 
 def _order(op, a, b):
     if _num(a) and _num(b):
-        if type(a) is float or type(b) is float:  # pending: SABF compares an int with a float as doubles
-            a, b = float(a), float(b)
         if op == "<": return a < b
         if op == ">": return a > b
         if op == "<=": return a < b or _eq(a, b)
@@ -155,7 +142,7 @@ def _order(op, a, b):
 def _in(a, b):
     if type(b) is list:
         return any(_eq(a, x) for x in b)
-    return a in b
+    return (_key(a) if type(b) is dict else a) in b
 
 def _cmp(op, a, b):
     if op == "==": return _eq(a, b)
@@ -172,35 +159,39 @@ def _chain(a, rest):
         a = b
     return True
 
-def _m(o, name, *a, **k):
-    # pending: SABF evaluates a method call's arguments before it looks the method up
-    if name in ("startswith", "endswith") and a and type(a[0]) is list:  # SABF takes a list where Python wants a tuple
-        a = (tuple(a[0]),) + a[1:]
-    if name == "update" and type(o) is dict and a and type(a[0]) is not dict and (
-            type(a[0]) is not list or any(type(x) is not list or len(x) != 2 for x in a[0])):
-        raise TypeError("Dict items must be [key, value] pairs")  # pending: Python says ValueError for a wrong length
-    if name == "pop" and type(o) is dict and a and type(a[0]) in (list, dict):
-        raise TypeError("unhashable key")  # CPython's pop on an empty dict doesn't hash the key
-    if name == "pop" and type(o) is list and a and type(a[0]) is bool:  # pending: see _at
-        raise TypeError("pop() index must be int")
-    if name == "insert" and type(o) is list and a and type(a[0]) is bool:  # pending: see _at
-        raise TypeError("insert() index must be int")
-    if name == "index" and type(o) is list and any(type(x) is bool for x in a[1:]):  # pending: see _at
-        raise TypeError("index() index must be int")
-    return getattr(o, name)(*a, **k)
+def _m(o, name):  # o.name(args) is written _m(o, "name")(args): the method is looked up before the arguments run
+    f = getattr(o, name)
+    def call(*a, **k):
+        if name in ("startswith", "endswith") and a and type(a[0]) is list:  # SABF takes a list, Python a tuple
+            a = (tuple(a[0]),) + a[1:]
+        if name == "update" and type(o) is dict and a and type(a[0]) not in (dict, list):
+            raise TypeError("Can't make a dict from that")  # Python takes any iterable of pairs
+        if name == "update" and type(o) is dict and a and type(a[0]) is list:
+            for x in a[0]:  # SABF takes only [key, value] lists as pairs (Python: any 2-item iterable)
+                if type(x) is not list: raise TypeError("Dict items must be [key, value] lists")
+                if len(x) != 2: raise ValueError("a [key, value] pair needs 2 items")
+                o[_key(x[0])] = x[1]
+            return None
+        if name == "pop" and type(o) is dict and a and type(a[0]) in (list, dict):
+            raise TypeError("unhashable key")  # CPython's pop on an empty dict doesn't hash the key
+        if type(o) is dict and name in ("pop", "get", "setdefault") and a:
+            a = (_key(a[0]),) + a[1:]
+        return f(*a, **k)
+    return call
+
+_NAN = float("nan")
+def _key(k):  # every nan is one dict key in SABF; Python compares nan keys by identity, so use one nan object
+    return _NAN if type(k) is float and k != k else k
 
 def _slice(o, a, b, c=None):
     if type(o) is dict: raise TypeError("A dict can't be sliced")  # Python 3.12+ looks a slice up as a key
     return o[a:b:c]
 
 def _at(o, i):
-    # pending: SABF doesn't take a bool as a list, string or bytes index
-    if type(i) is bool and type(o) in (list, str, bytes): raise TypeError("index must be an integer")
-    return o[i]
+    return o[_key(i) if type(o) is dict else i]
 
-def _ix(o, i):  # as _at, for x[i] = v and del x[i]
-    if type(i) is bool and type(o) in (list, str, bytes): raise TypeError("index must be an integer")
-    return i
+def _ix(o, i):  # the index in x[i] = v and del x[i]
+    return _key(i) if type(o) is dict else i
 
 class _ns:  # x[a:b] = v and del x[a:b]: the bounds are evaluated before the dict check, as in SABF
     def __init__(self, o): self.o = o
@@ -212,7 +203,7 @@ class _ns:  # x[a:b] = v and del x[a:b]: the bounds are evaluated before the dic
         del self.o[k]
 
 def _pos(x):
-    return x if type(x) is bool else _i(+x)  # pending: +true is true in SABF (Python: 1)
+    return _i(+x)
 
 def _fs(x, spec):
     # SABF formats anything that isn't a number or string as str(x) with the string rules
@@ -223,29 +214,36 @@ def _dict(*kvs):  # SABF adds each pair as it goes; Python evaluates every key a
     d = {}
     for f in kvs:
         k, v = f()
-        d[k] = v
+        d[_key(k)] = v
     return d
 
-def _index(lst, x):
-    if type(lst) is not list: return _m(lst, "index", x)
+def _find(lst, x):
     for i, y in enumerate(lst):
         if _eq(x, y):
             return i
     raise ValueError("not in list")
 
-def _count(lst, x):
-    if type(lst) is not list: return _m(lst, "count", x)
-    return sum(1 for y in lst if _eq(x, y))
+def _index(lst):  # _index(lst)(x), like _m: lst.index is looked up first
+    if type(lst) is not list: return _m(lst, "index")
+    return lambda x: _find(lst, x)
 
-def _remove(lst, x):
-    if type(lst) is not list: return _m(lst, "remove", x)
-    del lst[_index(lst, x)]
+def _count(lst):
+    if type(lst) is not list: return _m(lst, "count")
+    return lambda x: sum(1 for y in lst if _eq(x, y))
+
+def _remove(lst):
+    if type(lst) is not list: return _m(lst, "remove")
+    def call(x): del lst[_find(lst, x)]
+    return call
 
 def _less(a, b):  # key_less(): < only, as SABF's sort uses it
     return _order("<", a, b)
 
-def _sort(lst, key=None, reverse=False):
-    if type(lst) is not list: return _m(lst, "sort", reverse=reverse) if reverse is not False else _m(lst, "sort")
+def _sort(lst):  # _sort(lst)(key=, reverse=)
+    if type(lst) is not list: return _m(lst, "sort")
+    return lambda key=None, reverse=False: _sort_list(lst, key, reverse)
+
+def _sort_list(lst, key, reverse):
     # SABF's bottom-up merge sort (sort_list in interp.c), so even an inconsistent < (nan) gives SABF's order
     n = len(lst)
     keys = [key(x) for x in lst] if key else list(lst)
@@ -269,7 +267,7 @@ def _sort(lst, key=None, reverse=False):
 
 def _sorted(xs, key=None, reverse=False):
     lst = list(xs)
-    _sort(lst, key, reverse)
+    _sort_list(lst, key, reverse)
     return lst
 
 def _items(d): return [list(t) for t in d.items()]
@@ -495,8 +493,8 @@ class Gen:
             s = "%s %s %s" % (self.par(a, prec), op, self.par(b, prec + 1))
         if op == "/" and not pyfn: pyfn = "_div"
         if op == "%" and not pyfn: pyfn = "_mod"
+        if op == "|" and not pyfn: pyfn = "_or"
         if pyfn: p = "%s(%s, %s)" % (pyfn, a.p, b.p)
-        elif op in "|&^": p = "_i(int((%s) %s (%s)))" % (a.p, op, b.p)  # pending: true | false is 1 in SABF (Python: True)
         else: p = "_i((%s) %s (%s))" % (a.p, op, b.p)
         return E(s, p, prec)
 
@@ -517,10 +515,10 @@ class Gen:
     def method(self, obj, name, args, pyfn=None, kw=()):
         s = ", ".join([a.s for a in args] + ["%s=%s" % (k, v.s) for k, v in kw])
         if pyfn:  # a runtime function taking the object first
-            p = ", ".join([obj.p] + [a.p for a in args])
-            return E("%s.%s(%s)" % (self.par(obj, P_ATOM), name, s), "%s(%s)" % (pyfn, p))
-        p = ", ".join([obj.p, repr(name)] + [a.p for a in args] + ["%s=%s" % (k, v.p) for k, v in kw])
-        return E("%s.%s(%s)" % (self.par(obj, P_ATOM), name, s), "_m(%s)" % p)
+            p = ", ".join(a.p for a in args)
+            return E("%s.%s(%s)" % (self.par(obj, P_ATOM), name, s), "%s(%s)(%s)" % (pyfn, obj.p, p))
+        p = ", ".join([a.p for a in args] + ["%s=%s" % (k, v.p) for k, v in kw])
+        return E("%s.%s(%s)" % (self.par(obj, P_ATOM), name, s), "_m(%s, %r)(%s)" % (obj.p, name, p))
 
     def ternary(self, scope, t, d):
         a, c, b = self.expr(scope, t, d - 1), self.expr(scope, BOOL, d - 1), self.expr(scope, t, d - 1)
@@ -966,7 +964,7 @@ class Gen:
         if t == INT:
             op = self.pick(["+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>", "**"])
             e = E(str(k := self.r.randint(0, 4)), str(k)) if op in ("**", "<<") and self.chance(0.6) else self.expr(scope, INT, 2)
-            pyfn = {"**": "_pow", "<<": "_shl", "+": "_iadd", "*": "_imul", "%": "_mod"}.get(op)
+            pyfn = {"**": "_pow", "<<": "_shl", "+": "_iadd", "*": "_imul", "%": "_mod", "|": "_or"}.get(op)
             rhs = "%s(%s, %s)" % (pyfn, n, e.p) if pyfn else "_i(%s %s (%s))" % (n, op, e.p)
             self.emit(ind, "%s %s= %s" % (n, op, e.s), "%s = %s" % (n, rhs))
         elif t == FLOAT:
@@ -1009,26 +1007,26 @@ class Gen:
             k = self.r.random()
             if n in ctx.get("iterating", ()) or ctx.get("no_grow"):  # growing a list being iterated loops forever
                 k = self.r.uniform(0.4, 0.88)
-            if k < 0.2: self.emit(ind, "%s.append(%s)" % (n, (e := self.expr(scope, et, 2)).s), "_m(%s, 'append', %s)" % (n, e.p))
-            elif k < 0.3: self.emit(ind, "%s.extend(%s)" % (n, (e := self.expr(scope, t, 2)).s), "_m(%s, 'extend', %s)" % (n, e.p))
+            if k < 0.2: self.emit(ind, "%s.append(%s)" % (n, (e := self.expr(scope, et, 2)).s), "_m(%s, 'append')(%s)" % (n, e.p))
+            elif k < 0.3: self.emit(ind, "%s.extend(%s)" % (n, (e := self.expr(scope, t, 2)).s), "_m(%s, 'extend')(%s)" % (n, e.p))
             elif k < 0.4:
                 i, e = self.index_int(scope, 2), self.expr(scope, et, 2)
-                self.emit(ind, "%s.insert(%s, %s)" % (n, i.s, e.s), "_m(%s, 'insert', %s, %s)" % (n, i.p, e.p))
+                self.emit(ind, "%s.insert(%s, %s)" % (n, i.s, e.s), "_m(%s, 'insert')(%s, %s)" % (n, i.p, e.p))
             elif k < 0.5:
-                if self.chance(0.5): self.emit(ind, "print(%s.pop())" % n, "_p(_m(%s, 'pop'))" % n)
+                if self.chance(0.5): self.emit(ind, "print(%s.pop())" % n, "_p(_m(%s, 'pop')())" % n)
                 else:
                     i = self.index_int(scope, 2)
-                    self.emit(ind, "print(%s.pop(%s))" % (n, i.s), "_p(_m(%s, 'pop', %s))" % (n, i.p))
+                    self.emit(ind, "print(%s.pop(%s))" % (n, i.s), "_p(_m(%s, 'pop')(%s))" % (n, i.p))
             elif k < 0.58:
                 e = self.expr(scope, et, 2)
-                self.emit(ind, "%s.remove(%s)" % (n, e.s), "_remove(%s, %s)" % (n, e.p))
+                self.emit(ind, "%s.remove(%s)" % (n, e.s), "_remove(%s)(%s)" % (n, e.p))
             elif k < 0.68:
                 kw = []
                 if self.chance(0.3): kw.append("reverse=%s" % self.literal(BOOL).s)
                 kwp = [x.replace("true", "True").replace("false", "False") for x in kw]
-                self.emit(ind, "%s.sort(%s)" % (n, ", ".join(kw)), "_sort(%s)" % ", ".join([n] + kwp))
-            elif k < 0.72: self.emit(ind, "%s.reverse()" % n, "_m(%s, 'reverse')" % n)
-            elif k < 0.75: self.emit(ind, "%s.clear()" % n, "_m(%s, 'clear')" % n)
+                self.emit(ind, "%s.sort(%s)" % (n, ", ".join(kw)), "_sort(%s)(%s)" % (n, ", ".join(kwp)))
+            elif k < 0.72: self.emit(ind, "%s.reverse()" % n, "_m(%s, 'reverse')()" % n)
+            elif k < 0.75: self.emit(ind, "%s.clear()" % n, "_m(%s, 'clear')()" % n)
             elif k < 0.88:
                 i, e = self.index_int(scope, 2), self.expr(scope, et, 2)
                 self.emit(ind, "%s[%s] = %s" % (n, i.s, e.s), "%s[_ix(%s, %s)] = %s" % (n, n, i.p, e.p))
@@ -1044,21 +1042,21 @@ class Gen:
                 e = self.expr(scope, vt, 2)
                 self.emit(ind, "%s[%s] = %s" % (n, key.s, e.s), "%s[_ix(%s, %s)] = %s" % (n, n, key.p, e.p))
             elif k < 0.6:
-                if self.chance(0.5): self.emit(ind, "print(%s.pop(%s))" % (n, key.s), "_p(_m(%s, 'pop', %s))" % (n, key.p))
+                if self.chance(0.5): self.emit(ind, "print(%s.pop(%s))" % (n, key.s), "_p(_m(%s, 'pop')(%s))" % (n, key.p))
                 else:
                     e = self.expr(scope, vt, 2)
-                    self.emit(ind, "print(%s.pop(%s, %s))" % (n, key.s, e.s), "_p(_m(%s, 'pop', %s, %s))" % (n, key.p, e.p))
+                    self.emit(ind, "print(%s.pop(%s, %s))" % (n, key.s, e.s), "_p(_m(%s, 'pop')(%s, %s))" % (n, key.p, e.p))
             elif k < 0.72:
                 e = self.expr(scope, vt, 2)
-                self.emit(ind, "print(%s.setdefault(%s, %s))" % (n, key.s, e.s), "_p(_m(%s, 'setdefault', %s, %s))" % (n, key.p, e.p))
+                self.emit(ind, "print(%s.setdefault(%s, %s))" % (n, key.s, e.s), "_p(_m(%s, 'setdefault')(%s, %s))" % (n, key.p, e.p))
             elif k < 0.82:
                 e = self.expr(scope, t, 2)
-                self.emit(ind, "%s.update(%s)" % (n, e.s), "_m(%s, 'update', %s)" % (n, e.p))
+                self.emit(ind, "%s.update(%s)" % (n, e.s), "_m(%s, 'update')(%s)" % (n, e.p))
             elif k < 0.9:
                 self.emit(ind, "print(%s.keys(), %s.values(), %s.items())" % (n, n, n),
                           "_p(list(%s.keys()), list(%s.values()), _items(%s))" % (n, n, n))
             else:
-                self.emit(ind, "%s.clear()" % n, "_m(%s, 'clear')" % n)
+                self.emit(ind, "%s.clear()" % n, "_m(%s, 'clear')()" % n)
 
     def s_if(self, scope, ind, ctx):
         c = self.expr(scope, BOOL, 3)
