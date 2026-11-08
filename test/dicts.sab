@@ -108,3 +108,11 @@ except TypeError as e:
 loop = {"name": "loop"}
 loop["self"] = loop
 print(loop)                                # {"name": "loop", "self": {...}}
+
+# Every nan is one dict key (Python finds a nan by identity, which floats don't have here)
+nan = float("nan")
+d = {}
+d[nan] = 1
+d[float("nan")] = 2
+d[-nan] = 3
+print(d, d.get(nan), nan in d, len({x: 1 for x in [nan, nan * 2, 0.0 * float("inf")]}))  # {nan: 3} 3 true 1

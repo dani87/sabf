@@ -40,3 +40,4 @@ Cannot order dict and dict
 Dict changed size during iteration
 Dict items must be [key, value] pairs; item 0 isn't one
 {"name": "loop", "self": {...}}
+{nan: 3} 3 true 1
