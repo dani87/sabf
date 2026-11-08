@@ -24,7 +24,8 @@
 # a decision are emulated too, marked "pending", so that one known difference doesn't hide the rest. Any other
 # difference is a finding: either a bug, or a difference to document and then teach to the runtime here.
 #
-# Each run gets 10 seconds and 1 GiB of address space. A test that ran out of memory on either side isn't compared.
+# Each run gets 10 seconds and 1 GiB of address space. Nothing is compared from the first test that ran out of
+# memory on either side on.
 
 import concurrent.futures
 import os
@@ -35,7 +36,7 @@ import subprocess
 import sys
 
 PRELUDE = r'''
-import math, sys
+import math, re, sys
 MAXI, MINI = 2**63 - 1, -2**63
 
 def _i(v):
@@ -162,6 +163,14 @@ def _chain(a, rest):
     return True
 
 def _m(o, name):  # o.name(args) is written _m(o, "name")(args): the method is looked up before the arguments run
+    if type(o) is list and name in ("count", "index"):  # a list reached a string method: SABF's == finds items
+        def search(x, *bounds):
+            hits = [i for i in range(*slice(*(bounds + (None,))[:2]).indices(len(o))) if _eq(x, o[i])] if bounds else \
+                   [i for i, y in enumerate(o) if _eq(x, y)]
+            if name == "count": return len(hits)
+            if not hits: raise ValueError("not in list")
+            return hits[0]
+        return search
     f = getattr(o, name)
     def call(*a, **k):
         if name in ("startswith", "endswith") and a and type(a[0]) is list:  # SABF takes a list, Python a tuple
@@ -207,9 +216,27 @@ class _ns:  # x[a:b] = v and del x[a:b]: the bounds are evaluated before the dic
 def _pos(x):
     return _i(+x)
 
+_SPEC = re.compile(r"^(?:(.)?([<>=^]))?([-+ ])?(z)?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([a-zA-Z%])?$", re.S)
+
 def _fs(x, spec):
     # SABF formats anything that isn't a number or string as str(x) with the string rules
     if type(x) not in (int, float, bool, str): x = _str(x)
+    m = _SPEC.match(spec) if type(x) is float and 1e15 <= abs(x) < 1e17 else None
+    if m and not m.group(9) and not m.group(10):
+        # No type and no precision: SABF writes the float as str() does, which differs from Python's display
+        # between 1e15 and 1e17 (documented); sign, fill, alignment and width still apply, grouping doesn't
+        fill, align, sign, _, _, zero, width = m.groups()[:7]
+        body = _fmt(abs(x))
+        head = "-" if x < 0 else "+" if sign == "+" else " " if sign == " " else ""
+        width = int(width or 0)
+        if zero and not align: fill, align = fill or "0", "="
+        fill, align = fill or " ", align or ">"
+        pad = max(0, width - len(head) - len(body))
+        if align == "=": return head + fill * pad + body
+        text = head + body
+        if align == "<": return text + fill * pad
+        if align == "^": return fill * (pad // 2) + text + fill * (pad - pad // 2)
+        return fill * pad + text
     return format(x, spec)
 
 def _dict(*kvs):  # SABF adds each pair as it goes; Python evaluates every key and value first
@@ -273,6 +300,15 @@ def _sorted(xs, key=None, reverse=False):
     return lst
 
 def _items(d): return [list(t) for t in d.items()]
+
+def _dloop(d):  # for k in d: SABF stops when a key is added or removed (Python: when the size changed)
+    if type(d) is not dict:
+        yield from d
+        return
+    keys = list(d)
+    for k in keys:
+        yield k
+        if list(d) != keys: raise RuntimeError("Dict changed size during iteration")  # misses del + re-add last
 def _enum(xs): return [list(t) for t in enumerate(xs)]
 def _zip(a, b): return [list(t) for t in zip(a, b)]
 
@@ -885,11 +921,11 @@ class Gen:
             src = self.expr(scope, src_t, d - 1)
             inner.defs[n] = kt
             v = self.expr(inner, vt, d - 1)
-            return E("{%s: %s for %s in %s}" % (n, v.s, n, self.par(src, P_OR)), "{%s: (%s) for %s in (%s)}" % (n, v.p, n, src.p))
+            return E("{%s: %s for %s in %s}" % (n, v.s, n, self.par(src, P_OR)), "{_key(%s): (%s) for %s in (%s)}" % (n, v.p, n, src.p))
         if r < 0.65: return self.method(self.expr(scope, t, d - 1), "copy", [])
         if r < 0.75:
             ks, vs = self.expr(scope, LIST_OF[kt], d - 1), self.expr(scope, LIST_OF[vt], d - 1)
-            return E("dict(zip(%s, %s))" % (ks.s, vs.s), "dict(_zip(%s, %s))" % (ks.p, vs.p))
+            return E("dict(zip(%s, %s))" % (ks.s, vs.s), "{_key(k): v for k, v in _zip(%s, %s)}" % (ks.p, vs.p))
         return self.leaf(scope, t)
 
     def call_helper(self, scope, t, d):
@@ -953,7 +989,7 @@ class Gen:
             sep = self.pick(["", "-", ", "])
             kw_s, kw_p = ", sep=%s" % lit_str(sep), ""
             self.emit(ind, "print(%s%s)" % (", ".join(e.s for e in es), kw_s),
-                      "print(%s.join([%s]))" % (lit_str(sep), ", ".join("_str(%s)" % e.p for e in es)))
+                      "print(%s.join([_str(v) for v in [%s]]))" % (lit_str(sep), ", ".join(e.p for e in es)))  # all first
             return
         self.emit(ind, "print(%s)" % ", ".join(e.s for e in es), "_p(%s)" % ", ".join(e.p for e in es))
 
@@ -973,7 +1009,7 @@ class Gen:
             op = self.pick(["+", "-", "*", "/", "//", "%"])
             e = self.expr(scope, self.pick([FLOAT, INT]), 2)
             pyfn = {"/": "_div", "+": "_iadd", "*": "_imul", "%": "_mod"}.get(op)
-            rhs = "%s(%s, %s)" % (pyfn, n, e.p) if pyfn else "%s %s (%s)" % (n, op, e.p)
+            rhs = "%s(%s, %s)" % (pyfn, n, e.p) if pyfn else "_i(%s %s (%s))" % (n, op, e.p)  # it may hold an int
             self.emit(ind, "%s %s= %s" % (n, op, e.s), "%s = %s" % (n, rhs))
         elif t == STR:
             if self.chance(0.8):
@@ -1102,7 +1138,7 @@ class Gen:
                 head_s, head_p = "for %s, %s in %s.items():" % (a, b, self.par(src, P_ATOM)), "for %s, %s in _items(%s):" % (a, b, src.p)  # a list in SABF, not a view
             else:
                 del inner.defs[b]
-                head_s, head_p = "for %s in %s:" % (a, src.s), "for %s in %s:" % (a, src.p)
+                head_s, head_p = "for %s in %s:" % (a, src.s), "for %s in _dloop(%s):" % (a, src.p)
         else:
             t = self.pick([LI, LS])
             src = self.expr(scope, t, 2)
@@ -1376,15 +1412,27 @@ def compare(seed, sabf, other, out_dir, ntests, work):
     if pc != 0 and not po:
         return 0, 0, "seed %d: the Python side failed: %s" % (seed, pe.strip().splitlines()[-1:] if pe else pc)
     st, pt = split_tests(so), split_tests(po)
-    # the two run out of memory at different points, so a test that did on either side isn't compared
-    diffs = [k for k in pt if st.get(k) != pt[k] and not any("MemoryError" in x for x in st.get(k, []) + pt[k])]
-    if "MemoryError" in se:  # SABF stopped: memory was still full when `except` made the error value
-        diffs = [k for k in diffs if k in st and k != list(st)[-1]]
+    keys = list(pt)
+
+    def compared(*runs):
+        # The tests before the first one that ran out of memory in any of runs ((tests, stderr) pairs). The runs
+        # stop at different points, and what a test leaves behind (a list that kept doubling) then differs, so
+        # nothing from there on is compared.
+        n = len(keys)
+        for tests, err in runs:
+            for i, k in enumerate(keys[:n]):
+                if any("MemoryError" in x for x in tests.get(k, [])): n = i; break
+            if "MemoryError" in err and tests:  # stopped: memory was still full when `except` made the error
+                last = list(tests)[-1]
+                if last in keys[:n]: n = keys.index(last)
+        return keys[:n]
+
+    diffs = [k for k in compared((st, se), (pt, pe)) if st.get(k) != pt[k]]
     if other:
-        oo, _, _ = run_one([os.path.abspath(other)], sp)
+        oo, oe, _ = run_one([os.path.abspath(other)], sp)
         if oo != so:
             ot = split_tests(oo or "")
-            diffs += ["other:" + k for k in st if ot.get(k) != st[k]]
+            diffs += ["other:" + k for k in compared((st, se), (ot, oe or "")) if ot.get(k) != st.get(k)]
     total += len(pt) - 1
     if diffs:  # the same program again, with SABF's messages and lines, for the report
         with open(sp, "w") as f:

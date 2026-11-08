@@ -12,5 +12,6 @@ Can't assign 2 items to an extended slice of 3
 [1, 3, 5, 7, 9]
 [1, 3, 7]
 ValueError: Slice step can't be zero
+ValueError: Slice step can't be zero
 TypeError: Slice indices must be integers or nil, not float
 TypeError: A string doesn't support slice assignment

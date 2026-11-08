@@ -21,3 +21,4 @@ Maximum recursion depth exceeded
 finally ran
 NameError: Undefined variable: no_such_kind
 finally's return wins
+from try from except

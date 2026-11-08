@@ -1157,9 +1157,9 @@ static Value get_slice(SabfState *S, Value object, const Value *bounds, int line
 static void set_slice(SabfState *S, Value object, const Value *bounds, Value value, int line) {
     if (object.type != VAL_LIST)
         sabf_raise(S, ERR_TYPE, line, "A %s doesn't support slice assignment", value_type_to_string(object.type));
-    push(S, iterable_to_list(S, value, line));  // a new list, so lst[:] = lst works
     ObjList *lst = AS_LIST(object);
-    SliceRange r = slice_range(S, bounds, lst->count, line);
+    SliceRange r = slice_range(S, bounds, lst->count, line);  // first, as Python: lst[::0] = 5 is about the step
+    push(S, iterable_to_list(S, value, line));  // a new list, so lst[:] = lst works (no script code runs here)
     list_assign_slice(S, lst, r.start, r.step, r.count, AS_LIST(S->stack[S->sp - 1]), line);
     pop(S, 1);
 }
@@ -1618,10 +1618,12 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
         bool exiting = S->exiting;
         S->exiting = false;
         push(S, S->err_details);
+        push(S, S->return_value);  // a return from the body or a clause: calls in finally set their own
 
         ExecStatus finally_status = exec_block(S, st->as.try_.finally_block);
-        S->err_details = S->stack[S->sp - 1];
-        pop(S, 1);
+        if (finally_status != EXEC_RETURN) S->return_value = S->stack[S->sp - 1];
+        S->err_details = S->stack[S->sp - 2];
+        pop(S, 2);
         if (finally_status != EXEC_NORMAL) return finally_status;  // as in Python, this drops the error
 
         S->err_kind = kind;

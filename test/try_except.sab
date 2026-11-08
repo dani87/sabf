@@ -137,3 +137,21 @@ def finally_returns():
     finally:
         return "finally's return wins"
 print(finally_returns())                        # finally's return wins
+
+# A return in try (or except) keeps its value while finally runs code that calls functions
+def helper():
+    return "helper's value"
+def returns_from_try():
+    try:
+        return "from try"
+    finally:
+        helper()
+        [helper() for i in range(2)]
+def returns_from_except():
+    try:
+        [][1]
+    except IndexError:
+        return "from except"
+    finally:
+        helper()
+print(returns_from_try(), returns_from_except())  # from try from except

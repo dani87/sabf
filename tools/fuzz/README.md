@@ -39,6 +39,8 @@ where the two differ on purpose:
 - `startswith` takes a list;
 - a negative number to a fractional power is a ValueError (no complex numbers);
 - every nan is one dict key;
+- adding or removing a key while a `for` loops over the dict is a RuntimeError (Python only checks the size);
+- floats from 1e15 to 1e17 formatted with a spec that has no type or precision use SABF's float text (`1.5e+15`);
 - there's no `dict | dict`.
 
 Differences that are still undecided are emulated there too, marked `pending`, so that one known difference
@@ -66,7 +68,8 @@ The exit code is 1 if anything differed. Each run gets 10 seconds and 1 GiB of a
 
 - a program that runs longer on either side is reported as a timeout and skipped (rare: a loop that makes a list
   grow exponentially);
-- a test that ran out of memory on either side isn't compared, since the two run out at different points.
+- nothing is compared from the first test that ran out of memory on either side (or in the `--other` build) on,
+  since the runs stop at different points and what that test leaves behind (a list that kept doubling) differs.
 
 ## difffuzz.py: the subsystems checked against Python
 
