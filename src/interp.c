@@ -630,6 +630,7 @@ static const char *const list_methods[] = {"append", "remove", "extend", "insert
 enum { DM_GET, DM_KEYS, DM_VALUES, DM_ITEMS, DM_POP, DM_SETDEFAULT, DM_UPDATE, DM_CLEAR, DM_COPY, DM_COUNT_ALL };
 static const char *const dict_methods[] = {"get", "keys", "values", "items", "pop", "setdefault", "update",
                                            "clear", "copy"};
+static const char *const sort_params[] = {"key", "reverse"};  // lst.sort() and sorted()
 
 static int name_index(const char *const *names, int count, const char *name) {
     for (int i = 0; i < count; ++i)
@@ -693,8 +694,7 @@ static Value call_list_method(SabfState *S, ObjList *lst, int index, Value *args
                               const char *const *kwnames, int kwcount, int line) {
     const char *name = list_methods[index];
     if (index == LM_SORT) {
-        static const char *const names[] = {"key", "reverse"};
-        bind_keywords(S, name, names, 2, true, args, argc, kwnames, kwcount, line);
+        bind_keywords(S, name, sort_params, 2, true, args, argc, kwnames, kwcount, line);
         expect_argc(S, name, argc, 0, 0, line);
         sort_list(S, lst, args[0], is_truthy(args[1]), line);
         return make_nil();
@@ -1970,35 +1970,52 @@ static Value ev_attr(SabfState *S, Expr *e) {
     return result;
 }
 
-// Whether target has a method called name. Types without a method table look their methods up by name inside their
-// call_*_method; their names are listed here, so keep the lists in step with those functions (a name missing here
-// makes that method unreachable, which any test of it shows).
-static bool has_method(Value target, const char *name) {
-    static const char *const ints[] = {"to_bytes", NULL};
-    static const char *const patterns[] = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
-                                           "split", NULL};
-    static const char *const matches[] = {"group", "groups", "groupdict", "start", "end", "span", "expand", NULL};
-    static const char *const nets[] = {"overlaps", "subnets", "supernet", NULL};
-    static const char *const times[] = {"replace", "format", "utc", "local", "in_zone", NULL};
-    static const char *const files[] = {"readline", "read", "write", "close", NULL};
-    static const char *const windows[] = {"add", "count", "reset", "keys", NULL};
-    static const char *const streams[] = {"close", NULL};
+// The methods of the types without a method_index() table, which look them up by name in their call_*_method.
+static const char *const int_methods[] = {"to_bytes", NULL};
+static const char *const pattern_methods[] = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn",
+                                              "split", NULL};
+static const char *const match_methods[] = {"group", "groups", "groupdict", "start", "end", "span", "expand", NULL};
+static const char *const net_methods[] = {"overlaps", "subnets", "supernet", NULL};
+static const char *const time_methods[] = {"replace", "format", "utc", "local", "in_zone", NULL};
+static const char *const file_methods[] = {"readline", "read", "write", "close", NULL};
+static const char *const window_methods[] = {"add", "count", "reset", "keys", NULL};
+static const char *const stream_methods[] = {"close", NULL};
+static const struct {
+    ValueType          type;
+    const char        *what;  // the type's name for tools/inventory.c
     const char *const *names;
-    switch (target.type) {
-        case VAL_LIST: case VAL_DICT: case VAL_STRING: case VAL_BYTES: return method_index(target, name) >= 0;
-        case VAL_INT: case VAL_BOOL: names = ints; break;
-        case VAL_PATTERN: names = patterns; break;
-        case VAL_MATCH:   names = matches; break;
-        case VAL_NET:     names = nets; break;
-        case VAL_TIME:    names = times; break;
-        case VAL_FILE:    names = files; break;
-        case VAL_WINDOW:  names = windows; break;
-        case VAL_STREAM:  names = streams; break;
-        default:          return false;
-    }
-    for (; *names; ++names)
-        if (strcmp(*names, name) == 0) return true;
+} named_methods[] = {
+    {VAL_INT, "int", int_methods},          {VAL_PATTERN, "Pattern", pattern_methods},
+    {VAL_MATCH, "Match", match_methods},    {VAL_NET, "network", net_methods},
+    {VAL_TIME, "Time", time_methods},       {VAL_FILE, "file", file_methods},
+    {VAL_WINDOW, "window", window_methods}, {VAL_STREAM, "stream", stream_methods},
+};
+
+// Whether target has a method called name. Keep named_methods in step with the call_*_method functions: a name
+// missing there makes that method unreachable, which any test of it shows.
+static bool has_method(Value target, const char *name) {
+    if (target.type == VAL_LIST || target.type == VAL_DICT || target.type == VAL_STRING || target.type == VAL_BYTES)
+        return method_index(target, name) >= 0;
+    ValueType type = target.type == VAL_BOOL ? VAL_INT : target.type;
+    for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
+        if (named_methods[i].type == type) {
+            for (const char *const *names = named_methods[i].names; *names; ++names)
+                if (strcmp(*names, name) == 0) return true;
+            return false;
+        }
     return false;
+}
+
+// Every method of every type, for tools/inventory.c: fn(ctx, type, name, params, nparams) with the keyword
+// parameters, or nparams -1 where they aren't in a table (the method binds them itself).
+void each_method(MethodFn fn, void *ctx) {
+    for (int i = 0; i < LM_COUNT_ALL; ++i)
+        fn(ctx, "list", list_methods[i], i == LM_SORT ? sort_params : NULL, i == LM_SORT ? 2 : 0);
+    for (int i = 0; i < DM_COUNT_ALL; ++i) fn(ctx, "dict", dict_methods[i], NULL, 0);
+    each_string_method(fn, ctx);
+    for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
+        for (const char *const *names = named_methods[i].names; *names; ++names)
+            fn(ctx, named_methods[i].what, *names, NULL, -1);
 }
 
 // x.name(args). As in Python, the method is found before the arguments are evaluated: a missing one raises
@@ -2999,14 +3016,13 @@ void define_builtins(SabfState *S) {
     define_native(S, "list", native_list);
     define_native(S, "dict", native_dict);
     static const char *const min_params[] = {"key", "default"};
-    static const char *const sorted_params[] = {"key", "reverse"};
     static const char *const start_params[] = {NULL, "start"};
     static const char *const zip_params[] = {"strict"};
     static const char *const round_params[] = {NULL, "ndigits"};
     define_builtin(S, "min", native_min, min_params, 2, true)->unset_undef = true;
     define_builtin(S, "max", native_max, min_params, 2, true)->unset_undef = true;
     define_builtin(S, "sum", native_sum, start_params, 2, false);
-    define_builtin(S, "sorted", native_sorted, sorted_params, 2, true);
+    define_builtin(S, "sorted", native_sorted, sort_params, 2, true);
     define_native(S, "reversed", native_reversed);
     define_builtin(S, "enumerate", native_enumerate, start_params, 2, false);
     define_builtin(S, "zip", native_zip, zip_params, 1, true);

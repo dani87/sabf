@@ -909,6 +909,21 @@ static const struct {
     {"hex", {"sep", "bytes_per_sep"}},
 };
 
+// Every string and bytes method with its keyword parameters, for each_method() (interp.c)
+void each_string_method(MethodFn fn, void *ctx) {
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i) {
+        const char *const *params = NULL;
+        int nparams = 0;
+        for (size_t k = 0; k < sizeof(keyword_methods) / sizeof(keyword_methods[0]); ++k)
+            if (strcmp(keyword_methods[k].name, methods[i].name) == 0) {
+                params = keyword_methods[k].params;
+                nparams = params[1] ? 2 : 1;
+            }
+        if (methods[i].types & FOR_STR) fn(ctx, "str", methods[i].name, params, nparams);
+        if (methods[i].types & FOR_BYTES) fn(ctx, "bytes", methods[i].name, params, nparams);
+    }
+}
+
 // The index in methods[] of a string (or bytes) method, or -1 if there's none by that name.
 int string_method_index(const char *name, bool bytes) {
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); ++i)

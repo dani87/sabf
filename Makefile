@@ -47,6 +47,9 @@ sabf: build/main.o $(LIB_OBJ) $(TLS_OBJ)
 api_test: build/api_test.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
+inventory: build/inventory.o $(LIB_OBJ) $(TLS_OBJ)
+	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+
 # Every object depends on every header and on the flags it was built with (a stamp file that changes only
 # when they do), so changing a struct or switching to a sanitizer build rebuilds what it must
 build/main.o: src/main.c $(HDR) build/flags build/version
@@ -56,6 +59,9 @@ build/%.o: src/%.c $(HDR) build/flags
 	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(call flags_for,$*) -c $< -o $@
 
 build/api_test.o: test/api_test.c $(HDR) build/flags
+	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -c $< -o $@
+
+build/inventory.o: tools/inventory.c $(HDR) build/flags
 	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -c $< -o $@
 
 build/mbedtls/%.o: $(TLS_DIR)/library/%.c build/mbedtls/flags $(wildcard $(TLS_DIR)/include/*.h)
@@ -79,7 +85,7 @@ test: sabf api_test
 	./api_test
 
 clean:
-	rm -f sabf api_test
+	rm -f sabf api_test inventory
 	rm -rf build
 
 FORCE:
