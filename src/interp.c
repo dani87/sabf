@@ -271,9 +271,26 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
     return make_int(~v.as.i);
 }
 
+// A float is in a range when an item == it (approximately, as values_equal): the items nearest to it are the
+// best candidates, found in exact integer arithmetic from floor(f) clamped to the range.
+static int float_in_range(const ObjRange *r, double f) {
+    uint64_t n = range_length(r);
+    if (n == 0 || isnan(f)) return 0;
+    int64_t last = range_item(r, n - 1);
+    int64_t lo = r->step > 0 ? r->start : last, hi = r->step > 0 ? last : r->start;
+    double whole = floor(f);
+    int64_t t = whole < -9223372036854775808.0 ? INT64_MIN : whole >= 9223372036854775808.0 ? INT64_MAX : (int64_t)whole;
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    uint64_t step = r->step > 0 ? (uint64_t)r->step : 0 - (uint64_t)r->step;
+    int64_t below = (int64_t)((uint64_t)lo + ((uint64_t)t - (uint64_t)lo) / step * step);
+    return FLOAT_EQ((double)below, f) || (below < hi && FLOAT_EQ((double)(int64_t)((uint64_t)below + step), f));
+}
+
 static int contains(SabfState *S, Value item, Value container, int line) {
     if (container.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(container);
+        if (item.type == VAL_FLOAT) return float_in_range(r, item.as.f);
         if (!int_like(item)) return 0;
         int64_t x = item.as.i;
         if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) return 0;
@@ -1260,16 +1277,18 @@ static void exec_augassign(SabfState *S, Stmt *st) {
 // range. The iterable must be rooted for as long as the Iter is used.
 typedef struct {
     Value    v;
-    int64_t  i, n;
+    int64_t  i;     // list, dict, string, bytes
+    uint64_t k, n;  // range, network: item k of n
     uint32_t version;
 } Iter;
 
 static void iter_start(SabfState *S, Iter *it, Value v, int line) {
     it->v = v;
     it->i = 0;
+    it->k = 0;
     if (v.type == VAL_DICT) it->version = AS_DICT(v)->version;
     else if (v.type == VAL_RANGE) it->n = range_length(AS_RANGE(v));
-    else if (v.type == VAL_NET) it->n = net_count(v);
+    else if (v.type == VAL_NET) it->n = (uint64_t)net_count(v);
     else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES && v.type != VAL_FILE &&
              v.type != VAL_STREAM)
         sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
@@ -1300,12 +1319,12 @@ static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
             *item = stream_next(S, it->v, line);
             return item->type != VAL_NIL;
         case VAL_RANGE:
-            if (it->i >= it->n) return false;
-            *item = make_int(AS_RANGE(it->v)->start + it->i++ * AS_RANGE(it->v)->step);
+            if (it->k >= it->n) return false;
+            *item = make_int(range_item(AS_RANGE(it->v), it->k++));
             return true;
         case VAL_NET:  // a new IP: root it before allocating anything else
-            if (it->i >= it->n) return false;
-            *item = net_item(S, it->v, it->i++, line);
+            if (it->k >= it->n) return false;
+            *item = net_item(S, it->v, (int64_t)it->k++, line);
             return true;
         default: {  // strings can't change, so the offset in it->i stays valid
             ObjString *str = AS_STRING(it->v);
@@ -1349,10 +1368,10 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
     ExecStatus result = EXEC_NORMAL;
     if (iterable.type == VAL_RANGE && (env || global)) {
         ObjRange *r = AS_RANGE(iterable);
-        int64_t n = range_length(r);
-        for (int64_t i = 0; i < n; ++i) {
+        uint64_t n = range_length(r);
+        for (uint64_t i = 0; i < n; ++i) {
             DEADLINE_TICK(S, st->line);
-            Value v = make_int(r->start + i * r->step);
+            Value v = make_int(range_item(r, i));
             if (env) env->slots[slot] = v;
             else S->globals[slot] = v;
             ExecStatus status = exec_block(S, &st->as.for_.body);
@@ -2320,7 +2339,11 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->length);
     if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
     if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
-    if (arg.type == VAL_RANGE) return make_int(range_length(AS_RANGE(arg)));
+    if (arg.type == VAL_RANGE) {  // range(-2**63, 2**63 - 1) works, but its length doesn't fit, as in Python
+        uint64_t n = range_length(AS_RANGE(arg));
+        if (n > INT64_MAX) sabf_raise(S, ERR_OVERFLOW, line, "len() of this range is too large");
+        return make_int((int64_t)n);
+    }
     if (arg.type == VAL_NET) return make_int(net_length(S, arg, line));
     if (arg.type == VAL_WINDOW) return make_int(window_length(S, arg));
     sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts, ranges, networks and windows");
@@ -2510,10 +2533,6 @@ static Value native_range(SabfState *S, int argc, Value *args, int line) {
     r->stop = argc == 1 ? args[0].as.i : args[1].as.i;
     r->step = argc == 3 ? args[2].as.i : 1;
     if (r->step == 0) sabf_raise(S, ERR_VALUE, line, "range() step must not be zero");
-    // keep every length and element offset within int64
-    uint64_t span = r->start < r->stop ? (uint64_t)r->stop - (uint64_t)r->start
-                                       : (uint64_t)r->start - (uint64_t)r->stop;
-    if (span > INT64_MAX) sabf_raise(S, ERR_OVERFLOW, line, "range() is too large");
     Value v;
     v.type = VAL_RANGE;
     v.as.obj = &r->obj;

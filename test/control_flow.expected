@@ -22,6 +22,14 @@ skip db1
 range(2, 20, 5) 4 true false
 0 range(-3, 3)
 1000000000000000000 true
+true false false false false true
+false false
+true true true
+false false true
+true true true false
+[-9223372036854775808, -4611686018427387904, 0, 4611686018427387904]
+[9223372036854775807, 0, -9223372036854775807]
+len() of this range is too large
 16
 12
 ab
