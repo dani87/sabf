@@ -99,6 +99,7 @@ they're compared:
 | `float` | `str(float)`, `.Nf` / `e` / `g` precision, `float(text)`, `round(x, n)` |
 | `number` | `/ // % * + -` and comparisons near the int64 limits, `sum`, `round(int, n)`, `int` / `float` / `abs` |
 | `unicode` | `upper` / `lower` / `is*` on tricky strings, `decode` / `encode` with every error mode |
+| `strings` | every str and bytes method in `strings.c`'s table, plus indexing, slicing, `in`, `*`, `+`, ordering, `len`, `list`, `reversed`, `sorted`, on text made of awkward pieces (every kind of whitespace and line break, combining marks, non-ASCII digits, final sigma, emoji, `\xff` bytes) |
 | `tables` | every code point: case maps, `is*` and `int()` of digits (not random) |
 | `casefold` | every pair of code points related by case: does `re.I` match one with the other, as a literal and in a class (not random) |
 

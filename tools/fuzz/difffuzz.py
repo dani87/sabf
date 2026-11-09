@@ -920,8 +920,115 @@ def _case(s):
     return prelude, cases
 
 
+STR_TOKENS = ["a", "b", "ab", "A", "x", " ", "  ", "\t", "\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e",
+              "\x1f", "\x85", "\xa0", " ", " ", "　", "​", "é", "é", "ß", "Σ", "ς", "İ", "ı", "ﬁ",
+              "€", "😀", ",", ",,", "-", "+", "0", "9", "١", "²", "Ⅻ", ".", "aé", "Σa", ""]
+BYTES_TOKENS = [b"a", b"b", b"ab", b"A", b"x", b" ", b"\t", b"\n", b"\r", b"\r\n", b"\x0b", b"\x0c", b"\x1c", b"\x1d",
+                b"\x1e", b"\x1f", b"\x85", b"\xa0", b"\xff", b"\x00", b",", b"-", b"+", b"0", b"9", b".", b"\xc3\xa9", b""]
+
+
+def gen_strings(R, n):
+    """Every str and bytes method in strings.c's table, plus indexing, slicing, in, *, +, ordering, len, list."""
+    def text(tokens, most=8):
+        return tokens[0][:0].join(R.choice(tokens) for _ in range(R.randint(0, most)))
+
+    def pos():  # a start/end or index: often past either end, sometimes nil
+        return R.choice([None, 0, 1, 2, -1, -2, -3, 5, 20, -20, R.randint(-10, 10)])
+
+    cases = []
+    for _ in range(n):
+        tokens = STR_TOKENS if R.random() < 0.65 else BYTES_TOKENS
+        s = text(tokens)
+        if R.random() < 0.25:  # a piece of s, so searches find something
+            i = R.randint(0, len(s))
+            sub = s[i:i + R.randint(0, 3)]
+        else:
+            sub = text(tokens, 2)
+        other = sub if R.random() < 0.95 else (sub.decode("latin-1") if isinstance(sub, bytes) else sub.encode())
+        m = R.choice(["split", "rsplit", "splitlines", "join", "strip", "lstrip", "rstrip", "replace", "startswith",
+                      "endswith", "find", "rfind", "index", "rindex", "count", "upper", "lower", "removeprefix",
+                      "removesuffix", "partition", "rpartition", "isdigit", "isalpha", "isalnum", "isspace", "isupper",
+                      "islower", "ljust", "rjust", "center", "zfill", "op", "op", "op", "op"])
+        args, kw = [], {}
+        if m in ("split", "rsplit"):
+            if R.random() < 0.6:
+                args.append(other if R.random() < 0.7 else None)
+                if R.random() < 0.5:
+                    args.append(R.choice([-1, 0, 1, 2, 5]))
+            elif R.random() < 0.5:
+                kw["maxsplit"] = R.choice([-1, 0, 1, 2])
+        elif m == "splitlines":
+            if R.random() < 0.5:
+                kw["keepends"] = R.random() < 0.5
+            elif R.random() < 0.5:
+                args.append(R.random() < 0.5)
+        elif m == "join":
+            args.append([text(tokens, 2) for _ in range(R.randint(0, 4))] + ([other] if R.random() < 0.1 else []))
+        elif m in ("strip", "lstrip", "rstrip"):
+            if R.random() < 0.7:
+                args.append(other if R.random() < 0.8 else None)
+        elif m == "replace":
+            args += [other, text(tokens, 2)]
+            if R.random() < 0.4:
+                args.append(R.choice([-1, 0, 1, 2]))
+        elif m in ("startswith", "endswith"):
+            if R.random() < 0.3:
+                args.append(tuple(text(tokens, 2) for _ in range(R.randint(1, 3))))
+            else:
+                args.append(other)
+            if R.random() < 0.5:
+                args.append(pos())
+                if R.random() < 0.5:
+                    args.append(pos())
+        elif m in ("find", "rfind", "index", "rindex", "count"):
+            args.append(other)
+            if R.random() < 0.5:
+                args.append(pos())
+                if R.random() < 0.5:
+                    args.append(pos())
+        elif m in ("removeprefix", "removesuffix", "partition", "rpartition"):
+            args.append(other)
+        elif m in ("ljust", "rjust", "center"):
+            args.append(R.randint(-2, 14))
+            if R.random() < 0.5:
+                fill = R.choice(tokens[:9] + tokens[22:24]) or tokens[0]
+                args.append(fill[:1] if R.random() < 0.9 else fill * 2)
+        elif m == "zfill":
+            args.append(R.randint(-1, 12))
+        if m != "op":
+            call = ", ".join([lit(list(a) if isinstance(a, tuple) else a) for a in args] +
+                             ["%s=%s" % (k, lit(v)) for k, v in kw.items()])
+            cases.append(Case("%s.%s(%s)" % (lit(s), m, call),
+                              lambda s=s, m=m, args=args, kw=kw: getattr(s, m)(*args, **kw)))
+            continue
+        t = text(tokens, 3)
+        op = R.choice(["index", "slice", "in", "mul", "add", "lt", "le", "eq", "len", "list", "reversed", "sorted"])
+        if op == "index":
+            i = pos() or 0
+            cases.append(Case("%s[%d]" % (lit(s), i), lambda s=s, i=i: s[i]))
+        elif op == "slice":
+            a, b, c = pos(), pos(), R.choice([None, None, 1, 2, -1, -2, 3, 0])
+            cases.append(Case("%s[%s:%s:%s]" % (lit(s), lit(a), lit(b), lit(c)), lambda s=s, a=a, b=b, c=c: s[a:b:c]))
+        elif op == "in":
+            cases.append(Case("%s in %s" % (lit(other), lit(s)), lambda s=s, o=other: o in s))
+        elif op == "mul":
+            k = R.choice([-1, 0, 1, 2, 3])
+            cases.append(Case("%s * %d" % (lit(s), k), lambda s=s, k=k: s * k))
+        else:
+            sym = {"add": "+", "lt": "<", "le": "<=", "eq": "=="}.get(op)
+            if sym:
+                cases.append(Case("%s %s %s" % (lit(s), sym, lit(t)),
+                                  lambda s=s, t=t, f={"+": lambda a, b: a + b, "<": lambda a, b: a < b,
+                                                      "<=": lambda a, b: a <= b, "==": lambda a, b: a == b}[sym]: f(s, t)))
+            else:
+                f = {"len": len, "list": list, "reversed": lambda x: list(reversed(x)), "sorted": sorted}[op]
+                cases.append(Case("%s(%s)" % (op, lit(s)), lambda s=s, f=f: f(s)))
+    return "", cases
+
+
 AREAS = {"re": gen_re, "ip": gen_ip, "struct": gen_struct, "time": gen_time, "json": gen_json,
-         "format": gen_format, "float": gen_float, "number": gen_number, "unicode": gen_unicode}
+         "format": gen_format, "float": gen_float, "number": gen_number, "unicode": gen_unicode,
+         "strings": gen_strings}
 
 # Every code point at once, outside the batch machinery: properties and case maps from SABF's tables against Python's.
 TABLES_SAB = r'''
