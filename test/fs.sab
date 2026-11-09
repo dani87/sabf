@@ -77,6 +77,23 @@ fs.copy(fs.join(d, "a"), fs.join(d, "a2"), recursive=true)
 print(fs.listdir(fs.join(d, "a2")))         # ["b", "hello.txt"]
 fs.move(fs.join(d, "a2"), fs.join(d, "a3"))
 print(fs.exists(fs.join(d, "a2")), fs.isdir(fs.join(d, "a3")))   # false true
+# Copying a file onto itself (by any name) or a directory into itself is an error, not an empty file or endless copy
+same = fs.join(d, "same.txt")
+fs.write(same, "keep me")
+fs.symlink("same.txt", fs.join(d, "same_link"))
+for [src, dst] in [[same, same], [same, d], [fs.join(d, "same_link"), same]]:
+    try:
+        fs.copy(src, dst)
+    except OSError as e:
+        print(e.kind.name, str(e).replace(d, "D"))  # OSError D/same.txt and D/same.txt are the same file / ... / D/same_link and D/same.txt ...
+print(fs.read(same))                        # keep me
+try:
+    fs.copy(fs.join(d, "a3"), fs.join(d, "a3"), recursive=true)
+except OSError as e:
+    print(str(e).replace(d, "D"))           # Can't copy the directory D/a3 into itself (D/a3/a3)
+print(fs.listdir(fs.join(d, "a3")))         # ["b", "hello.txt"]
+fs.rm(same)
+fs.rm(fs.join(d, "same_link"))
 
 # rm: strict about directories and missing paths
 fs.rm(fs.join(d, "copy.txt"))
@@ -89,6 +106,12 @@ try:
     fs.rm(fs.join(d, "a3"))
 except IsADirectoryError as e:
     print(e.kind.name)                      # IsADirectoryError
+fs.symlink("a3", fs.join(d, "a3_link"))
+try:
+    fs.rm(fs.join(d, "a3_link") + "/", recursive=true)  # a link named with a trailing slash: its target stays
+except NotADirectoryError as e:
+    print(e.kind.name, fs.listdir(fs.join(d, "a3")))  # NotADirectoryError ["b", "hello.txt"]
+fs.rm(fs.join(d, "a3_link"))
 fs.rm(fs.join(d, "link"))                   # the link, not hello.txt
 print(fs.exists(f))                         # true
 try:

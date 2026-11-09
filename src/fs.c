@@ -892,10 +892,16 @@ static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
     return change_done(S);
 }
 
-// Copies one regular file, with its permission bits.
+// Copies one regular file, with its permission bits. dst naming src itself (another name, a symlink, a hard link)
+// is an error, as in cp and shutil: opening it with O_TRUNC would empty both.
 static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mode, int line) {
     int in = open(src, O_RDONLY | O_CLOEXEC);
     if (in < 0) os_error(S, line, errno, "%s", src);
+    struct stat from, to;
+    if (fstat(in, &from) == 0 && stat(dst, &to) == 0 && from.st_dev == to.st_dev && from.st_ino == to.st_ino) {
+        close(in);
+        sabf_raise(S, ERR_OS, line, "%s and %s are the same file", src, dst);
+    }
     int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (out < 0) {
         int err = errno;
@@ -922,6 +928,16 @@ static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mod
     if (err) os_error(S, line, err, "%s", culprit);
 }
 
+// Makes dst a symlink with src's target. Kept out of copy_tree, so its PATH_MAX buffer isn't in every level's
+// frame: a tree can be PATH_MAX / 2 levels deep.
+static SABF_NOINLINE void copy_link(SabfState *S, const char *src, const char *dst, int line) {
+    char target[PATH_MAX];
+    ssize_t n = readlink(src, target, sizeof(target) - 1);
+    if (n < 0) os_error(S, line, errno, "%s", src);
+    target[n] = '\0';
+    if (symlink(target, dst) != 0) os_error(S, line, errno, "%s", dst);
+}
+
 // Copies a directory tree. Symlinks are copied as links; other special files are an error.
 static void copy_tree(SabfState *S, Path *src, Path *dst, mode_t mode, int line) {
     if (mkdir(dst->text, 0700) != 0) os_error(S, line, errno, "%s", dst->text);
@@ -936,11 +952,7 @@ static void copy_tree(SabfState *S, Path *src, Path *dst, mode_t mode, int line)
         if (S_ISDIR(st.st_mode)) {
             copy_tree(S, src, dst, st.st_mode, line);
         } else if (S_ISLNK(st.st_mode)) {
-            char target[PATH_MAX];
-            ssize_t n = readlink(src->text, target, sizeof(target) - 1);
-            if (n < 0) os_error(S, line, errno, "%s", src->text);
-            target[n] = '\0';
-            if (symlink(target, dst->text) != 0) os_error(S, line, errno, "%s", dst->text);
+            copy_link(S, src->text, dst->text, line);
         } else if (S_ISREG(st.st_mode)) {
             copy_file(S, src->text, dst->text, st.st_mode, line);
         } else {
@@ -967,19 +979,33 @@ static void destination(SabfState *S, Path *out, const char *src, const char *ds
     }
 }
 
-static void copy_any(SabfState *S, const char *src, const char *dst, bool recursive, int line) {
+// Whether the new path `to` (not there yet) would be inside the directory src: copying src there would copy the copy.
+static bool inside_itself(const char *src, const char *to) {
+    char parent[PATH_MAX], real_src[PATH_MAX], real_parent[PATH_MAX];
+    snprintf(parent, sizeof(parent), "%s", to);
+    char *slash = strrchr(parent, '/');
+    if (!slash) snprintf(parent, sizeof(parent), ".");
+    else if (slash == parent) parent[1] = '\0';
+    else *slash = '\0';
+    if (!realpath(src, real_src) || !realpath(parent, real_parent)) return false;  // then mkdir reports it
+    size_t n = strlen(real_src);
+    if (strncmp(real_parent, real_src, n) != 0) return false;
+    return real_parent[n] == '\0' || real_parent[n] == '/' || (n == 1 && real_src[0] == '/');
+}
+
+// Copies src to the path `to` itself (copy and move have already put it inside a directory when dst is one).
+static void copy_to(SabfState *S, const char *src, Path *to, bool recursive, int line) {
     struct stat st;
     if (stat(src, &st) != 0) os_error(S, line, errno, "%s", src);
-    Path to;
-    destination(S, &to, src, dst, line);
     if (!S_ISDIR(st.st_mode)) {
-        copy_file(S, src, to.text, st.st_mode, line);
+        copy_file(S, src, to->text, st.st_mode, line);
         return;
     }
     if (!recursive) sabf_raise(S, ERR_IS_A_DIRECTORY, line, "%s is a directory; use recursive=true to copy it", src);
+    if (inside_itself(src, to->text)) sabf_raise(S, ERR_OS, line, "Can't copy the directory %s into itself (%s)", src, to->text);
     Path from;
     if (!path_set(&from, src)) os_error(S, line, ENAMETOOLONG, "%s", src);
-    copy_tree(S, &from, &to, st.st_mode, line);
+    copy_tree(S, &from, to, st.st_mode, line);
 }
 
 static const char *const copy_params[] = {NULL, NULL, "recursive"};
@@ -992,7 +1018,9 @@ static Value fs_copy(SabfState *S, int argc, Value *args, int line) {
     guard_read(S, src, true, line);
     guard_write(S, dst, true, line);
     if (dry_run_skip(S)) return make_nil();
-    copy_any(S, src, dst, argc > 2 && is_truthy(args[2]), line);
+    Path to;
+    destination(S, &to, src, dst, line);
+    copy_to(S, src, &to, argc > 2 && is_truthy(args[2]), line);
     return change_done(S);
 }
 
@@ -1012,23 +1040,27 @@ static void remove_tree(SabfState *S, Path *p, int line) {
     if (rmdir(p->text) != 0) os_error(S, line, errno, "%s", p->text);
 }
 
-// Removes a file, a symlink (never what it points to) or, with recursive, a directory tree.
+// Removes a file, a symlink (never what it points to) or, with recursive, a directory tree. The path is looked at
+// without its trailing slashes: lstat("link/") follows the link, which would empty the directory it points to (as
+// GNU rm -r does); a symlink named with a trailing slash is a NotADirectoryError instead, as in shutil.rmtree.
 static void remove_any(SabfState *S, const char *path, bool recursive, bool missing_ok, int line) {
-    const char *base = base_name(path);
     char trimmed[PATH_MAX];
     snprintf(trimmed, sizeof(trimmed), "%s", path);
-    for (size_t n = strlen(trimmed); n > 1 && trimmed[n - 1] == '/';) trimmed[--n] = '\0';
-    base = base_name(trimmed);
+    size_t len = strlen(trimmed);
+    while (len > 1 && trimmed[len - 1] == '/') trimmed[--len] = '\0';
+    const char *base = base_name(trimmed);
     if (strcmp(base, ".") == 0 || strcmp(base, "..") == 0)
         sabf_raise(S, ERR_VALUE, line, "Refusing to remove %s", path);
     char real[PATH_MAX];
     if (realpath(path, real) && strcmp(real, "/") == 0) sabf_raise(S, ERR_VALUE, line, "Refusing to remove /");
 
     struct stat st;
-    if (lstat(path, &st) != 0) {
+    if (lstat(trimmed, &st) != 0) {
         if (errno == ENOENT && missing_ok) return;
         os_error(S, line, errno, "%s", path);
     }
+    if (len < strlen(path) && !S_ISDIR(st.st_mode)) os_error(S, line, ENOTDIR, "%s", path);
+    path = trimmed;
     if (!S_ISDIR(st.st_mode)) {
         if (unlink(path) != 0) os_error(S, line, errno, "%s", path);
         return;
@@ -1066,15 +1098,8 @@ static Value fs_move(SabfState *S, int argc, Value *args, int line) {
     if (errno != EXDEV) os_error(S, line, errno, "Can't move %s to %s", src, to.text);
     struct stat st;
     if (lstat(src, &st) != 0) os_error(S, line, errno, "%s", src);
-    if (S_ISLNK(st.st_mode)) {
-        char target[PATH_MAX];
-        ssize_t n = readlink(src, target, sizeof(target) - 1);
-        if (n < 0) os_error(S, line, errno, "%s", src);
-        target[n] = '\0';
-        if (symlink(target, to.text) != 0) os_error(S, line, errno, "%s", to.text);
-    } else {
-        copy_any(S, src, to.text, true, line);
-    }
+    if (S_ISLNK(st.st_mode)) copy_link(S, src, to.text, line);
+    else copy_to(S, src, &to, true, line);
     remove_any(S, src, true, false, line);
     return change_done(S);
 }
