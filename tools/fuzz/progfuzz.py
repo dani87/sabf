@@ -37,6 +37,7 @@ import sys
 
 PRELUDE = r'''
 import math, re, sys
+sys.set_int_max_str_digits(0)  # SABF's int() of a long number is an OverflowError, not Python's digit limit
 MAXI, MINI = 2**63 - 1, -2**63
 
 def _i(v):
@@ -165,6 +166,7 @@ def _chain(a, rest):
 def _m(o, name):  # o.name(args) is written _m(o, "name")(args): the method is looked up before the arguments run
     if type(o) is list and name in ("count", "index"):  # a list reached a string method: SABF's == finds items
         def search(x, *bounds):
+            if name == "count" and bounds: raise TypeError("count() takes 1 argument")
             hits = [i for i in range(*slice(*(bounds + (None,))[:2]).indices(len(o))) if _eq(x, o[i])] if bounds else \
                    [i for i, y in enumerate(o) if _eq(x, y)]
             if name == "count": return len(hits)
@@ -227,6 +229,7 @@ def _fs(x, spec):
         # between 1e15 and 1e17 (documented); sign, fill, alignment and width still apply, grouping doesn't
         fill, align, sign, _, _, zero, width = m.groups()[:7]
         body = _fmt(abs(x))
+        if "e" not in body: return format(x, spec)  # the same digits as Python's (8333333333333333.0)
         head = "-" if x < 0 else "+" if sign == "+" else " " if sign == " " else ""
         width = int(width or 0)
         if zero and not align: fill, align = fill or "0", "="
