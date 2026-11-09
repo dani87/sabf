@@ -52,6 +52,7 @@ print(e["path"])  # /echo%20with%20space/%C3%BC?q=a%20b
 # Bodies: chunked, until the connection closes, binary, big
 r = http.get(base + "/chunked")
 print(repr(r.text), r.headers["transfer-encoding"])  # "one\ntwo\nthree\n" chunked
+print(repr(http.get(base + "/folded").headers["x-folded"]))  # "one two three": folded lines join with a space
 print(repr(http.get(base + "/close").text))  # "until the end\n"
 r = http.get(base + "/bytes")
 print(r.body, repr(r.text))  # b"ab\xff\x00cd" "ab�\x00cd"
