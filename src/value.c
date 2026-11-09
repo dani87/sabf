@@ -157,11 +157,11 @@ ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent) {
     return env;
 }
 
-int64_t range_length(const ObjRange *r) {
+uint64_t range_length(const ObjRange *r) {
     if (r->step > 0 && r->start < r->stop)
-        return (int64_t)(((uint64_t)r->stop - (uint64_t)r->start - 1) / (uint64_t)r->step + 1);
+        return ((uint64_t)r->stop - (uint64_t)r->start - 1) / (uint64_t)r->step + 1;
     if (r->step < 0 && r->start > r->stop)
-        return (int64_t)(((uint64_t)r->start - (uint64_t)r->stop - 1) / (0 - (uint64_t)r->step) + 1);
+        return ((uint64_t)r->start - (uint64_t)r->stop - 1) / (0 - (uint64_t)r->step) + 1;
     return 0;
 }
 
@@ -263,7 +263,7 @@ int values_equal(SabfState *S, Value a, Value b) {
                    AS_PATTERN(a)->given_flags == AS_PATTERN(b)->given_flags;
         case VAL_RANGE: {  // as sequences, as in Python: range(0) == range(2, 2), range(0, 3, 2) == range(0, 4, 2)
             ObjRange *x = AS_RANGE(a), *y = AS_RANGE(b);
-            int64_t n = range_length(x);
+            uint64_t n = range_length(x);
             if (n != range_length(y)) return 0;
             return n == 0 || (x->start == y->start && (n == 1 || x->step == y->step));
         }
@@ -615,9 +615,11 @@ void append_quoted(SabfState *S, const char *s, size_t len, bool bytes) {
     append_cstr(S, "\"");
 }
 
-// Containers being formatted, so one that contains itself prints as [...] or {...}
+// Containers being formatted, so one that contains itself prints as [...] or {...}. Nesting past
+// FORMAT_DEPTH_MAX (as json.text) is a RecursionError, not a silent [...].
+#define FORMAT_DEPTH_MAX 1000
 typedef struct {
-    const Obj *open[DEPTH_MAX];
+    const Obj *open[FORMAT_DEPTH_MAX];
     int        count;
 } FormatGuard;
 
@@ -654,10 +656,10 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
                     return;
                 }
             }
-            if (guard->count == DEPTH_MAX) {
-                append_cstr(S, is_list ? "[...]" : "{...}");
-                return;
-            }
+            if (guard->count == FORMAT_DEPTH_MAX)
+                sabf_raise(S, ERR_RECURSION, S->line,
+                           "Maximum recursion depth exceeded: can't print a value nested more than %d levels deep",
+                           FORMAT_DEPTH_MAX);
             guard->open[guard->count++] = v.as.obj;
             append_cstr(S, is_list ? "[" : "{");
             if (is_list) {
@@ -777,11 +779,11 @@ Value iterable_to_list(SabfState *S, Value v, int line) {
     if (v.type == VAL_LIST) return list_copy(S, AS_LIST(v));
     if (v.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(v);
-        int64_t n = range_length(r);
-        if (n > INT32_MAX / (int64_t)sizeof(Value))
+        uint64_t n = range_length(r);
+        if (n > INT32_MAX / sizeof(Value))
             sabf_raise(S, ERR_MEMORY, line, "Out of memory: range too large for a list");
         Value result = new_list(S, (int)n);
-        for (int64_t i = 0; i < n; ++i) AS_LIST(result)->items[i] = make_int(r->start + i * r->step);
+        for (int i = 0; i < (int)n; ++i) AS_LIST(result)->items[i] = make_int(range_item(r, (uint64_t)i));
         AS_LIST(result)->count = (int)n;
         return result;
     }

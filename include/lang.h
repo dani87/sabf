@@ -739,7 +739,11 @@ Value repeat_value(SabfState *S, Value v, int64_t count, int line);  // "-" * 40
 Value new_list(SabfState *S, int capacity);
 Value list_concat(SabfState *S, ObjList *a, ObjList *b);
 ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent);
-int64_t range_length(const ObjRange *r);
+uint64_t range_length(const ObjRange *r);  // can pass INT64_MAX: range(-2**63, 2**63 - 1), as in Python
+// Item i of a range (i < range_length), in uint64 arithmetic: i * step can pass int64 when the item doesn't.
+static inline int64_t range_item(const ObjRange *r, uint64_t i) {
+    return (int64_t)((uint64_t)r->start + i * (uint64_t)r->step);
+}
 const char *value_type_to_string(ValueType type);
 static inline int is_number(Value v) { return v.type == VAL_INT || v.type == VAL_FLOAT || v.type == VAL_BOOL; }
 static inline double as_float(Value v) { return v.type == VAL_FLOAT ? v.as.f : (double)v.as.i; }

@@ -23,12 +23,12 @@ lst5.remove(2)
 print(lst5) # Expected: [nil, 1, "test"]
 
 
-# Printing stops 200 levels down
+# Printing goes 1000 levels down (deeper is a RecursionError: test/print_depth.sab)
 nested = []
-for i in range(1000):
+for i in range(999):
     nested = [nested]
 text = str(nested)
-print(text.count("["), text.count("[...]"))  # 201 1
+print(text.count("["), text.count("[...]"))  # 1000 0
 
 # A list too large to make is a MemoryError before anything is allocated
 try:

@@ -1,0 +1,10 @@
+# Printing a value nested more than 1000 levels deep is a RecursionError (not a silent [...])
+deep = {}
+for i in range(999):
+    deep = [deep] if i % 2 else {"k": deep}
+text = str(deep)
+print(len(text), text[:12], text[-12:])            # 4500 {"k": [{"k": ]}]}]}]}]}]}
+loop = [1]
+loop.append(loop)
+print(loop)                                         # [1, [...]]
+print([deep])                                       # RecursionError: Maximum recursion depth exceeded: can't print a value nested more than 1000 levels deep on line 10
