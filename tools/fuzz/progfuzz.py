@@ -36,7 +36,7 @@ import subprocess
 import sys
 
 PRELUDE = r'''
-import math, re, sys
+import decimal, math, re, sys
 sys.set_int_max_str_digits(0)  # SABF's int() of a long number is an OverflowError, not Python's digit limit
 MAXI, MINI = 2**63 - 1, -2**63
 
@@ -176,6 +176,8 @@ def _m(o, name):  # o.name(args) is written _m(o, "name")(args): the method is l
     f = getattr(o, name)
     def call(*a, **k):
         if name in ("startswith", "endswith") and a and type(a[0]) is list:  # SABF takes a list, Python a tuple
+            if any(type(x) is not type(o) for x in a[0]):  # SABF checks every item first; Python stops at a match
+                raise TypeError("%s() needs a string or a list of them" % name)
             a = (tuple(a[0]),) + a[1:]
         if name == "update" and type(o) is dict and a and type(a[0]) not in (dict, list):
             raise TypeError("Can't make a dict from that")  # Python takes any iterable of pairs
@@ -229,7 +231,8 @@ def _fs(x, spec):
         # between 1e15 and 1e17 (documented); sign, fill, alignment and width still apply, grouping doesn't
         fill, align, sign, _, _, zero, width = m.groups()[:7]
         body = _fmt(abs(x))
-        if "e" not in body: return format(x, spec)  # the same digits as Python's (8333333333333333.0)
+        if "e" not in body:  # digits (10000000000000004.0, where Python may use an exponent): Python's rules on them
+            return format(-decimal.Decimal(body) if x < 0 else decimal.Decimal(body), spec)
         head = "-" if x < 0 else "+" if sign == "+" else " " if sign == " " else ""
         width = int(width or 0)
         if zero and not align: fill, align = fill or "0", "="
