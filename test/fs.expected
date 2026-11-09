@@ -9,6 +9,7 @@ true true false
 false
 a�b
 b"a\xffb"
+fs.chown() user contains a NUL character
 true
 true
 x

@@ -92,7 +92,7 @@ const char *systemd_unit_name(const char *name, bool glob, char *out) {
 static void unit_arg(SabfState *S, Sd *d, Value v, int line) {
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() takes a unit name, not %s", d->fname, value_type_to_string(v.type));
-    const char *bad = systemd_unit_name(AS_STRING(v)->chars, false, d->unit);
+    const char *bad = systemd_unit_name(c_text(S, v, d->fname, "unit", line), false, d->unit);
     if (bad) sabf_raise(S, ERR_VALUE, line, "%s(): \"%.100s\": %s", d->fname, AS_STRING(v)->chars, bad);
 }
 
@@ -549,7 +549,7 @@ static int list_arg(SabfState *S, Sd *d, const char *what, Value v, bool pattern
         if (one.type != VAL_STRING)
             sabf_raise(S, ERR_TYPE, line, "%s(): %s takes a string or a list of them, not %s", d->fname, what,
                        value_type_to_string(one.type));
-        const char *s = AS_STRING(one)->chars;
+        const char *s = c_text(S, one, d->fname, what, line);
         if (pattern) {
             const char *bad = systemd_unit_name(s, true, d->patterns[n]);
             if (bad) sabf_raise(S, ERR_VALUE, line, "%s(): \"%.100s\": %s", d->fname, s, bad);

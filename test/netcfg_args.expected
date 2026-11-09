@@ -75,3 +75,4 @@ TypeError: net.route_del(): type takes a name, not int
 false false
 TypeError: net.confirm() takes 0 argument(s), got 1
 ValueError: net.link_set(): confirm= can't be used in a parallel() worker
+ValueError: net.link_set() link contains a NUL character

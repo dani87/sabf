@@ -39,6 +39,7 @@ check(lambda: journal.send("x", fields={"MESSAGE": "y"}))  # ValueError
 check(lambda: journal.send("x", fields={"PRIORITY": 3}))  # ValueError
 check(lambda: journal.send("x", fields={"A": {}}))  # TypeError
 
+check(lambda: journal.read(unit="ssh\0x"))  # ValueError: a NUL would cut the name
 # without journalctl
 env["PATH"] = "/nonexistent"
 check(lambda: journal.read())  # OSError

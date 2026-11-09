@@ -95,4 +95,5 @@ print(net.confirm(), net.rollback())  # false false
 check(lambda: net.confirm(1))  # TypeError
 # confirm= can't wait for a confirmation from inside a parallel() worker
 check(lambda: parallel(lambda x: net.link_set("lo", mtu=65536, confirm=1m), [1]))  # ValueError: confirm=
+check(lambda: net.link_set("lo\0x", up=true))  # ValueError: a NUL would cut the name
 # needs: full (left out of MODULES=core builds)

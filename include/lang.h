@@ -776,6 +776,9 @@ Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's it
 
 void  list_append(SabfState *S, ObjList *lst, Value item);
 int   list_find(SabfState *S, ObjList *lst, Value item, int start, int stop);
+// s as a C string for a name handed to the OS or a library (a link, zone, unit, user): a NUL inside is a ValueError
+// "<fname>() <what> contains a NUL character", since everything after it would be silently dropped.
+const char *c_text(SabfState *S, Value s, const char *fname, const char *what, int line);
 int   list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t stop, int line);
 int   list_count(SabfState *S, ObjList *lst, Value item);
 void  list_reverse(ObjList *lst);

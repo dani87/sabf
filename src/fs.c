@@ -1154,7 +1154,7 @@ static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int li
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() %s must be a name or an id, not %s", fname, i == 0 ? "user" : "group",
                    value_type_to_string(v.type));
-    const char *name = AS_STRING(v)->chars;
+    const char *name = c_text(S, v, fname, i == 0 ? "user" : "group", line);
     if (i == 0) {
         struct passwd *pw = getpwnam(name);
         if (!pw) sabf_raise(S, ERR_VALUE, line, "Unknown user \"%.100s\"", name);

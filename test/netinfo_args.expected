@@ -19,3 +19,5 @@ TypeError: net.sockets(): state takes a state name or a list of them, not int
 ValueError: net.sockets(): sport must be from 0 to 65535
 ValueError: net.sockets(): src: "example.com" is not a valid IP address
 TypeError: net.sockets(): processes must be true or false
+ValueError: net.link() link contains a NUL character
+ValueError: net.addresses() link contains a NUL character

@@ -249,7 +249,7 @@ static void unit_arg(SabfState *S, Query *q, Value v, int line) {
             sabf_raise(S, ERR_TYPE, line, "%s(): unit takes a name or a list of them, not %s", q->fname,
                        value_type_to_string(one.type));
         char unit[UNIT_LEN];
-        const char *bad = systemd_unit_name(AS_STRING(one)->chars, true, unit);
+        const char *bad = systemd_unit_name(c_text(S, one, q->fname, "unit", line), true, unit);
         if (bad) sabf_raise(S, ERR_VALUE, line, "%s(): \"%.100s\": %s", q->fname, AS_STRING(one)->chars, bad);
         add(S, q, q->user ? "--user-unit=" : "--unit=", unit);
     }

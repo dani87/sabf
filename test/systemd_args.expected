@@ -17,3 +17,5 @@ TypeError: systemd.start() got an unexpected keyword argument 'now'
 TypeError: systemd.enable(): now must be true or false
 TypeError: systemd.stop() takes a unit name, not nil
 TypeError: systemd.daemon_reload() takes 0 argument(s), got 1
+ValueError: systemd.start() unit contains a NUL character
+ValueError: systemd.units() pattern contains a NUL character

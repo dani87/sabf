@@ -804,7 +804,7 @@ static const char *link_arg(SabfState *S, const char *fname, Value v, int line) 
     if (v.type == VAL_NIL) return NULL;
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s(): link takes a link name, not %s", fname, value_type_to_string(v.type));
-    return AS_STRING(v)->chars;
+    return c_text(S, v, fname, "link", line);
 }
 
 // net.links(): every network interface
@@ -823,7 +823,7 @@ Value net_link(SabfState *S, int argc, Value *args, int line) {
     init_opts(&o, "net.link");
     if (args[0].type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "net.link() takes a link name, not %s", value_type_to_string(args[0].type));
-    o.link = AS_STRING(args[0])->chars;
+    o.link = c_text(S, args[0], "net.link", "link", line);
     return with_nl(S, &o, NETLINK_ROUTE_, body_links, line);
 }
 
