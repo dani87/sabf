@@ -11,6 +11,9 @@ print("float_fuzzy_equal")
 print(0.1 + 0.2 == 0.3)     # true (equal within one part in a billion)
 print(0.3 == 0.30000001)    # false (differs by 3 parts in 100 million)
 print(0.3 != 0.3000001)     # true
+inf = float("inf")
+print(17 == inf, 1e308 == inf, inf == -inf, [1.0] == [inf], inf == inf, -inf == -inf)  # false false false false true true
+print(17 >= inf, inf <= 17, 17 <= inf, -inf <= -1e308, inf in [1, 2.0])                # false false true true false
 print(0.5 < 0.6)            # 1
 print(0.5 <= 0.5)           # 1
 print(0.6 > 0.5)            # 1

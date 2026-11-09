@@ -22,6 +22,10 @@ skip db1
 range(2, 20, 5) 4 true false
 0 range(-3, 3)
 1000000000000000000 true
+true false false false false true
+false false
+true true true
+false false true
 16
 12
 ab

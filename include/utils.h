@@ -22,6 +22,7 @@
 
 static inline int float_eq(double a, double b) {
     if (a == b) return 1;  // also covers equal infinities
+    if (isinf(a) || isinf(b)) return 0;  // else the tolerance would be infinite too
     double diff = fabs(a - b);
     double m    = fmax(fabs(a), fabs(b));
     double tol  = fmax(REL_TOL * m, ABS_TOL);

@@ -261,9 +261,11 @@ int values_equal(SabfState *S, Value a, Value b) {
             return values_equal(S, AS_PATTERN(a)->source, AS_PATTERN(b)->source) &&
                    AS_PATTERN(a)->source.type == AS_PATTERN(b)->source.type &&
                    AS_PATTERN(a)->given_flags == AS_PATTERN(b)->given_flags;
-        case VAL_RANGE: {
+        case VAL_RANGE: {  // as sequences, as in Python: range(0) == range(2, 2), range(0, 3, 2) == range(0, 4, 2)
             ObjRange *x = AS_RANGE(a), *y = AS_RANGE(b);
-            return x->start == y->start && x->stop == y->stop && x->step == y->step;
+            int64_t n = range_length(x);
+            if (n != range_length(y)) return 0;
+            return n == 0 || (x->start == y->start && (n == 1 || x->step == y->step));
         }
         case VAL_NIL:
             return 1;

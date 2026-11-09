@@ -271,9 +271,26 @@ static Value eval_unary(SabfState *S, int op, Value v, int line) {
     return make_int(~v.as.i);
 }
 
+// A float is in a range when an item == it (approximately, as values_equal): the items nearest to it are the
+// best candidates, found in exact integer arithmetic from floor(f) clamped to the range.
+static int float_in_range(const ObjRange *r, double f) {
+    int64_t n = range_length(r);
+    if (n == 0 || isnan(f)) return 0;
+    int64_t last = r->start + (n - 1) * r->step;  // native_range keeps every offset within int64
+    int64_t lo = r->step > 0 ? r->start : last, hi = r->step > 0 ? last : r->start;
+    double whole = floor(f);
+    int64_t t = whole < -9223372036854775808.0 ? INT64_MIN : whole >= 9223372036854775808.0 ? INT64_MAX : (int64_t)whole;
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    uint64_t step = r->step > 0 ? (uint64_t)r->step : 0 - (uint64_t)r->step;
+    int64_t below = (int64_t)((uint64_t)lo + ((uint64_t)t - (uint64_t)lo) / step * step);
+    return FLOAT_EQ((double)below, f) || (below < hi && FLOAT_EQ((double)(int64_t)((uint64_t)below + step), f));
+}
+
 static int contains(SabfState *S, Value item, Value container, int line) {
     if (container.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(container);
+        if (item.type == VAL_FLOAT) return float_in_range(r, item.as.f);
         if (!int_like(item)) return 0;
         int64_t x = item.as.i;
         if (r->step > 0 ? (x < r->start || x >= r->stop) : (x > r->start || x <= r->stop)) return 0;
