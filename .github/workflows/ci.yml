@@ -1,10 +1,15 @@
 name: CI
 
+# Pull requests only: a merge to main isn't tested again (the PR's run already tested the merge result), and a
+# manual run (workflow_dispatch) can test main any time. Releases are built from tags by release.yml.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+
+# A new push to a pull request cancels that PR's run still in progress
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -71,6 +76,7 @@ jobs:
         with:
           name: sabf-linux-x86_64-static
           path: sabf
+          retention-days: 7
 
   core:
     name: Core build (MODULES=core, Alpine/musl)

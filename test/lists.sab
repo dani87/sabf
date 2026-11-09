@@ -52,10 +52,9 @@ print(a == a, a != a, [a] == [a], a in [a], [a].count(a), [a].index(a), d == d, 
 b = [1]
 b.append(b)
 deep = []
-deep2 = []
-for i in range(10000):
+for i in range(3100):  # past EVAL_DEPTH_MAX (3000); small, since a GC-stress build collects on every allocation
     deep = [deep]
-    deep2 = [deep2]
+deep2 = [deep]  # differs only at the bottom, 3100 levels down
 for bad in [lambda: a == b, lambda: [b].remove(a), lambda: deep == deep2, lambda: deep < deep2]:
     try:
         bad()

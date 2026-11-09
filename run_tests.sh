@@ -14,6 +14,9 @@
 # Tests of fw, net's netlink functions, systemd, journal, http and serve have "# needs: full": a `make
 # MODULES=core` build leaves those out. Tests with "# needs: core" run only in such a build.
 #
+# Progress: in a log (CI) one line per test with its time, on a terminal one line rewritten in place; skipped
+# tests say why, failures show the diff, and the summary names the five slowest tests.
+#
 #   ./run_tests.sh            run all tests
 #   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
 
@@ -58,52 +61,82 @@ run_case() {
 # A `make MODULES=core` build skips the tests marked "# needs: full" and runs those marked "# needs: core"
 core=
 ./sabf --version | grep -q '(core)' && core=1
+
+# Why a test can't run here, or nothing
+skip_reason() {
+  if [ -z "$netns" ] && grep -q '^# needs: netns' "$1"; then echo "needs a network namespace and nft"
+  elif [ "$SABF_TEST_SYSTEMD" != 1 ] && grep -q '^# needs: systemd' "$1"; then echo "needs SABF_TEST_SYSTEMD=1"
+  elif ! command -v python3 >/dev/null && grep -q '^# needs: python3' "$1"; then echo "needs python3"
+  elif [ -n "$core" ] && grep -q '^# needs: full' "$1"; then echo "not in a MODULES=core build"
+  elif [ -z "$core" ] && grep -q '^# needs: core' "$1"; then echo "only in a MODULES=core build"
+  fi
+}
+
+# Progress: one line per test when the output is a log (CI), one line rewritten in place on a terminal
+tty=
+[ -t 1 ] && tty=1
+now_us() { local t=${EPOCHREALTIME/[.,]/}; echo "${t:-0}"; }  # bash 5; 0 (no times) elsewhere
+seconds() { printf '%d.%02ds' $(($1 / 1000)) $(($1 % 1000 / 10)); }
+report() {  # report STATUS NAME [DETAIL]: a finished test
+  if [ -n "$tty" ]; then
+    [ "$1" = ok ] && return
+    printf '\r\033[K'
+  fi
+  printf '[%3d/%d] %-5s %s%s\n' "$n" "$total" "$1" "$2" "${3:+ $3}"
+}
+
+files=(test/*.sab)
+[ -e "${files[0]}" ] || files=()
+total=${#files[@]}
+n=0
 pass=0
 fail=0
 skip=0
-for file in test/*.sab; do
-  [ -e "$file" ] || continue
-  if [ -z "$netns" ] && grep -q '^# needs: netns' "$file"; then
+times=""
+out=$(mktemp)
+trap 'rm -rf "$SABF_RUNTIME_DIR" "$out"' EXIT
+for file in "${files[@]}"; do
+  n=$((n + 1))
+  name=${file#test/}
+  name=${name%.sab}
+  reason=$(skip_reason "$file")
+  if [ -n "$reason" ]; then
     skip=$((skip + 1))
+    report skip "$name" "($reason)"
     continue
   fi
-  if [ "$SABF_TEST_SYSTEMD" != 1 ] && grep -q '^# needs: systemd' "$file"; then
-    skip=$((skip + 1))
-    continue
-  fi
-  if ! command -v python3 >/dev/null && grep -q '^# needs: python3' "$file"; then
-    skip=$((skip + 1))
-    continue
-  fi
-  if { [ -n "$core" ] && grep -q '^# needs: full' "$file"; } || { [ -z "$core" ] && grep -q '^# needs: core' "$file"; }; then
-    skip=$((skip + 1))
-    continue
-  fi
+  [ -n "$tty" ] && printf '\r\033[K[%3d/%d] %s' "$n" "$total" "$name"
   expected="${file%.sab}.expected"
+  started=$(now_us)
+  run_case "$file" > "$out"
+  ms=$((($(now_us) - started) / 1000))
+  times="$times$ms $name"$'\n'
 
   if [ $update -eq 1 ]; then
-    run_case "$file" > "$expected"
-    continue
-  fi
-
-  if [ ! -f "$expected" ]; then
-    echo "MISSING $expected (run ./run_tests.sh --update)"
+    cp "$out" "$expected"
+    report ok "$name" "$(seconds $ms)"
+  elif [ ! -f "$expected" ]; then
+    report FAIL "$name" "(no $expected: run ./run_tests.sh --update)"
     fail=$((fail + 1))
-  elif diff -u "$expected" <(run_case "$file") > /dev/null; then
+  elif diff -u "$expected" "$out" > /dev/null; then
     pass=$((pass + 1))
+    report ok "$name" "$(seconds $ms)"
   else
-    echo "FAIL $file"
-    diff -u "$expected" <(run_case "$file") | tail -n +3
+    report FAIL "$name" "$(seconds $ms)"
+    diff -u "$expected" "$out" | tail -n +3
     fail=$((fail + 1))
   fi
 done
+[ -n "$tty" ] && printf '\r\033[K'
 
+slowest=$(printf '%s' "$times" | sort -rn | head -5 | while read -r ms name; do printf '%s %s, ' "$name" "$(seconds "$ms")"; done)
+[ -n "$slowest" ] && echo "slowest: ${slowest%, }"
 if [ $update -eq 1 ]; then
   echo "Updated expected output for test/*.sab"
   exit 0
 fi
 
 summary="$pass passed, $fail failed"
-[ $skip -gt 0 ] && summary="$summary, $skip skipped (no network namespace or nft, no python3, no SABF_TEST_SYSTEMD=1, or not in this build)"
+[ $skip -gt 0 ] && summary="$summary, $skip skipped"
 echo "$summary"
 [ $fail -eq 0 ]
