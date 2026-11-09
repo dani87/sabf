@@ -13,3 +13,8 @@ Testing list with nil value
 201 1
 Out of memory: range too large for a list
 300000 299999
+true false true true 1 0 true true
+RecursionError: Maximum recursion depth exceeded
+RecursionError: Maximum recursion depth exceeded
+RecursionError: Maximum recursion depth exceeded
+RecursionError: Maximum recursion depth exceeded

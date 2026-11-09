@@ -18,3 +18,7 @@ TypeError: raise needs an error, such as raise ValueError("...")
 Error: 'raise' with no error is only allowed inside 'except'
 TypeError: except needs an error kind, such as ValueError
 Maximum recursion depth exceeded
+finally ran
+NameError: Undefined variable: no_such_kind
+finally's return wins
+from try from except

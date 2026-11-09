@@ -267,14 +267,14 @@ Value dict_copy(SabfState *S, ObjDict *d) {
 
 // Same keys with equal values, in any order, as in Python. Both dicts belong to one state, so
 // a's stored hashes are valid for looking up in b.
-bool dicts_equal(ObjDict *a, ObjDict *b) {
+bool dicts_equal(SabfState *S, ObjDict *a, ObjDict *b) {
     if (a->count != b->count) return false;
     for (int i = 0; i < a->used; ++i) {
         DictEntry *entry = &a->entries[i];
         if (entry->key.type == VAL_UNDEF) continue;
         int e;
         if (!lookup(b, entry->key, entry->hash, &e)) return false;
-        if (!values_equal(entry->value, b->entries[e].value)) return false;
+        if (!values_equal(S, entry->value, b->entries[e].value)) return false;
     }
     return true;
 }

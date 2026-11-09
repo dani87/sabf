@@ -49,7 +49,7 @@ static Value compile_text(SabfState *S, Value source, int flags, int line) {
     for (int i = 0; i < RE_CACHE_SIZE; ++i) {
         Value c = S->re_cache[i];
         if (c.type == VAL_PATTERN && AS_PATTERN(c)->given_flags == flags && AS_PATTERN(c)->source.type == source.type &&
-            values_equal(AS_PATTERN(c)->source, source))
+            values_equal(S, AS_PATTERN(c)->source, source))
             return c;
     }
     ObjString *src = AS_STRING(source);

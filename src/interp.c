@@ -282,7 +282,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         return distance % step == 0;
     }
     if (container.type == VAL_LIST) {
-        return list_find(AS_LIST(container), item, 0, AS_LIST(container)->count) >= 0;
+        return list_find(S, AS_LIST(container), item, 0, AS_LIST(container)->count) >= 0;
     }
     if (container.type == VAL_DICT) {
         check_key(S, item, line);
@@ -312,8 +312,8 @@ static int int_float_order(int64_t i, double f) {
 static int compare_values(SabfState *S, int op, Value left, Value right, int line) {
     if (op == TOK_IN)   return contains(S, left, right, line);
     if (op == TOK_NOT)  return !contains(S, left, right, line);
-    if (op == TOK_EQEQ) return values_equal(left, right);
-    if (op == TOK_NEQ)  return !values_equal(left, right);
+    if (op == TOK_EQEQ) return values_equal(S, left, right);
+    if (op == TOK_NEQ)  return !values_equal(S, left, right);
 
     int c;
     if (is_number(left) && is_number(right)) {
@@ -354,7 +354,7 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
                 if (c == 0) continue;
                 goto ordered;
             }
-            if (values_equal(x, y)) continue;
+            if (values_equal(S, x, y)) continue;
             if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
             int result = compare_values(S, op, a->items[i], b->items[i], line);
             S->depth--;
@@ -744,7 +744,7 @@ static Value call_list_method(SabfState *S, ObjList *lst, int index, Value *args
         }
         case LM_COUNT:
             expect_argc(S, name, argc, 1, 1, line);
-            return make_int(list_count(lst, args[0]));
+            return make_int(list_count(S, lst, args[0]));
         default:  // LM_REVERSE
             expect_argc(S, name, argc, 0, 0, line);
             list_reverse(lst);
@@ -1157,9 +1157,9 @@ static Value get_slice(SabfState *S, Value object, const Value *bounds, int line
 static void set_slice(SabfState *S, Value object, const Value *bounds, Value value, int line) {
     if (object.type != VAL_LIST)
         sabf_raise(S, ERR_TYPE, line, "A %s doesn't support slice assignment", value_type_to_string(object.type));
-    push(S, iterable_to_list(S, value, line));  // a new list, so lst[:] = lst works
     ObjList *lst = AS_LIST(object);
-    SliceRange r = slice_range(S, bounds, lst->count, line);
+    SliceRange r = slice_range(S, bounds, lst->count, line);  // first, as Python: lst[::0] = 5 is about the step
+    push(S, iterable_to_list(S, value, line));  // a new list, so lst[:] = lst works (no script code runs here)
     list_assign_slice(S, lst, r.start, r.step, r.count, AS_LIST(S->stack[S->sp - 1]), line);
     pop(S, 1);
 }
@@ -1553,35 +1553,61 @@ static Value memory_error_value(SabfState *S) {
     return err;
 }
 
+// The except clauses of a try whose body raised: the first that matches runs. Returns whether an error is
+// still pending (none matched, or the clause raised its own).
+static bool run_handlers(SabfState *S, Stmt *st, ExecStatus *status) {
+    for (int i = 0; i < st->as.try_.handler_count; ++i) {
+        ExceptClause *h = &st->as.try_.handlers[i];
+        if (h->kind) {
+            Value kind = eval(S, h->kind);
+            if (kind.type != VAL_KIND)
+                sabf_raise(S, ERR_TYPE, h->line, "except needs an error kind, such as ValueError");
+            if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
+        }
+
+        Value err = S->err_kind == S->kinds[ERR_MEMORY] ? memory_error_value(S)
+                  : make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+        AS_ERROR(err)->details = S->err_details;
+        push(S, err);
+        if (h->target) assign(S, h->target, err, h->line);
+        Value outer_handling = S->handling;
+        S->handling = err;
+        *status = EXEC_NORMAL;
+        bool pending = protected_block(S, &h->body, status);  // an error here replaces the old one
+        S->handling = outer_handling;
+        pop(S, 1);
+        return pending;
+    }
+    return true;
+}
+
+// run_handlers, where an error in an except expression itself (except f():) also replaces the old one, so
+// that finally still runs.
+static bool protected_handlers(SabfState *S, Stmt *st, ExecStatus *status) {
+    jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
+    volatile int sp = S->sp, depth = S->depth, frames = S->frame_count, line = S->line;
+
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) == 0) {
+        bool pending = run_handlers(S, st, status);
+        S->error_jmp = outer;
+        return pending;
+    }
+    S->error_jmp = outer;
+    S->sp = sp;
+    S->depth = depth;
+    S->frame_count = frames;
+    S->line = line;
+    return true;
+}
+
 static ExecStatus exec_try(SabfState *S, Stmt *st) {
     ExecStatus status = EXEC_NORMAL;
     bool pending = protected_block(S, &st->as.try_.body, &status);
 
     // sys.exit() isn't an error, and a serve hook past its time limit must stop: no except clause catches them
-    if (pending && !S->exiting && !(S->deadline < 0)) {
-        for (int i = 0; i < st->as.try_.handler_count; ++i) {
-            ExceptClause *h = &st->as.try_.handlers[i];
-            if (h->kind) {
-                Value kind = eval(S, h->kind);
-                if (kind.type != VAL_KIND)
-                    sabf_raise(S, ERR_TYPE, h->line, "except needs an error kind, such as ValueError");
-                if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
-            }
-
-            Value err = S->err_kind == S->kinds[ERR_MEMORY] ? memory_error_value(S)
-                      : make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
-            AS_ERROR(err)->details = S->err_details;
-            push(S, err);
-            if (h->target) assign(S, h->target, err, h->line);
-            Value outer_handling = S->handling;
-            S->handling = err;
-            status = EXEC_NORMAL;
-            pending = protected_block(S, &h->body, &status);  // an error here replaces the old one
-            S->handling = outer_handling;
-            pop(S, 1);
-            break;
-        }
-    }
+    if (pending && !S->exiting && !(S->deadline < 0)) pending = protected_handlers(S, st, &status);
 
     if (st->as.try_.finally_block) {
         // Keep the pending error (or exit) aside while finally runs its own code.
@@ -1592,10 +1618,12 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
         bool exiting = S->exiting;
         S->exiting = false;
         push(S, S->err_details);
+        push(S, S->return_value);  // a return from the body or a clause: calls in finally set their own
 
         ExecStatus finally_status = exec_block(S, st->as.try_.finally_block);
-        S->err_details = S->stack[S->sp - 1];
-        pop(S, 1);
+        if (finally_status != EXEC_RETURN) S->return_value = S->stack[S->sp - 1];
+        S->err_details = S->stack[S->sp - 2];
+        pop(S, 2);
         if (finally_status != EXEC_NORMAL) return finally_status;  // as in Python, this drops the error
 
         S->err_kind = kind;
