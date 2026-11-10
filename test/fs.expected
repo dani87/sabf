@@ -9,6 +9,7 @@ true true false
 false
 a�b
 b"a\xffb"
+fs.chown() user contains a NUL character
 true
 true
 x
@@ -31,8 +32,15 @@ via link
 ["b", "hello.txt"]
 ["b", "hello.txt"]
 false true
+OSError D/same.txt and D/same.txt are the same file
+OSError D/same.txt and D/same.txt are the same file
+OSError D/same_link and D/same.txt are the same file
+keep me
+Can't copy the directory D/a3 into itself (D/a3/a3)
+["b", "hello.txt"]
 FileNotFoundError
 IsADirectoryError
+NotADirectoryError ["b", "hello.txt"]
 true
 IsADirectoryError
 NotADirectoryError

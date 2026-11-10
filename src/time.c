@@ -961,7 +961,7 @@ static Zone *zone_arg(SabfState *S, const char *fname, Value v, int32_t *fixed, 
     if (v.type == VAL_NIL) return local_zone(S, line);
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() zone must be a string, not %s", fname, value_type_to_string(v.type));
-    const char *name = AS_STRING(v)->chars;
+    const char *name = c_text(S, v, fname, "zone", line);
     bool utc;
     Zone *z = find_zone(S, name, &utc, line);
     if (z || utc || (z = rule_zone(S, name, line))) return z;

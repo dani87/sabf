@@ -24,4 +24,6 @@ check(lambda: systemd.start("x", now=true))  # TypeError
 check(lambda: systemd.enable("x", now="yes"))  # TypeError
 check(lambda: systemd.stop(nil))  # TypeError
 check(lambda: systemd.daemon_reload("x"))  # TypeError
+check(lambda: systemd.start("ssh.service\0.timer"))  # ValueError: a NUL would cut the name
+check(lambda: systemd.units(["ss*\0x"]))  # ValueError
 # needs: full (left out of MODULES=core builds)

@@ -27,4 +27,6 @@ check(lambda: net.sockets(state=["listen", 1]))  # TypeError
 check(lambda: net.sockets(sport=70000))  # ValueError
 check(lambda: net.sockets(src="example.com"))  # ValueError
 check(lambda: net.sockets(processes=1))  # TypeError
+check(lambda: net.link("lo\0x"))  # ValueError: a NUL would cut the name
+check(lambda: net.addresses("lo\0x"))  # ValueError
 # needs: full (left out of MODULES=core builds)

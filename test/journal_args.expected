@@ -31,4 +31,5 @@ ValueError: journal.send(): field names are capital letters, digits and _, not s
 ValueError: journal.send(): give the message as an argument, not in fields
 ValueError: journal.send(): give priority as an argument, not in fields
 TypeError: journal.send(): fields["A"] must be a string, bytes, a number or a list of them, not dict
+ValueError: journal.read() unit contains a NUL character
 OSError: journal.read(): there's no journalctl here (is systemd's journal installed?)

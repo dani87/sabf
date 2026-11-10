@@ -290,6 +290,12 @@ void list_append(SabfState *S, ObjList *lst, Value item) {
 
 // The first index in [start, stop) whose item == item (values_equal), or -1. stop is at most lst->count. Ints
 // and strings are compared here directly; everything else goes through values_equal.
+const char *c_text(SabfState *S, Value s, const char *fname, const char *what, int line) {
+    ObjString *str = AS_STRING(s);
+    if (memchr(str->chars, '\0', str->len)) sabf_raise(S, ERR_VALUE, line, "%s() %s contains a NUL character", fname, what);
+    return str->chars;
+}
+
 int list_find(SabfState *S, ObjList *lst, Value item, int start, int stop) {
     const Value *v = lst->items;
     int n = stop;

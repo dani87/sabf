@@ -179,7 +179,7 @@ static const char *link_arg(SabfState *S, const Change *c, const char *what, Val
     if (v.type == VAL_NIL) return NULL;
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s(): %s takes a link name, not %s", c->fname, what, value_type_to_string(v.type));
-    return AS_STRING(v)->chars;
+    return c_text(S, v, c->fname, what, line);
 }
 
 // One address (net.ip or text) into out; returns its family

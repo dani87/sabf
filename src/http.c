@@ -977,11 +977,14 @@ static void SABF_NORETURN bad_response(Req *r, const char *what) {
     fail(r, ERR_OS, "bad response from %s: %s", r->via_proxy ? r->proxy.host : r->url.host, what);
 }
 
-// Cuts the head in r->head into the status and headers
+// Cuts the head in r->head into the status and headers. An obsolete continuation line (obs-fold: one starting with
+// a space or tab) joins the header before it with one space, as RFC 9112 section 5.2 asks of user agents; it's moved
+// down in place, since it comes later in the buffer than the value it extends.
 static void parse_head(Req *r) {
     char *p = r->head.p, *end = p + r->head.len;
     r->nheaders = 0;
     bool first = true;
+    char *value_nul = NULL;  // the NUL ending the last header's value
     while (p < end) {
         char *nl = memchr(p, '\n', (size_t)(end - p));
         if (!nl) nl = end;
@@ -999,7 +1002,19 @@ static void parse_head(Req *r) {
             r->reason = line[12] ? line + 13 : line + 12;
             continue;
         }
-        if (!*line || *line == ' ' || *line == '\t') continue;  // the end, or an obsolete continuation line
+        if (!*line) continue;  // the end
+        if (*line == ' ' || *line == '\t') {
+            if (!value_nul) bad_response(r, "a continuation line before any header");
+            while (*line == ' ' || *line == '\t') line++;
+            size_t n = strlen(line);
+            while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+            if (n == 0) continue;
+            *value_nul = ' ';
+            memmove(value_nul + 1, line, n);
+            value_nul += 1 + n;
+            *value_nul = 0;
+            continue;
+        }
         char *colon = strchr(line, ':');
         if (!colon || colon == line) bad_response(r, "a header line without a name");
         if (r->nheaders == HEADERS_MAX) bad_response(r, "too many headers");
@@ -1012,6 +1027,7 @@ static void parse_head(Req *r) {
         char *value_end = value + strlen(value);
         while (value_end > value && (value_end[-1] == ' ' || value_end[-1] == '\t')) value_end--;
         *value_end = 0;
+        value_nul = value_end;
         r->names[r->nheaders] = line;
         r->values[r->nheaders++] = value;
     }

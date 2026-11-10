@@ -91,6 +91,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/nothing":
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
+        elif path == "/folded":  # obsolete line folding (obs-fold) in a header
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Folded: one\r\n two\r\n\t three \r\nContent-Length: 3\r\n\r\nok\n")
         elif path == "/garbage":
             self.wfile.write(b"hello there\r\n\r\n")
             self.close_connection = True

@@ -13,10 +13,11 @@ PURGE
 Basic dXNlcjpwQHNz
 /echo%20with%20space/%C3%BC?q=a%20b
 "one\ntwo\nthree\n" chunked
+"one two three"
 "until the end\n"
 b"ab\xff\x00cd" "ab�\x00cd"
 3145728
-404 false "status 404\n" a, b true 62
+404 false "status 404\n" a, b true 63
 HTTPError: http.post(): 503 Service Unavailable for http://127.0.0.1:H/status/503
 500 false status 500
 true true

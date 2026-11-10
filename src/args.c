@@ -59,7 +59,7 @@ static void check_name(SabfState *S, const char *fname, Value v, int line) {
     if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() name must be a string, not %s", fname, value_type_to_string(v.type));
     const char *name = AS_STRING(v)->chars;
-    if (!is_identifier(name) || AS_STRING(v)->len > NAME_MAX_LEN)
+    if (!is_identifier(name) || AS_STRING(v)->len > NAME_MAX_LEN || strlen(name) != AS_STRING(v)->len)
         sabf_raise(S, ERR_VALUE, line, "%s() name must be a name like \"dry_run\" (it becomes --dry-run and a.dry_run), "
                                        "not \"%.80s\"", fname, name);
     if (strcmp(name, "help") == 0)
@@ -72,7 +72,7 @@ static void check_short(SabfState *S, const char *fname, Value v, int line) {
         sabf_raise(S, ERR_TYPE, line, "%s() short name must be a string like \"-p\", not %s", fname,
                    value_type_to_string(v.type));
     const char *s = AS_STRING(v)->chars;
-    bool ok = s[0] == '-' && s[1] && s[2] == 0 &&
+    bool ok = AS_STRING(v)->len == 2 && s[0] == '-' &&
               ((s[1] >= 'a' && s[1] <= 'z') || (s[1] >= 'A' && s[1] <= 'Z'));
     if (!ok) sabf_raise(S, ERR_VALUE, line, "%s() short name must be a dash and a letter, like \"-p\", not \"%.20s\"",
                         fname, s);
