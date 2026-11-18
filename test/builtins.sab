@@ -41,7 +41,7 @@ print(reversed({"a": 1, "b": 2}), reversed(b"ab"), reversed([]))  # ["b", "a"] [
 for i, w in enumerate(words[:2], 1):
     print(i, w)                                                 # 1 web10, then 2 db1
 print(enumerate("xy"), enumerate(["a"], start=10))              # [[0, "x"], [1, "y"]] [[10, "a"]]
-print(zip([1, 2, 3], "ab"), zip(), zip([1]))                    # [[1, "a"], [2, "b"]] [] [[1]]
+print(zip([1, 2, 3], "ab"), zip(), zip([1]), zip(strict=true))   # [[1, "a"], [2, "b"]] [] [[1]] []
 print(dict(zip(["a", "b"], [1, 2])))                            # {"a": 1, "b": 2}
 for name, port in zip(["web", "db"], [80, 5432], strict=true):
     print(f"{name}:{port}")                                     # web:80, then db:5432

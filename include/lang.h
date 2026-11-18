@@ -357,14 +357,18 @@ struct SabfState {
     jmp_buf *error_jmp;
     ObjKind *kinds[ERR_COUNT];
     ObjKind *err_kind;        // the error being raised (one of `kinds`, so always rooted)
-    char     err_message[ERROR_MAX];
+    char     err_message[ERROR_MAX];  // the message as C text; err_text's first bytes when that is set
     int      err_line;
     Value    err_details;     // nil, or a namespace whose members the error value gets (e.code, e.out)
+    Value    err_text;        // nil, or the whole message as a string (raise of an error value, sys.exit(text),
+                              // parallel()): it can be longer than err_message and hold NUL. See set_err_text()
     Value    handling;        // the error an except block is handling, for a bare `raise`
     Value    memory_error;    // a MemoryError made at startup, for except when making one runs out of memory
     bool     exiting;         // sys.exit() is unwinding: try/except doesn't catch it
     int      exit_code;
-    char     error[ERROR_MAX + 512];  // full text for sabf_error(): "Kind: message on line N [in PATH]"
+    char     error[ERROR_MAX + 512];  // text for sabf_error(): "Kind: message on line N [in PATH]"; see set_error()
+    char    *error_long;      // malloc'd, used instead of error for a text too long for it (protected_call)
+    size_t   error_len;       // the text's length: it can hold NUL (sys.exit("a\0b"))
     Value    args;            // sys.args, set by sabf_set_args()
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
@@ -415,6 +419,9 @@ struct SabfState {
 // errors (api.c)
 void sabf_raise(SabfState *S, ErrorKind kind, int line, const char *fmt, ...)
     SABF_NORETURN SABF_PRINTF(4, 5);
+void set_err_text(SabfState *S, Value text);  // the error's message is text (a string), kept whole
+void set_error(SabfState *S, const char *fmt, ...) SABF_PRINTF(2, 3);  // sets sabf_error()'s text
+size_t error_text_length(const SabfState *S);  // sabf_error()'s length (main.c writes NUL characters too)
 void sabf_raise_details(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, va_list args)
     SABF_NORETURN;  // as sabf_raise, with S->err_details set to details
 void sabf_rethrow(SabfState *S) SABF_NORETURN;   // re-raise the error recorded in S

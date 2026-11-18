@@ -56,6 +56,10 @@ HAPROXY-DISCONNECT: answered and closed; an error is reported
   closed
   AGENT-DISCONNECT status-code=0 message=''
   closed
+half-close: the complete frames are answered, the partial one dropped, then closed
+  ACK 20/1 set txn.error=1
+  ACK 21/1 (no actions)
+  closed
 stop: idle connections get AGENT-DISCONNECT
   AGENT-DISCONNECT status-code=0 message='agent is stopping'
   closed
@@ -81,3 +85,4 @@ serve.spoe: closing a connection from HAProxy: frame too big (status 3)
 serve.spoe: closing a connection from HAProxy: frame too big (status 3)
 serve.spoe: closing a connection from HAProxy: invalid NOTIFY frame (status 4)
 serve.spoe: HAProxy closed a connection: timeout (status 2)
+serve.spoe: message timeout: TimeoutError: the serve.spoe() hook ran past its time limit (300ms) on line 31 (error set)

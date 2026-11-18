@@ -274,6 +274,16 @@ if part == "dict":
     show(t)
     show(t)
 
+    print("half-close: the complete frames are answered, the partial one dropped, then closed")
+    t = session()
+    t.sendall(notify([("timeout", [])], stream=20, fid=1))  # keeps the agent busy until the rest and the end are in
+    time.sleep(0.1)
+    t.sendall(notify([("nothing", [])], stream=21, fid=1) + notify([("nothing", [])], stream=22, fid=1)[:9])
+    t.shutdown(socket.SHUT_WR)
+    show(t)
+    show(t)
+    show(t)
+
     print("stop: idle connections get AGENT-DISCONNECT")
     os.kill(server, signal.SIGTERM)
     show(s)

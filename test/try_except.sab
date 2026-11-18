@@ -155,3 +155,22 @@ def returns_from_except():
     finally:
         helper()
 print(returns_from_try(), returns_from_except())  # from try from except
+
+# An except expression that runs code which raises and catches errors of its own keeps the error being handled:
+# its kind, message, line and details
+def kind_for(name):
+    try:
+        raise ValueError("inner")
+    except ValueError:
+        pass
+    return {"key": KeyError, "value": ValueError, "command": CommandError}[name]
+try:
+    raise KeyError("outer")
+except kind_for("value") as e:
+    print("wrong handler:", e)
+except kind_for("key") as e:
+    print(e.kind, e, e.line)                       # KeyError outer 168
+try:
+    run("false")
+except kind_for("command") as e:
+    print(e.kind, e.code, e.cmd)                   # CommandError 1 ["false"]

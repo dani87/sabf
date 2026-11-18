@@ -122,6 +122,16 @@ one(b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")
 one(b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n")
 one(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
 
+print("half-close: the complete requests are answered, the partial one dropped, then the connection closes")
+c = Sock(connect())
+c.send(b"GET /slow HTTP/1.1\r\nHost: a\r\n\r\n")  # keeps the server busy until the rest and the end are in
+time.sleep(0.1)
+c.send(b"GET /n HTTP/1.1\r\nHost: a\r\n\r\nGET /n HTTP/1.1\r\nHo")
+c.s.shutdown(socket.SHUT_WR)
+print(c.response())
+print(c.response())
+print(c.response())
+
 print("TCP")
 t = socket.create_connection(("127.0.0.1", port), timeout=10)
 t.sendall(b"GET /n HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")

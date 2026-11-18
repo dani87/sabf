@@ -569,6 +569,7 @@ static int frame(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, const 
 
 // Reads what the connection has and answers every complete frame; false if it should close now
 bool spoe_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, bool readable, bool *exiting) {
+    bool ended = false;  // HAProxy shut down its side: the frames that came in full are still answered
     if (readable && !c->close_after) {
         size_t limit = 4 + (c->frame_max ? c->frame_max : HELLO_MAX);
         for (;;) {
@@ -576,7 +577,11 @@ bool spoe_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, bool rea
             ssize_t n = recv(c->fd, c->in + c->len, c->cap - c->len, 0);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-            if (n <= 0) return false;  // HAProxy closed (or broke) the connection
+            if (n < 0) return false;  // the connection broke
+            if (n == 0) {
+                ended = true;
+                break;
+            }
             if (c->len == 0) c->started = monotonic_seconds();
             c->len += (size_t)n;
             if (c->len >= limit) break;  // one frame at most; the rest waits in the socket
@@ -598,6 +603,7 @@ bool spoe_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, bool rea
             return true;
         }
     }
+    if (ended) c->close_after = true;  // nothing more will come, so a partial frame can't complete
     if (used) {
         memmove(c->in, c->in + used, c->len - used);
         c->len -= used;

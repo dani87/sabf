@@ -846,6 +846,7 @@ int serve_protected(SabfState *S, void (*body)(SabfState *, void *), void *ctx) 
     S->handling = handling;
     S->return_value = make_nil();
     S->err_details = make_nil();
+    S->err_text = make_nil();
     return S->exiting ? -1 : 0;
 }
 
@@ -921,13 +922,18 @@ static double option_seconds(SabfState *S, const char *fname, Value v, double fa
 
 // Reads what the connection has and handles every request that's complete; false if it should close now
 static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, bool readable, bool *exiting) {
+    bool ended = false;  // the client shut down its side: the requests that came in full are still answered
     if (readable && !c->close_after) {
         for (;;) {
             if (!serve_grow(&c->in, &c->cap, c->len + 16384 + 1)) return false;
             ssize_t n = recv(c->fd, c->in + c->len, c->cap - c->len - 1, 0);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-            if (n <= 0) return false;  // the client closed (or broke) the connection
+            if (n < 0) return false;  // the connection broke
+            if (n == 0) {
+                ended = true;
+                break;
+            }
             if (c->len == 0) c->until = monotonic_seconds() + PARTIAL_SECONDS;
             c->len += (size_t)n;
             if (c->len > HEAD_MAX + BODY_MAX) break;
@@ -950,6 +956,7 @@ static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, 
         c->len -= used;
         c->until = monotonic_seconds() + (c->len ? PARTIAL_SECONDS : IDLE_SECONDS);
     }
+    if (ended) c->close_after = true;  // nothing more will come, so a partial request can't complete
     if (!serve_flush(c)) return false;
     return !(c->close_after && c->out_len == 0);
 }

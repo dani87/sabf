@@ -353,7 +353,7 @@ int sabf_restrict(SabfState *S) {
 int sabf_allow(SabfState *S, int what, const char *item) {
     Guard *G = &S->guard;
     if (what < 0 || what >= GUARD_KINDS) {
-        snprintf(S->error, sizeof(S->error), "sabf_allow: unknown permission %d", what);
+        set_error(S, "sabf_allow: unknown permission %d", what);
         return SABF_ERROR;
     }
     int status = sabf_restrict(S);
@@ -375,27 +375,27 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         char *sep = n < sizeof(real) ? strpbrk(real, " :") : NULL;
         if (sep) *sep = ' ';
         if (n == sizeof(real) || (sep && (strpbrk(sep + 1, " :") || !sep[1] || sep == real))) {
-            snprintf(S->error, sizeof(S->error), "--allow-fw: expected a table name or family:name, not %.300s", item);
+            set_error(S, "--allow-fw: expected a table name or family:name, not %.300s", item);
             return SABF_ERROR;
         }
         if (sep && strncmp(real, "log ", 4) == 0 &&
             (strspn(sep + 1, "0123456789") != strlen(sep + 1) || strlen(sep + 1) > 5 || atoi(sep + 1) > 65535)) {
-            snprintf(S->error, sizeof(S->error), "--allow-fw: log:N needs an NFLOG group from 0 to 65535, not %.300s", item);
+            set_error(S, "--allow-fw: log:N needs an NFLOG group from 0 to 65535, not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, real)) {
-            snprintf(S->error, sizeof(S->error), "Out of memory");
+            set_error(S, "Out of memory");
             return SABF_ERROR;
         }
         return SABF_OK;
     }
     if (what == GUARD_SYS) {
         if (strcmp(item, "net") != 0 && strcmp(item, "systemd") != 0 && strcmp(item, "journal") != 0) {
-            snprintf(S->error, sizeof(S->error), "--allow-sys: unknown item %.300s (known: net, systemd, journal)", item);
+            set_error(S, "--allow-sys: unknown item %.300s (known: net, systemd, journal)", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, item)) {
-            snprintf(S->error, sizeof(S->error), "Out of memory");
+            set_error(S, "Out of memory");
             return SABF_ERROR;
         }
         return SABF_OK;
@@ -405,11 +405,11 @@ int sabf_allow(SabfState *S, int what, const char *item) {
         char unit[256];
         const char *bad = systemd_unit_name(item, false, unit);
         if (bad) {
-            snprintf(S->error, sizeof(S->error), "--allow-systemd: \"%.200s\": %s", item, bad);
+            set_error(S, "--allow-systemd: \"%.200s\": %s", item, bad);
             return SABF_ERROR;
         }
         if (!add_item(G, what, unit)) {
-            snprintf(S->error, sizeof(S->error), "Out of memory");
+            set_error(S, "Out of memory");
             return SABF_ERROR;
         }
         return SABF_OK;
@@ -418,37 +418,37 @@ int sabf_allow(SabfState *S, int what, const char *item) {
     if (what == GUARD_NETCFG) {  // a link name, as the kernel takes it
         size_t n = strlen(item);
         if (n == 0 || n > 15 || strpbrk(item, "/: \t\n\r\v\f") || strcmp(item, ".") == 0 || strcmp(item, "..") == 0) {
-            snprintf(S->error, sizeof(S->error), "--allow-netcfg: expected a link name (1 to 15 characters, no /, : or "
-                     "spaces), not %.300s", item);
+            set_error(S, "--allow-netcfg: expected a link name (1 to 15 characters, no /, : or "
+                         "spaces), not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, item)) {
-            snprintf(S->error, sizeof(S->error), "Out of memory");
+            set_error(S, "Out of memory");
             return SABF_ERROR;
         }
         return SABF_OK;
     }
     if (what == GUARD_NET) {
         if (item[0] == '/' ? !resolve(item, true, real) : !parse_net_item(item, real, sizeof(real))) {
-            snprintf(S->error, sizeof(S->error), item[0] == '/' ? "--allow-net: can't resolve %.300s"
-                     : "--allow-net: expected host, host:port or a unix socket's /path, not %.300s", item);
+            set_error(S, item[0] == '/' ? "--allow-net: can't resolve %.300s"
+                      : "--allow-net: expected host, host:port or a unix socket's /path, not %.300s", item);
             return SABF_ERROR;
         }
         if (!add_item(G, what, real)) {
-            snprintf(S->error, sizeof(S->error), "Out of memory");
+            set_error(S, "Out of memory");
             return SABF_ERROR;
         }
         return SABF_OK;
     }
     bool found = what == GUARD_RUN ? find_command(item, getenv("PATH"), NULL, real) : resolve(item, true, real);
     if (!found) {
-        snprintf(S->error, sizeof(S->error), what == GUARD_RUN ? "--allow-run: command not found: %.300s"
-                                                               : "--allow-%s: can't resolve %.300s",
-                 what == GUARD_RUN ? item : kind_names[what], item);
+        set_error(S, what == GUARD_RUN ? "--allow-run: command not found: %.300s"
+                                       : "--allow-%s: can't resolve %.300s",
+                  what == GUARD_RUN ? item : kind_names[what], item);
         return SABF_ERROR;
     }
     if (!add_item(G, what, real)) {
-        snprintf(S->error, sizeof(S->error), "Out of memory");
+        set_error(S, "Out of memory");
         return SABF_ERROR;
     }
     return SABF_OK;
@@ -469,7 +469,7 @@ int sabf_set_audit(SabfState *S, const char *path, const char *script) {
     free(G->script);
     G->script = NULL;
     if (script && !(G->script = strdup(script))) {
-        snprintf(S->error, sizeof(S->error), "Out of memory");
+        set_error(S, "Out of memory");
         return SABF_ERROR;
     }
     if (!path) return SABF_OK;
@@ -479,7 +479,7 @@ int sabf_set_audit(SabfState *S, const char *path, const char *script) {
     }
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) {
-        snprintf(S->error, sizeof(S->error), "Can't open the audit log %.300s: %s", path, strerror(errno));
+        set_error(S, "Can't open the audit log %.300s: %s", path, strerror(errno));
         return SABF_ERROR;
     }
     G->audit_fd = fd;
