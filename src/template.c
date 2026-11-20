@@ -226,12 +226,12 @@ static bool quiet(const Tok *t) {  // a tag that may share a line that disappear
 
 // A line holding only block tags, comments and whitespace disappears: the whitespace before the first
 // tag, and the line break after the last. Then the - markers strip all whitespace next to their tag.
-static void trim(Work *w) {
+static void trim(SabfState *S, Work *w) {
     Tok *toks = w->toks;
     int n = w->ntoks;
     enum { HEAD = 1, TAIL = 2, ALL = 4 };
     unsigned char *cut = calloc((size_t)n + 1, 1);
-    if (!cut) return;  // only the trimming is lost
+    if (!cut) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");  // not untrimmed output: render() frees w
     for (int i = 0; i < n; ++i) {
         if (!quiet(&toks[i])) continue;
         int left = -1, right = n;  // the text tokens holding the line breaks, if any
@@ -468,7 +468,7 @@ static Template *find_template(SabfState *S, Work *w, const char *text, size_t l
     memcpy(copy, text, len);
     copy[len] = '\0';
     tokenize(S, w, copy, len);
-    trim(w);
+    trim(S, w);
     Build B;
     memset(&B, 0, sizeof(B));
     B.S = S;

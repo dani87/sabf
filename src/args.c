@@ -406,8 +406,10 @@ static Value convert(Parser *p, const Arg *a, Value text) {
     if (a->type != VAL_STRING) {
         char err[ERROR_MAX];
         ObjString *s = AS_STRING(text);
-        if (!parse_number_text(s->chars, s->len, &v, err, sizeof(err)))
+        if (!parse_number_text(s->chars, s->len, &v, err, sizeof(err))) {
+            if (!err[0]) sabf_raise(S, ERR_MEMORY, p->line, "Out of memory");
             usage_error(p, "%s: expected a number, not \"%.100s\"", who, s->chars);
+        }
         if (a->type == VAL_INT && v.type == VAL_FLOAT) {
             if (v.as.f != (double)(int64_t)v.as.f || v.as.f >= 9.2e18 || v.as.f <= -9.2e18)
                 usage_error(p, "%s: expected a whole number, not \"%.100s\"", who, s->chars);
