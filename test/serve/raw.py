@@ -121,6 +121,10 @@ one(b"POST / HTTP/1.1\r\nContent-Length: 2000000\r\n\r\n")
 one(b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")
 one(b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n")
 one(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+one(b"GET /a%00b HTTP/1.1\r\n\r\n")  # %00 in the path: a NUL a hook and the backend could read differently
+one(b"GET / HTTP/1.1\r\nX-Forwarded-Uri: /public%00/../admin\r\n\r\n")
+print("%00 in a query value is data: accepted")
+one(b"GET /body?x=%00 HTTP/1.1\r\nConnection: close\r\n\r\n")
 
 print("half-close: the complete requests are answered, the partial one dropped, then the connection closes")
 c = Sock(connect())

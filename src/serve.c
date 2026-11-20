@@ -373,6 +373,36 @@ static const char *header(const Request *rq, const char *name, size_t *len) {
     return NULL;
 }
 
+// The URI a hook sees (r.uri): X-Forwarded-Uri, else X-Original-URI, else the request target; an absolute form is
+// cut to its path and query, and an empty one is "/"
+static const char *request_uri(const Request *rq, size_t *len) {
+    const char *v;
+    if (!(v = header(rq, "x-forwarded-uri", len)) && !(v = header(rq, "x-original-uri", len))) {
+        v = rq->target;
+        *len = rq->target_len;
+    }
+    if (*len > 7 && (strncasecmp(v, "http://", 7) == 0 || strncasecmp(v, "https://", 8) == 0)) {  // absolute form
+        const char *slash = memchr(v + 8, '/', *len - 8);
+        *len = slash ? *len - (size_t)(slash - v) : 0;
+        v = slash ? slash : v;
+    }
+    if (*len == 0) {
+        v = "/";
+        *len = 1;
+    }
+    return v;
+}
+
+// Whether the URI's path holds %00, which would decode to a NUL in r.path: a hook and the server behind the proxy
+// could then read the path differently (one cuts it at the NUL, the other doesn't), so such a request is refused.
+static bool path_has_nul(const char *uri, size_t len) {
+    const char *qm = memchr(uri, '?', len);
+    size_t n = qm ? (size_t)(qm - uri) : len;
+    for (size_t i = 0; i + 2 < n; ++i)
+        if (uri[i] == '%' && uri[i + 1] == '0' && uri[i + 2] == '0') return true;
+    return false;
+}
+
 static bool has_token(const char *v, size_t len, const char *token) {
     size_t t = strlen(token);
     for (size_t i = 0; i + t <= len; ++i) {
@@ -478,6 +508,8 @@ static int parse_request(Conn *c, Request *rq) {
     }
     v = header(rq, "connection", &len);
     rq->keep_alive = rq->minor >= 1 ? !(v && has_token(v, len, "close")) : v && has_token(v, len, "keep-alive");
+    v = request_uri(rq, &len);
+    if (path_has_nul(v, len)) return 400;
     if (c->len < rq->head_len + rq->body_len) return 0;
     return 1;
 }
@@ -617,19 +649,7 @@ static Value make_request(SabfState *S, Conn *c, const Request *rq) {
         push(S, make_string(S, v, len));
     else
         push(S, make_string(S, rq->method, rq->method_len));
-    if (!(v = header(rq, "x-forwarded-uri", &len)) && !(v = header(rq, "x-original-uri", &len))) {
-        v = rq->target;
-        len = rq->target_len;
-    }
-    if (len > 7 && (strncasecmp(v, "http://", 7) == 0 || strncasecmp(v, "https://", 8) == 0)) {  // absolute form
-        const char *slash = memchr(v + 8, '/', len - 8);
-        len = slash ? len - (size_t)(slash - v) : 0;
-        v = slash ? slash : v;
-    }
-    if (len == 0) {
-        v = "/";
-        len = 1;
-    }
+    v = request_uri(rq, &len);
     push(S, make_string(S, v, len));  // uri: base + 2
     const char *qm = memchr(v, '?', len);
     size_t path_len = qm ? (size_t)(qm - v) : len;
