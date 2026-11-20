@@ -926,9 +926,9 @@ static Value call_function(SabfState *S, ObjFunction *fn, Value *args, int argc,
     return result;
 }
 
-// Makes an error value. The message is copied, so it may point anywhere.
-static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t len, int line) {
-    push(S, make_string(S, message, len));
+// Makes an error value whose message is message (a string, which needn't be rooted)
+static Value error_from(SabfState *S, ObjKind *kind, Value message, int line) {
+    push(S, message);
     ObjError *err = (ObjError *)alloc_obj(S, sizeof(ObjError), VAL_ERROR);
     err->kind = kind;
     err->message = S->stack[S->sp - 1];
@@ -939,6 +939,16 @@ static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t
     v.type = VAL_ERROR;
     v.as.obj = &err->obj;
     return v;
+}
+
+// Makes an error value. The message is copied, so it may point anywhere.
+static Value make_error(SabfState *S, ObjKind *kind, const char *message, size_t len, int line) {
+    return error_from(S, kind, make_string(S, message, len), line);
+}
+
+// The message of the error being raised, as a string: err_text, whole, when it's set
+static Value err_message_value(SabfState *S) {
+    return S->err_text.type == VAL_STRING ? S->err_text : make_string(S, S->err_message, strlen(S->err_message));
 }
 
 // callee and args are rooted by the caller: args[0..argc) are the positional arguments and
@@ -1549,27 +1559,55 @@ static bool protected_block(SabfState *S, Block *block, ExecStatus *status) {
 // always catches a MemoryError, as in Python, which keeps MemoryErrors ready for this.
 static Value memory_error_value(SabfState *S) {
     jmp_buf on_error, *outer = S->error_jmp;
-    push(S, S->err_details);  // sabf_raise sets it to nil
+    push(S, S->err_details);  // sabf_raise sets these to nil
+    push(S, S->err_text);
     int sp = S->sp, depth = S->depth, line = S->err_line;
     char message[ERROR_MAX];
     memcpy(message, S->err_message, ERROR_MAX);
     Value err;
     S->error_jmp = &on_error;
     if (setjmp(on_error) == 0) {
-        err = make_error(S, S->err_kind, S->err_message, strlen(S->err_message), line);
+        err = error_from(S, S->err_kind, err_message_value(S), line);
     } else {  // the second MemoryError is dropped: the first is the one being caught
         S->sp = sp;
         S->depth = depth;
         S->err_kind = S->kinds[ERR_MEMORY];
         memcpy(S->err_message, message, ERROR_MAX);
         S->err_line = line;
-        S->err_details = S->stack[sp - 1];
+        S->err_details = S->stack[sp - 2];
+        S->err_text = S->stack[sp - 1];
         err = S->memory_error;
         AS_ERROR(err)->line = line;
     }
     S->error_jmp = outer;
-    S->sp = sp - 1;
+    S->sp = sp - 2;
     return err;
+}
+
+// Whether an except clause's expression can run script code: a name or a name's attribute (ValueError,
+// mod.Kind) can't, a call can.
+static bool runs_code(const Expr *e) {
+    while (e->kind == EXPR_ATTR) e = e->as.attr.object;
+    return e->kind != EXPR_GLOBAL && e->kind != EXPR_LOCAL;
+}
+
+// Evaluates an except clause's expression with the error being handled kept aside: code it runs may raise and
+// catch errors of its own (except f(): with a try inside f), which overwrite S->err_*.
+static SABF_NOINLINE Value eval_except_kind(SabfState *S, Expr *e) {
+    ObjKind *kind = S->err_kind;
+    int line = S->err_line;
+    char message[ERROR_MAX];
+    memcpy(message, S->err_message, ERROR_MAX);
+    push(S, S->err_details);
+    push(S, S->err_text);
+    Value v = eval(S, e);
+    S->err_details = S->stack[S->sp - 2];
+    S->err_text = S->stack[S->sp - 1];
+    pop(S, 2);
+    S->err_kind = kind;
+    S->err_line = line;
+    memcpy(S->err_message, message, ERROR_MAX);
+    return v;
 }
 
 // The except clauses of a try whose body raised: the first that matches runs. Returns whether an error is
@@ -1578,14 +1616,14 @@ static bool run_handlers(SabfState *S, Stmt *st, ExecStatus *status) {
     for (int i = 0; i < st->as.try_.handler_count; ++i) {
         ExceptClause *h = &st->as.try_.handlers[i];
         if (h->kind) {
-            Value kind = eval(S, h->kind);
+            Value kind = FAST(!runs_code(h->kind)) ? eval(S, h->kind) : eval_except_kind(S, h->kind);
             if (kind.type != VAL_KIND)
                 sabf_raise(S, ERR_TYPE, h->line, "except needs an error kind, such as ValueError");
             if (!kind_matches(S->err_kind, AS_KIND(kind))) continue;
         }
 
         Value err = S->err_kind == S->kinds[ERR_MEMORY] ? memory_error_value(S)
-                  : make_error(S, S->err_kind, S->err_message, strlen(S->err_message), S->err_line);
+                  : error_from(S, S->err_kind, err_message_value(S), S->err_line);
         AS_ERROR(err)->details = S->err_details;
         push(S, err);
         if (h->target) assign(S, h->target, err, h->line);
@@ -1637,12 +1675,14 @@ static ExecStatus exec_try(SabfState *S, Stmt *st) {
         bool exiting = S->exiting;
         S->exiting = false;
         push(S, S->err_details);
+        push(S, S->err_text);
         push(S, S->return_value);  // a return from the body or a clause: calls in finally set their own
 
         ExecStatus finally_status = exec_block(S, st->as.try_.finally_block);
         if (finally_status != EXEC_RETURN) S->return_value = S->stack[S->sp - 1];
-        S->err_details = S->stack[S->sp - 2];
-        pop(S, 2);
+        S->err_details = S->stack[S->sp - 3];
+        S->err_text = S->stack[S->sp - 2];
+        pop(S, 3);
         if (finally_status != EXEC_NORMAL) return finally_status;  // as in Python, this drops the error
 
         S->err_kind = kind;
@@ -1670,11 +1710,12 @@ static void SABF_NORETURN exec_raise(SabfState *S, Stmt *st) {
     if (v.type == VAL_KIND) {
         S->err_kind = AS_KIND(v);
         S->err_message[0] = '\0';
+        S->err_text = make_nil();
         S->err_details = make_nil();
     } else if (v.type == VAL_ERROR) {
         S->err_kind = AS_ERROR(v)->kind;
         S->err_details = AS_ERROR(v)->details;
-        snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(AS_ERROR(v)->message)->chars);
+        set_err_text(S, AS_ERROR(v)->message);
     } else {
         sabf_raise(S, ERR_TYPE, line, "raise needs an error, such as raise ValueError(\"...\")");
     }
@@ -2713,7 +2754,7 @@ static Value native_zip(SabfState *S, int argc, Value *args, int line) {
         if (count < n) n = count;
     }
     if (argc == 0) n = 0;
-    if (is_truthy(args[argc])) {
+    if (argc > 0 && is_truthy(args[argc])) {
         int shortest = 0;
         while (AS_LIST(S->stack[base + shortest])->count != n) shortest++;
         int k = shortest;
@@ -2944,11 +2985,12 @@ static Value native_exit(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "exit", argc, 0, 1, line);
     S->exit_code = 0;
     S->err_message[0] = '\0';
+    S->err_text = make_nil();
     if (argc == 1 && int_like(args[0])) {
         S->exit_code = (int)args[0].as.i;
     } else if (argc == 1 && args[0].type == VAL_STRING) {
         S->exit_code = 1;
-        snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(args[0])->chars);
+        set_err_text(S, args[0]);
     } else if (argc == 1 && args[0].type != VAL_NIL) {
         sabf_raise(S, ERR_TYPE, line, "exit() takes an int or a string");
     }

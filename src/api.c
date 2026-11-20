@@ -149,8 +149,74 @@ fallback:
     va_end(again);
 }
 
+// How much of the UTF-8 text s (len bytes) fits in max bytes without cutting a character
+static size_t utf8_cut(const char *s, size_t len, size_t max) {
+    if (len <= max) return len;
+    while (max > 0 && ((unsigned char)s[max] & 0xC0) == 0x80) --max;
+    return max;
+}
+
+void set_err_text(SabfState *S, Value text) {
+    ObjString *s = AS_STRING(text);
+    size_t n = utf8_cut(s->chars, s->len, ERROR_MAX - 1);  // for C code that reports errors (logs, outcomes)
+    memcpy(S->err_message, s->chars, n);
+    S->err_message[n] = '\0';
+    S->err_text = text;
+}
+
+void set_error(SabfState *S, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(S->error, sizeof(S->error), fmt, args);
+    va_end(args);
+    free(S->error_long);
+    S->error_long = NULL;
+    S->error_len = strlen(S->error);
+}
+
+size_t error_text_length(const SabfState *S) {
+    return S->error_len;
+}
+
+// sabf_error()'s text for the error being raised: "Kind: message on WHERE", without " on WHERE" if where is NULL,
+// or the message alone if kind is NULL (sys.exit). The message is err_text when that's set, whole.
+static void error_text(SabfState *S, const char *kind, const char *where) {
+    const char *message = S->err_message;
+    size_t len = strlen(message);
+    if (S->err_text.type == VAL_STRING) {
+        message = AS_STRING(S->err_text)->chars;
+        len = AS_STRING(S->err_text)->len;
+    }
+    size_t klen = kind ? strlen(kind) : 0, wlen = where ? strlen(where) : 0;
+    size_t total = (kind ? klen + 2 : 0) + len + (where ? wlen + 4 : 0);
+    char *out = total < sizeof(S->error) ? S->error : malloc(total + 1);
+    if (!out) {  // no memory for all of it: as much as fits
+        set_error(S, "%s%s%.*s%s%s", kind ? kind : "", kind ? ": " : "", (int)utf8_cut(message, len, ERROR_MAX - 1),
+                  message, where ? " on " : "", where ? where : "");
+        return;
+    }
+    size_t n = 0;
+    if (kind) {
+        memcpy(out, kind, klen);
+        memcpy(out + klen, ": ", 2);
+        n = klen + 2;
+    }
+    memcpy(out + n, message, len);
+    n += len;
+    if (where) {
+        memcpy(out + n, " on ", 4);
+        memcpy(out + n + 4, where, wlen);
+        n += 4 + wlen;
+    }
+    out[n] = '\0';
+    free(S->error_long);
+    S->error_long = out == S->error ? NULL : out;
+    S->error_len = n;
+}
+
 void sabf_raise_details(SabfState *S, Value details, ErrorKind kind, int line, const char *fmt, va_list args) {
     format_message(S->err_message, ERROR_MAX, fmt, args);
+    S->err_text = make_nil();
     S->err_kind = S->kinds[kind];  // NULL only while sabf_new() creates the kinds
     S->err_line = line;
     S->err_details = details;
@@ -210,6 +276,7 @@ SabfState *sabf_new(void) {
     S->handling.type = VAL_NIL;
     S->memory_error.type = VAL_NIL;
     S->err_details.type = VAL_NIL;
+    S->err_text.type = VAL_NIL;
     S->args.type = VAL_NIL;
     S->env.type = VAL_NIL;
     S->guard.audit_fd = -1;
@@ -253,6 +320,7 @@ void sabf_free(SabfState *S) {
     pool_destroy(S);
     guard_free(S);
     fw_free(S);
+    free(S->error_long);
     free(S);
 }
 
@@ -268,21 +336,20 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
 
     S->error_jmp = &on_error;
     S->exiting = false;
+    free(S->error_long);
+    S->error_long = NULL;
     S->error[0] = '\0';
+    S->error_len = 0;
     if (setjmp(on_error) == 0) {
         fn(S, arg);
     } else if (S->exiting) {
         status = SABF_EXIT;
-        snprintf(S->error, sizeof(S->error), "%s", S->err_message);  // sys.exit("message")
+        error_text(S, NULL, NULL);  // sys.exit("message")
     } else {
         status = SABF_ERROR;
-        const char *kind = S->err_kind ? S->err_kind->name : "Error";
         char where[400];
         line_text(S, S->err_line, where, sizeof(where));
-        if (S->err_line > 0)
-            snprintf(S->error, sizeof(S->error), "%.40s: %.1023s on %.399s", kind, S->err_message, where);
-        else
-            snprintf(S->error, sizeof(S->error), "%s: %s", kind, S->err_message);
+        error_text(S, S->err_kind ? S->err_kind->name : "Error", S->err_line > 0 ? where : NULL);
     }
 
     S->error_jmp = outer;
@@ -293,6 +360,7 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     S->return_value = make_nil();
     S->handling = make_nil();
     S->err_details = make_nil();
+    S->err_text = make_nil();
     return status;
 }
 
@@ -324,7 +392,7 @@ int sabf_run_file(SabfState *S, const char *path) {
         ErrorKind kind = err == ENOENT ? ERR_FILE_NOT_FOUND : err == EACCES || err == EPERM ? ERR_PERMISSION
                        : err == EISDIR ? ERR_IS_A_DIRECTORY : err == ENOMEM ? ERR_MEMORY : ERR_OS;
         S->err_kind = S->kinds[kind];
-        snprintf(S->error, sizeof(S->error), "%s: Can't read %.300s: %s", S->err_kind->name, path, strerror(err));
+        set_error(S, "%s: Can't read %.300s: %s", S->err_kind->name, path, strerror(err));
         return SABF_ERROR;
     }
     Script script = {source, path};
@@ -337,7 +405,7 @@ int sabf_set_path(SabfState *S, const char *dirs) {
     char *copy = NULL;
     if (dirs && !(copy = copy_cstr(dirs))) {
         S->err_kind = S->kinds[ERR_MEMORY];
-        snprintf(S->error, sizeof(S->error), "MemoryError: Out of memory");
+        set_error(S, "MemoryError: Out of memory");
         return SABF_ERROR;
     }
     free(S->embed_path);
@@ -379,7 +447,7 @@ int sabf_set_args(SabfState *S, int argc, const char *const *argv) {
 }
 
 const char *sabf_error(const SabfState *S) {
-    return S->error;
+    return S->error_long ? S->error_long : S->error;
 }
 
 const char *sabf_error_kind(const SabfState *S) {

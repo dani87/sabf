@@ -429,7 +429,7 @@ static bool run_item(SabfState *S, Enc *e, int base, int line) {
 }
 
 // The error after an 'e', as an error value, with details (rooted) or nil; false if that failed too
-static bool encode_error(SabfState *S, Enc *e, int kind, const char *message, int line, Value details) {
+static bool encode_error(SabfState *S, Enc *e, int kind, const char *message, size_t len, int line, Value details) {
     jmp_buf on_error;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) return false;
@@ -438,7 +438,7 @@ static bool encode_error(SabfState *S, Enc *e, int kind, const char *message, in
     put_u8(e, 'E');
     put_i64(e, kind);
     put_u8(e, 'S');  // characters are counted when it arrives
-    put_text(e, message, strlen(message));
+    put_text(e, message, len);
     put_i64(e, line);
     encode(e, details, 1);
     return true;
@@ -464,24 +464,37 @@ static void SABF_NORETURN worker_main(SabfState *S, Pool *P, Worker *w, int out,
     if (run_item(S, &e, base, line)) {
         // sent as is
     } else if (S->exiting) {  // nothing that could raise from here: there's no handler any more
-        char rec[1 + 2 * sizeof(int64_t) + ERROR_MAX];
-        int64_t code = S->exit_code, len = (int64_t)strnlen(S->err_message, ERROR_MAX);
+        const char *text = S->err_message;
+        int64_t code = S->exit_code, len = (int64_t)strlen(text);
+        if (S->err_text.type == VAL_STRING) {  // the whole message
+            text = AS_STRING(S->err_text)->chars;
+            len = (int64_t)AS_STRING(S->err_text)->len;
+        }
+        char rec[1 + 2 * sizeof(int64_t)];
         rec[0] = 'x';
         memcpy(rec + 1, &code, sizeof(code));
         memcpy(rec + 1 + sizeof(code), &len, sizeof(len));
-        memcpy(rec + 1 + 2 * sizeof(code), S->err_message, (size_t)len);
         fflush(stdout);
-        write_all(res, rec, 1 + 2 * sizeof(code) + (size_t)len);
+        write_all(res, rec, sizeof(rec));
+        write_all(res, text, (size_t)len);
         _exit(0);
     } else {
-        // if its details can't be sent (out of memory, or a function in them), without them
+        // if its details can't be sent (out of memory, or a function in them), without them. A failed attempt
+        // sets S->err_*, so the message is kept aside: copied, or its string kept on the stack.
         int kind = kind_index(S, S->err_kind), err_line = S->err_line;
         char message[ERROR_MAX];
         snprintf(message, sizeof(message), "%s", S->err_message);
         S->sp = base + 2;
         push(S, S->err_details);
-        if (!encode_error(S, &e, kind, message, err_line, S->stack[base + 2]) &&
-            !encode_error(S, &e, kind, message, err_line, make_nil()))
+        push(S, S->err_text);
+        const char *text = message;
+        size_t len = strlen(message);
+        if (S->stack[base + 3].type == VAL_STRING) {
+            text = AS_STRING(S->stack[base + 3])->chars;
+            len = AS_STRING(S->stack[base + 3])->len;
+        }
+        if (!encode_error(S, &e, kind, text, len, err_line, S->stack[base + 2]) &&
+            !encode_error(S, &e, kind, text, len, err_line, make_nil()))
             _exit(70);  // nothing could be sent: the parent reports a worker that ended without a result
     }
     fflush(stdout);
@@ -613,7 +626,7 @@ static Value finish(SabfState *S, Worker *w, double timeout, bool *exit, int lin
     if (tag == 'x') {
         S->exit_code = (int)take_i64(&d);
         size_t n = take_len(&d);
-        snprintf(S->err_message, ERROR_MAX, "%.*s", (int)n, (const char *)d.p);
+        set_err_text(S, make_string(S, (const char *)d.p, n));  // the whole message, NUL characters included
         *exit = true;
         return make_nil();
     }
@@ -791,7 +804,7 @@ static Value native_parallel(SabfState *S, int argc, Value *args, int line) {
     if (failed >= 0) {
         ObjError *e = AS_ERROR(results->items[failed]);
         S->err_kind = e->kind;
-        snprintf(S->err_message, ERROR_MAX, "%s", AS_STRING(e->message)->chars);
+        set_err_text(S, e->message);
         S->err_line = e->line;
         S->err_details = e->details;
         S->sp = base;

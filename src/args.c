@@ -302,6 +302,7 @@ static void SABF_NORETURN usage_error(Parser *p, const char *fmt, ...) {
     snprintf(S->err_message, ERROR_MAX, "%.*s\n%s: error: %s", (int)(ERROR_MAX - 700 > S->scratch_len
                                                                          ? S->scratch_len : ERROR_MAX - 700),
              S->scratch, p->prog, what);
+    S->err_text = make_nil();
     finish(S, 2);
 }
 
@@ -393,6 +394,7 @@ static void SABF_NORETURN show_help(Parser *p) {
     fwrite(S->scratch, 1, S->scratch_len, stdout);
     fflush(stdout);
     S->err_message[0] = 0;
+    S->err_text = make_nil();
     finish(S, 0);
 }
 

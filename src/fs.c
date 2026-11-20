@@ -552,6 +552,7 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
                 snprintf(msg, sizeof(msg), "fs.update(): the new %.200s didn't pass validation: %.700s", path,
                          S->err_message);
                 memcpy(S->err_message, msg, sizeof(msg));
+                S->err_text = make_nil();
             }
             sabf_rethrow(S);
         }

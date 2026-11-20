@@ -22,3 +22,5 @@ finally ran
 NameError: Undefined variable: no_such_kind
 finally's return wins
 from try from except
+KeyError outer 168
+CommandError 1 ["false"]

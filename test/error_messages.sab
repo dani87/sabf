@@ -1,0 +1,48 @@
+# Error messages are kept whole, past 1 KB and with NUL characters: through raise, except, finally, a bare raise,
+# parallel(), sys.exit() and the text an uncaught error prints
+long = "é" * 700 + "end"
+try:
+    raise ValueError(long)
+except ValueError as e:
+    print(len(e.message), e.message == long)    # 703 true
+
+def again():
+    try:
+        raise KeyError(long)
+    except KeyError:
+        raise
+try:
+    again()
+except KeyError as e:
+    print(len(e.message), e.message[-3:])       # 703 end
+
+# finally runs code that raises and catches a long error of its own; the pending one comes back whole
+try:
+    try:
+        raise ValueError("a\x00b")
+    finally:
+        try:
+            raise TypeError("x" * 2000)
+        except TypeError:
+            pass
+except ValueError as e:
+    print(repr(e.message))                      # "a\x00b"
+
+def work(i):
+    if i == 1: raise ValueError(str(i) * 3000)
+    return i
+try:
+    parallel(work, [0, 1])
+except ValueError as e:
+    print(len(e.message), e.message[:3])        # 3000 111
+
+# What a script prints when it ends: sys.exit(message), in the script and in a parallel() worker, and an uncaught error
+script = fs.join(env["SABF_RUNTIME_DIR"], "error_messages.sab")
+def ends(code):
+    fs.write(script, code)
+    r = run("./sabf", script, check=false)
+    return [r.code, len(r.err), r.err[:14], r.err[-14:]]
+print(ends("sys.exit('a\\x00b')"))                                     # [1, 4, "a\x00b\n", "a\x00b\n"]
+print(ends("sys.exit('é' * 900)"))                                     # [1, 901, "éééééééééééééé", "ééééééééééééé\n"]
+print(ends("parallel(lambda i: sys.exit('q' * 1500 + '!'), [0])"))    # [1, 1502, "qqqqqqqqqqqqqq", "qqqqqqqqqqqq!\n"]
+print(ends("raise ValueError('a\\x00' + 'é' * 1000)"))                 # [1, 1025, "ValueError: a\x00", "ééé on line 1\n"]

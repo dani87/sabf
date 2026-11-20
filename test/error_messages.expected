@@ -1,0 +1,8 @@
+703 true
+703 end
+"a\x00b"
+3000 111
+[1, 4, "a\x00b\n", "a\x00b\n"]
+[1, 901, "éééééééééééééé", "ééééééééééééé\n"]
+[1, 1502, "qqqqqqqqqqqqqq", "qqqqqqqqqqqq!\n"]
+[1, 1025, "ValueError: a\x00", "ééé on line 1\n"]

@@ -410,6 +410,7 @@ void sabf_collect(SabfState *S) {
     mark_value(S, S->handling);
     mark_value(S, S->memory_error);
     mark_value(S, S->err_details);
+    mark_value(S, S->err_text);
     mark_value(S, S->args);
     mark_value(S, S->env);
     for (int i = 0; i < RE_CACHE_SIZE; ++i) mark_value(S, S->re_cache[i]);

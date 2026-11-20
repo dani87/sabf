@@ -12,6 +12,8 @@
 #include <string.h>
 #include "sabf.h"
 
+size_t error_text_length(const SabfState *S);  // internal (api.c): sabf_error()'s length, which counts NUL characters
+
 #ifndef SABF_VERSION
 #define SABF_VERSION "unknown"
 #endif
@@ -172,13 +174,12 @@ int main(int argc, char **argv) {
     if (status == SABF_OK) status = fw_command ? sabf_run(S, code) : sabf_run_file(S, script);
 
     int exit_code = 0;
-    if (status == SABF_ERROR) {
-        fprintf(stderr, "%s\n", sabf_error(S));
-        exit_code = 1;
-    } else if (status == SABF_EXIT) {
-        if (sabf_error(S)[0]) fprintf(stderr, "%s\n", sabf_error(S));  // sys.exit("message")
-        exit_code = sabf_exit_code(S);
+    if (status == SABF_ERROR || (status == SABF_EXIT && error_text_length(S) > 0)) {  // sys.exit("message")
+        fwrite(sabf_error(S), 1, error_text_length(S), stderr);  // whole, NUL characters included, as Python
+        fputc('\n', stderr);
     }
+    if (status == SABF_ERROR) exit_code = 1;
+    else if (status == SABF_EXIT) exit_code = sabf_exit_code(S);
 
     sabf_free(S);
     free(code);
