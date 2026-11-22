@@ -857,9 +857,10 @@ void re_check_call(SabfState *S, const Expr *e, int re_slot) {
     if (f && !static_flags(f, re_slot, &flags)) return;
     RegexError err;
     size_t size;
-    if (regex_compile(pattern->as.str.chars, pattern->as.str.len, flags, pattern->kind == EXPR_BYTES, NULL, &size,
-                      &err) != -1)
-        return;
+    int status = regex_compile(pattern->as.str.chars, pattern->as.str.len, flags, pattern->kind == EXPR_BYTES, NULL,
+                               &size, &err);
+    if (status == -2) sabf_raise(S, ERR_MEMORY, e->line, "Out of memory compiling a regular expression");
+    if (status != -1) return;
     char text[ERROR_MAX];
     regex_error_text(text, sizeof(text), &err, pattern->as.str.chars, pattern->as.str.len);
     sabf_raise(S, ERR_SYNTAX, e->line, "%s", text);

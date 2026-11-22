@@ -376,21 +376,22 @@ static bool mul_overflows(uint64_t a, uint64_t b, uint64_t limit) {
     return b != 0 && a > limit / b;
 }
 
-// strtod() on len bytes that aren't NUL-terminated
-static double text_to_double(const char *s, int len) {
+// strtod() on len bytes that aren't NUL-terminated; false if over 127 of them can't be copied
+static bool text_to_double(const char *s, int len, double *x) {
     char buf[128];
     if (len < (int)sizeof(buf)) {
         memcpy(buf, s, (size_t)len);
         buf[len] = 0;
-        return strtod(buf, NULL);
+        *x = strtod(buf, NULL);
+        return true;
     }
     char *copy = malloc((size_t)len + 1);
-    if (!copy) return 0;  // over 127 characters of number and no memory left: not worth a path of its own
+    if (!copy) return false;
     memcpy(copy, s, (size_t)len);
     copy[len] = 0;
-    double x = strtod(copy, NULL);
+    *x = strtod(copy, NULL);
     free(copy);
-    return x;
+    return true;
 }
 
 #define NUMBER_ERROR(...) (snprintf(err, err_size, __VA_ARGS__), false)
@@ -410,7 +411,8 @@ static bool unit_number(const char *s, int len, int number_len, bool is_float, b
                             unit_len, unit, len, s);
     }
     if (!units[u].size && (is_float || u == 0)) {
-        double x = text_to_double(s, number_len);
+        double x;
+        if (!text_to_double(s, number_len, &x)) return NUMBER_ERROR("%s", "");  // out of memory
         x = u == 0 ? x / 1000 : x * (double)units[u].factor;
         *out = make_float(negative ? -x : x);
         return true;
@@ -452,7 +454,7 @@ static bool unit_number(const char *s, int len, int number_len, bool is_float, b
 
 // The value of a number literal as the lexer scans it (digits, a point, an exponent, then any
 // letters as a unit), negated if `negative`, which is what lets -9223372036854775808 be written.
-// On failure, returns false with the message in err.
+// On failure, returns false with the message in err, which is empty if memory ran out.
 static bool number_literal(const char *s, int len, bool negative, Value *out, char *err, size_t err_size) {
     if (len == 0 || !isdigit((unsigned char)s[0])) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
     bool prefixed = len > 1 && s[0] == '0' && strchr("xXoObB", s[1]) && !(len == 2 && s[1] == 'B');  // 0B: zero bytes
@@ -478,7 +480,8 @@ static bool number_literal(const char *s, int len, bool negative, Value *out, ch
             return unit_number(s, len, n, is_float, negative, out, err, err_size);
         }
         if (is_float) {
-            double x = text_to_double(s, len);
+            double x;
+            if (!text_to_double(s, len, &x)) return NUMBER_ERROR("%s", "");  // out of memory
             *out = make_float(negative ? -x : x);
             return true;
         }
@@ -509,7 +512,7 @@ static bool number_literal(const char *s, int len, bool negative, Value *out, ch
 }
 
 // A whole string as a number literal with an optional sign: "30s", "-5", "0x50", "2GiB". Used by
-// args for option values.
+// args for option values. On failure, the message in err is empty if memory ran out.
 bool parse_number_text(const char *text, size_t len, Value *out, char *err, size_t err_size) {
     bool negative = len > 0 && text[0] == '-';
     size_t skip = len > 0 && (text[0] == '-' || text[0] == '+');
@@ -522,7 +525,7 @@ static Expr *parse_number(Parser *P, bool negative) {
     Value v;
     char err[ERROR_MAX];
     if (!number_literal(tok.start, tok.length, negative, &v, err, sizeof(err)))
-        sabf_raise(P->S, ERR_SYNTAX, tok.line, "%s", err);
+        sabf_raise(P->S, err[0] ? ERR_SYNTAX : ERR_MEMORY, tok.line, "%s", err[0] ? err : "Out of memory");
     Expr *e = new_expr(P, v.type == VAL_FLOAT ? EXPR_FLOAT : EXPR_INT, tok.line);
     if (v.type == VAL_FLOAT) e->as.f = v.as.f;
     else e->as.i = v.as.i;

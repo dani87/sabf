@@ -49,6 +49,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "mbedtls/base64.h"
+#include "mbedtls/pem.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
@@ -551,6 +552,17 @@ static void default_ca(Req *r, char *path) {
     fail(r, ERR_OS, "no CA certificates found (set SSL_CERT_FILE, or pass ca= or verify=false)");
 }
 
+// Whether an Mbed TLS error from reading certificates or keys is a failed allocation: in its high-level part, or in
+// a low-level part (MPI, ASN.1) added to it. Those are MemoryErrors, not a file that can't be read.
+static bool alloc_failed(int rc) {
+    if (rc >= 0) return false;
+    int high = -(-rc & 0xFF80), low = -(-rc & 0x7F);
+    return high == MBEDTLS_ERR_X509_ALLOC_FAILED || high == MBEDTLS_ERR_PK_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_ECP_ALLOC_FAILED || high == MBEDTLS_ERR_PEM_ALLOC_FAILED ||
+           high == MBEDTLS_ERR_MD_ALLOC_FAILED || low == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
+           low == MBEDTLS_ERR_ASN1_ALLOC_FAILED;
+}
+
 static mbedtls_x509_crt *ca_chain(Req *r) {
     SabfState *S = r->S;
     if (!S->http_ca) {
@@ -579,6 +591,7 @@ static mbedtls_x509_crt *ca_chain(Req *r) {
     if (rc < 0 || !ca->chain[slot].raw.p) {  // > 0: some certificates couldn't be used, which is fine
         mbedtls_x509_crt_free(&ca->chain[slot]);
         mbedtls_x509_crt_init(&ca->chain[slot]);
+        if (alloc_failed(rc)) fail(r, ERR_MEMORY, "Out of memory");
         fail(r, ERR_OS, "no CA certificates could be read from %s", path);
     }
     snprintf(ca->path[slot], PATH_MAX, "%s", path);
@@ -624,6 +637,7 @@ static void load_client_cert(Req *r) {
     unsigned char *text = read_pem(r, "certificate", r->cert, &len);
     int rc = mbedtls_x509_crt_parse(&r->own_cert, text, len);
     free(text);
+    if (alloc_failed(rc)) fail(r, ERR_MEMORY, "Out of memory");
     if (rc != 0 || !r->own_cert.raw.p) fail(r, ERR_VALUE, "no certificate could be read from %s", r->cert);
     const char *key = r->key ? r->key : r->cert;
     text = read_pem(r, "key", key, &len);
@@ -634,8 +648,11 @@ static void load_client_cert(Req *r) {
     if (encrypted)
         fail(r, ERR_VALUE, "the key in %s is encrypted, which isn't supported (openssl pkey -in KEY -out PLAIN "
              "decrypts it)", key);
+    if (alloc_failed(rc)) fail(r, ERR_MEMORY, "Out of memory");
     if (rc != 0) fail(r, ERR_VALUE, "no private key could be read from %s", key);
-    if (mbedtls_pk_check_pair(&r->own_cert.pk, &r->own_key, ssl_random, NULL) != 0)
+    rc = mbedtls_pk_check_pair(&r->own_cert.pk, &r->own_key, ssl_random, NULL);
+    if (alloc_failed(rc)) fail(r, ERR_MEMORY, "Out of memory");
+    if (rc != 0)
         fail(r, ERR_VALUE, "the key in %s doesn't belong to the certificate in %s", key, r->cert);
 }
 

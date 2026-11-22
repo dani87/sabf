@@ -269,6 +269,7 @@ static ObjModule *load_module(SabfState *S, const char *name, const char *dir, c
     if (m->program) return m;  // loaded before
 
     char *volatile source = read_source(m->path);
+    if (!source && errno == ENOMEM) sabf_raise(S, ERR_MEMORY, line, "Out of memory");  // as sabf_run_file()
     if (!source)
         sabf_raise(S, ERR_IMPORT, line, "Can't read module '%s' from %.300s: %s", name, m->path, strerror(errno));
     jmp_buf on_error;

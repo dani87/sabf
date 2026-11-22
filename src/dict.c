@@ -8,9 +8,14 @@
 // Keys are hashed with a per-state random key (SipHash-1-3 for strings), so a script that fills a
 // dict from untrusted input (logs, JSON, headers) can't be fed keys that all collide.
 
+#define _GNU_SOURCE  // getrandom, O_CLOEXEC
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <sys/random.h>
 #include <time.h>
+#include <unistd.h>
 #include "lang.h"
 #include "utils.h"
 
@@ -25,8 +30,28 @@ static uint64_t mix64(uint64_t x) {  // splitmix64 finalizer
     return x;
 }
 
+// Fills key from /dev/urandom; false if it can't
+static bool read_urandom(void *key, size_t size) {
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t n;
+    do n = read(fd, key, size);
+    while (n < 0 && errno == EINTR);
+    close(fd);
+    return n == (ssize_t)size;
+}
+
 void seed_hash(SabfState *S) {
-    // Not cryptographic, but unknown to a remote sender: address-space layout, time, CPU clock.
+    // From the kernel, as Python does: getrandom() without waiting (early in boot its pool may not be ready yet),
+    // else /dev/urandom.
+    uint64_t key[2];
+    if (getrandom(key, sizeof(key), GRND_NONBLOCK) == (ssize_t)sizeof(key) || read_urandom(key, sizeof(key))) {
+        S->hash_seed[0] = key[0];
+        S->hash_seed[1] = key[1];
+        return;
+    }
+    // Neither (no /dev in a chroot): not cryptographic, but unknown to a remote sender: address-space layout,
+    // time, CPU clock.
     uint64_t a = (uint64_t)(uintptr_t)S ^ ((uint64_t)(uintptr_t)&a << 17);
     uint64_t b = (uint64_t)time(NULL) ^ ((uint64_t)clock() << 32);
     S->hash_seed[0] = mix64(a ^ mix64(b));
