@@ -342,9 +342,11 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     S->error_len = 0;
     if (setjmp(on_error) == 0) {
         fn(S, arg);
+        S->err_kind = NULL;  // not the kind of an error the script caught
     } else if (S->exiting) {
         status = SABF_EXIT;
         error_text(S, NULL, NULL);  // sys.exit("message")
+        S->err_kind = NULL;
     } else {
         status = SABF_ERROR;
         char where[400];
@@ -418,11 +420,13 @@ typedef struct {
     const char *const *argv;
 } ArgsList;
 
-// Replaces a member of the sys namespace (sys.args, sys.dry_run).
+// Replaces a member of the sys namespace (sys.args, sys.dry_run): the built-in one, which modules see, even if the
+// main script has bound the name sys to something else.
 void set_sys_member(SabfState *S, const char *name, Value v) {
     int slot = global_slot(S, "sys", 3);
-    if (S->globals[slot].type != VAL_NAMESPACE) return;
-    ObjNamespace *ns = AS_NAMESPACE(S->globals[slot]);
+    Value sys = slot < S->builtin_count ? S->builtins[slot] : S->globals[slot];  // the latter while sabf_new() runs
+    if (sys.type != VAL_NAMESPACE) return;
+    ObjNamespace *ns = AS_NAMESPACE(sys);
     for (int i = 0; i < ns->count; ++i)
         if (strcmp(ns->names[i], name) == 0) ns->values[i] = v;
 }

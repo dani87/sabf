@@ -176,8 +176,8 @@ typedef struct {
     pid_t pid;
     bool  group;             // the child leads its own process group (unless stream=true)
     int   in, out, err;      // our ends of the child's pipes, or -1
-    bool  sigpipe_saved;
-    struct sigaction old_sigpipe;
+    bool  sigpipe_blocked;   // block_sigpipe() blocked SIGPIPE in this thread
+    sigset_t old_mask;
 } Child;
 
 static void close_fd(int *fd) {
@@ -187,11 +187,28 @@ static void close_fd(int *fd) {
     }
 }
 
+// While we feed a command's input, a write to a pipe it has closed must fail with EPIPE instead of killing us. The
+// disposition of SIGPIPE is shared by every thread of the process (a program embedding us may run scripts on
+// several), so SIGPIPE is blocked in this thread only, and one our writes raised is taken off again before the mask
+// is restored. If one is already pending, it's blocked here already, and isn't ours to take.
+static void block_sigpipe(Child *c) {
+    sigset_t pipe_only, pending;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) return;
+    c->sigpipe_blocked = pthread_sigmask(SIG_BLOCK, &pipe_only, &c->old_mask) == 0;
+}
+
 static void restore_sigpipe(Child *c) {
-    if (c->sigpipe_saved) {
-        sigaction(SIGPIPE, &c->old_sigpipe, NULL);
-        c->sigpipe_saved = false;
-    }
+    if (!c->sigpipe_blocked) return;
+    sigset_t pipe_only, pending;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    struct timespec zero = {0, 0};
+    if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE))
+        while (sigtimedwait(&pipe_only, NULL, &zero) < 0 && errno == EINTR) {}
+    pthread_sigmask(SIG_SETMASK, &c->old_mask, NULL);
+    c->sigpipe_blocked = false;
 }
 
 static double now(void) {
@@ -345,7 +362,8 @@ static int exec_search(const char *file, char **argv, char **envp, const char *p
 }
 
 // The child, on its own stack. Signal handlers we have would run on our memory, so every signal that has one is
-// reset before the mask is restored; ignored ones stay ignored across exec, except SIGPIPE.
+// reset before the mask is restored; ignored ones stay ignored across exec, except SIGPIPE, which commands expect
+// to have its default action even when the program running us ignores it.
 static int child_main(void *arg) {
     Spawn *sp = arg;
     struct sigaction dfl, old;
@@ -354,7 +372,7 @@ static int child_main(void *arg) {
     for (int sig = 1; sig < _NSIG; ++sig)
         if (sig != SIGKILL && sig != SIGSTOP && sigaction(sig, NULL, &old) == 0 && old.sa_handler != SIG_DFL &&
             (old.sa_handler != SIG_IGN || sig == SIGPIPE))
-            sigaction(sig, &dfl, NULL);  // SIGPIPE: we ignore it while feeding input; commands expect the default
+            sigaction(sig, &dfl, NULL);
     if (sp->parent && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != sp->parent)) _exit(127);
     if (!sp->stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
     sigprocmask(SIG_SETMASK, &sp->mask, NULL);
@@ -387,10 +405,10 @@ static pid_t spawn(Spawn *sp) {
     if (stack == MAP_FAILED) return -1;
     sigset_t all;
     sigfillset(&all);
-    sigprocmask(SIG_SETMASK, &all, &sp->mask);
+    pthread_sigmask(SIG_SETMASK, &all, &sp->mask);
     pid_t pid = clone(child_main, (char *)stack + CHILD_STACK, CLONE_VM | CLONE_VFORK | SIGCHLD, sp);
     int saved = errno;
-    sigprocmask(SIG_SETMASK, &sp->mask, NULL);
+    pthread_sigmask(SIG_SETMASK, &sp->mask, NULL);
     munmap(stack, CHILD_STACK);
     errno = saved;
     return pid;
@@ -625,10 +643,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     const char *in_data = feed ? AS_STRING(input)->chars : NULL;
     size_t in_left = feed ? AS_STRING(input)->len : 0;
     if (feed) {
-        struct sigaction ignore;
-        memset(&ignore, 0, sizeof(ignore));
-        ignore.sa_handler = SIG_IGN;
-        c.sigpipe_saved = sigaction(SIGPIPE, &ignore, &c.old_sigpipe) == 0;
+        block_sigpipe(&c);
         fcntl(c.in, F_SETFL, fcntl(c.in, F_GETFL) | O_NONBLOCK);
         if (in_left == 0) close_fd(&c.in);
     }

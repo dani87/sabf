@@ -3,16 +3,20 @@
 
 // Tests for the embedding API in include/sabf.h. Built and run by `make test`.
 
-#define _POSIX_C_SOURCE 200809L  // waitpid
+#define _POSIX_C_SOURCE 200809L  // waitpid, sigtimedwait
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "sabf.h"
@@ -39,7 +43,10 @@ static void test_globals_persist_and_errors_recover(void) {
     CHECK(sabf_run(S, "x.append(1 // 0)") == SABF_ERROR);
     CHECK(strcmp(sabf_error(S), "ZeroDivisionError: Floor division by zero on line 1") == 0);
     CHECK(sabf_run(S, "x.append(3)\ny = len(x) == 3\nz = y and x[2] == 3") == SABF_OK);
+    CHECK(sabf_error_kind(S) == NULL);  // a run that succeeds leaves no error behind
     CHECK(sabf_run(S, "w = z + 0") == SABF_OK);  // bools are numbers
+    CHECK(sabf_run(S, "try:\n    1 // 0\nexcept Error:\n    pass") == SABF_OK);
+    CHECK(sabf_error_kind(S) == NULL);  // nor does an error the script caught
     sabf_free(S);
 }
 
@@ -135,6 +142,7 @@ static void test_exit_and_args(void) {
     CHECK(sabf_run(S, "if sys.args[1] == \"restart\":\n    sys.exit(3)\nboom()") == SABF_EXIT);
     CHECK(sabf_exit_code(S) == 3);
     CHECK(strcmp(sabf_error(S), "") == 0);
+    CHECK(sabf_error_kind(S) == NULL);
 
     // sys.exit runs finally blocks but can't be caught
     CHECK(sabf_run(S, "done = []\ntry:\n    sys.exit(\"stopping\")\nexcept Error:\n    done.append(1)\n"
@@ -271,6 +279,7 @@ static void test_modules(void) {
     write_text(dir, "lib.sab", "env[\"LIB_RUNS\"] = str(int(env.get(\"LIB_RUNS\", \"0\")) + 1)\nvalue = 41\n");
     write_text(dir, "flaky.sab", "env[\"FLAKY\"] = env.get(\"FLAKY\", \"\") + \"x\"\n"
                                  "if len(env[\"FLAKY\"]) == 1:\n    raise ValueError(\"first time\")\n");
+    write_text(dir, "getargs.sab", "def get():\n    return sys.args\n");
     write_text(dir, "main.sab", "import lib\nif lib.value != 41 or __name__ != \"__main__\": boom()\n"
                                 "here = __file__\n");
     char main_path[512], expected[600];
@@ -302,6 +311,12 @@ static void test_modules(void) {
     write_text(dir, "later.sab", "x = 1\n");
     CHECK(sabf_run(S, "from later import x\nif x != 1: boom()") == SABF_OK);
 
+    // sabf_set_args() reaches the sys modules see, even after the main script binds the name to something else
+    const char *argv[] = {"web1"};
+    CHECK(sabf_run(S, "sys = 5") == SABF_OK);
+    CHECK(sabf_set_args(S, 1, argv) == SABF_OK);
+    CHECK(sabf_run(S, "import getargs\nif getargs.get() != [\"web1\"] or sys != 5: boom()") == SABF_OK);
+
     CHECK(sabf_set_path(S, NULL) == SABF_OK);
     CHECK(sabf_run(S, "import later") == SABF_ERROR);  // every import searches; the cache is by real path
     snprintf(main_path, sizeof(main_path), "%s/missing.sab", dir);
@@ -322,8 +337,145 @@ static void test_modules(void) {
     remove_file(dir, "flaky.sab");
     remove_file(dir, "main.sab");
     remove_file(dir, "later.sab");
+    remove_file(dir, "getargs.sab");
     rmdir(dir);
 }
+
+// A new file gets 0666 less the umask, which fs reads without changing it (umask() would, for a moment)
+static void test_umask(void) {
+    char dir[] = "/tmp/sabf_api_umask_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char script[200], path[100];
+    snprintf(path, sizeof(path), "%s/new", dir);
+    snprintf(script, sizeof(script), "fs.write(\"%s\", \"x\")", path);
+    mode_t old = umask(0237);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, script) == SABF_OK);
+    sabf_free(S);
+    struct stat st;
+    CHECK(stat(path, &st) == 0 && (st.st_mode & 07777) == 0440);
+    CHECK(umask(old) == 0237);
+    remove(path);
+    rmdir(dir);
+}
+
+// run(input=) to commands that exit without reading it, in two threads at once. SIGPIPE was once ignored
+// process-wide while feeding input, so one thread could restore the default while the other was writing (killing
+// the process with SIGPIPE), or leave it ignored for good.
+static bool sigpipe_blocked_here(void) {
+    sigset_t now;
+    pthread_sigmask(SIG_SETMASK, NULL, &now);
+    return sigismember(&now, SIGPIPE);
+}
+
+static bool sigpipe_pending(void) {
+    sigset_t pending;
+    return sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE);
+}
+
+static void *feed_early_exits(void *result) {
+    SabfState *S = sabf_new();
+    int rc = sabf_run(S, "big = \"x\" * 1000000\n"
+                         "for i in range(150):\n"
+                         "    r = run([\"head\", \"-c\", \"1\"], input=big)\n"
+                         "    if r.out != \"x\": boom()\n");
+    if (rc != SABF_OK) fprintf(stderr, "%s\n", sabf_error(S));
+    *(bool *)result = rc == SABF_OK && !sigpipe_blocked_here() && !sigpipe_pending();
+    sabf_free(S);
+    return NULL;
+}
+
+static void test_threads(void) {
+    pthread_t threads[2];
+    bool ok[2] = {false, false};
+    for (int i = 0; i < 2; ++i) CHECK(pthread_create(&threads[i], NULL, feed_early_exits, &ok[i]) == 0);
+    for (int i = 0; i < 2; ++i) pthread_join(threads[i], NULL);
+    CHECK(ok[0] && ok[1]);
+    struct sigaction now;
+    CHECK(sigaction(SIGPIPE, NULL, &now) == 0 && now.sa_handler == SIG_DFL);
+
+    // A SIGPIPE already pending (so blocked) is the caller's: it's still there afterwards, and still blocked
+    sigset_t pipe_only, before;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
+    raise(SIGPIPE);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "r = run([\"true\"], input=\"x\" * 1000000)") == SABF_OK);
+    sabf_free(S);
+    CHECK(sigpipe_pending() && sigpipe_blocked_here());
+    struct timespec zero = {0, 0};
+    CHECK(sigtimedwait(&pipe_only, NULL, &zero) == SIGPIPE);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+}
+
+#ifndef SABF_CORE
+// HTTPS in two threads at once, against test/http/server.py. Every TLS 1.3 handshake puts keys in Mbed TLS's global
+// PSA key slots, which are only locked when it's built with MBEDTLS_THREADING_C.
+static int https_port;
+
+static void *https_requests(void *result) {
+    char script[300];
+    snprintf(script, sizeof(script),
+             "for i in range(40):\n"
+             "    if http.get(\"https://localhost:%d/status/200\", ca=\"test/http/ca.pem\").status != 200: boom()\n",
+             https_port);
+    SabfState *S = sabf_new();
+    int rc = sabf_run(S, script);
+    if (rc != SABF_OK) fprintf(stderr, "%s\n", sabf_error(S));
+    *(bool *)result = rc == SABF_OK;
+    sabf_free(S);
+    return NULL;
+}
+
+static void test_threaded_https(void) {
+    if (system("command -v python3 >/dev/null 2>&1") != 0) {
+        printf("api_test: skipped HTTPS in threads (no python3)\n");
+        return;
+    }
+    char dir[] = "/tmp/sabf_api_https_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char script[400], path[100], text[200] = "";
+    snprintf(script, sizeof(script),
+             "run(\"sh\", \"-c\", \"python3 test/http/server.py \\\"$0\\\" >/dev/null 2>&1 &\", \"%s\")\n"
+             "wait_for(lambda: fs.exists(\"%s/ports\"), timeout=20s, interval=0.05, what=\"the test server\")\n",
+             dir, dir);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, script) == SABF_OK);
+    sabf_free(S);
+    snprintf(path, sizeof(path), "%s/ports", dir);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        size_t n = fread(text, 1, sizeof(text) - 1, f);
+        text[n] = '\0';
+        fclose(f);
+    }
+    const char *at = strstr(text, "\"https\": ");
+    https_port = at ? atoi(at + 9) : 0;
+    CHECK(https_port > 0);
+    if (https_port > 0) {
+        pthread_t threads[2];
+        bool ok[2] = {false, false};
+        for (int i = 0; i < 2; ++i) CHECK(pthread_create(&threads[i], NULL, https_requests, &ok[i]) == 0);
+        for (int i = 0; i < 2; ++i) pthread_join(threads[i], NULL);
+        CHECK(ok[0] && ok[1]);
+    }
+    snprintf(path, sizeof(path), "%s/pid", dir);
+    f = fopen(path, "r");
+    int pid = 0;
+    if (f) {
+        size_t n = fread(text, 1, sizeof(text) - 1, f);
+        text[n] = '\0';
+        pid = atoi(text);
+        fclose(f);
+    }
+    if (pid > 0) kill(pid, SIGTERM);
+    remove_file(dir, "ports");
+    remove_file(dir, "pid");
+    remove_file(dir, "http.sock");
+    rmdir(dir);
+}
+#endif
 
 int main(void) {
     test_separate_states();
@@ -339,6 +491,11 @@ int main(void) {
     test_dry_run_and_audit();
     test_tcp_check();
     test_modules();
+    test_umask();
+    test_threads();
+#ifndef SABF_CORE
+    test_threaded_https();
+#endif
     if (failures) {
         fprintf(stderr, "api_test: %d check(s) failed\n", failures);
         return 1;

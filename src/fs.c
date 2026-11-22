@@ -246,7 +246,23 @@ static ObjString *data_arg(SabfState *S, const char *fname, Value v, int line) {
     return AS_STRING(v);
 }
 
+// The process's umask. umask() can only read it by setting it, and another thread creating a file in between would
+// get the wrong mode, so it's read from /proc/self/status (Linux 4.7 and later) when that's there.
 static mode_t current_umask(void) {
+    int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char text[512];  // Umask: is the second line, after the name (at most 64 bytes)
+        ssize_t n = read(fd, text, sizeof(text) - 1);
+        close(fd);
+        const char *p = n > 0 ? (text[n] = '\0', strstr(text, "\nUmask:")) : NULL;
+        if (p) {
+            for (p += 7; *p == ' ' || *p == '\t'; ++p) {}
+            unsigned mask = 0;
+            const char *digits = p;
+            for (; *p >= '0' && *p <= '7'; ++p) mask = mask * 8 + (unsigned)(*p - '0');
+            if (p > digits && p - digits <= 4 && *p == '\n') return (mode_t)mask;
+        }
+    }
     mode_t mask = umask(0);
     umask(mask);
     return mask;
@@ -1136,14 +1152,14 @@ static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     struct stat st, lst;
     if (lstat(path, &lst) != 0) os_error(S, line, errno, "%s", path);
     if (stat(path, &st) != 0) st = lst;  // a dangling symlink describes itself
-    static const char *names[] = {"size", "mode", "mtime", "uid", "gid", "isfile", "isdir", "islink"};
+    static const char *const names[] = {"size", "mode", "mtime", "uid", "gid", "isfile", "isdir", "islink"};
     Value mtime = time_from_unix(S, (int64_t)st.st_mtim.tv_sec, st.st_mtim.tv_nsec, line);
     push(S, mtime);
     ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * 8, VAL_NAMESPACE);
     ns->name = "stat";
     ns->count = 8;
     ns->extra = 0;
-    ns->names = names;
+    ns->names = (const char **)names;
     ns->values[0] = make_int((int64_t)st.st_size);
     ns->values[1] = make_int((int64_t)(st.st_mode & 07777));
     ns->values[2] = mtime;
@@ -1181,14 +1197,30 @@ static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int li
         sabf_raise(S, ERR_TYPE, line, "%s() %s must be a name or an id, not %s", fname, i == 0 ? "user" : "group",
                    value_type_to_string(v.type));
     const char *name = c_text(S, v, fname, i == 0 ? "user" : "group", line);
-    if (i == 0) {
-        struct passwd *pw = getpwnam(name);
-        if (!pw) sabf_raise(S, ERR_VALUE, line, "Unknown user \"%.100s\"", name);
-        return (unsigned)pw->pw_uid;
+    // getpwnam() and getgrnam() return memory that another thread's lookup may be overwriting: the _r forms
+    // write into a buffer of ours, grown while they say it's too small.
+    unsigned id = 0;
+    bool found = false, no_memory = false;
+    for (size_t size = 1024; !found && size <= (1 << 20); size *= 2) {
+        char *buf = malloc(size);
+        if (!buf) { no_memory = true; break; }
+        int rc;
+        if (i == 0) {
+            struct passwd pw, *got = NULL;
+            rc = getpwnam_r(name, &pw, buf, size, &got);
+            if (got) { found = true; id = (unsigned)pw.pw_uid; }
+        } else {
+            struct group gr, *got = NULL;
+            rc = getgrnam_r(name, &gr, buf, size, &got);
+            if (got) { found = true; id = (unsigned)gr.gr_gid; }
+        }
+        free(buf);
+        if (rc == ENOMEM) no_memory = true;
+        if (rc != ERANGE) break;
     }
-    struct group *gr = getgrnam(name);
-    if (!gr) sabf_raise(S, ERR_VALUE, line, "Unknown group \"%.100s\"", name);
-    return (unsigned)gr->gr_gid;
+    if (no_memory && !found) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    if (!found) sabf_raise(S, ERR_VALUE, line, "Unknown %s \"%.100s\"", i == 0 ? "user" : "group", name);
+    return id;
 }
 
 // fs.chown(path, user=nil, group=nil): names or numeric ids; nil leaves that one unchanged.

@@ -8,6 +8,7 @@ false
 true 640
 false
 true
+false
 true port=84
 true true
 true
@@ -55,6 +56,7 @@ true 0
 TypeError: fs.update() data must be a string or bytes, not int
 TypeError: fs.update() mode must be an int, like 0o644
 ValueError: Unknown user "no-such-user-here"
+ValueError: Unknown group "no-such-group-here"
 TypeError: fs.update() group must be a name or an id, not list
 TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
 TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
