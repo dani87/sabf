@@ -109,6 +109,8 @@ def _num(v):
 def _feq(a, b):
     if a == b:
         return True
+    if math.isinf(a) or math.isinf(b):
+        return False  # as SABF's float_eq(): else the tolerance would be infinite too
     d = abs(a - b)
     return d <= max(1e-9 * max(abs(a), abs(b)), 1e-12)
 
