@@ -74,7 +74,7 @@ static void free_serve(SabfState *S, Serve *sv) {
         struct signalfd_siginfo si;
         while (sv->stopping && read(sv->sfd, &si, sizeof(si)) == (ssize_t)sizeof(si)) {}
         close(sv->sfd);
-        sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
+        pthread_sigmask(SIG_SETMASK, &sv->old_mask, NULL);
     }
     free(sv->conns);
     free(sv->fds);
@@ -1072,11 +1072,11 @@ static void run_server(SabfState *S, Serve *sv, const Setup *u) {
     sigemptyset(&mask);
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGINT);
-    sigprocmask(SIG_BLOCK, &mask, &sv->old_mask);
+    pthread_sigmask(SIG_BLOCK, &mask, &sv->old_mask);
     sv->sfd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
     if (sv->sfd < 0) {
         int err = errno;
-        sigprocmask(SIG_SETMASK, &sv->old_mask, NULL);
+        pthread_sigmask(SIG_SETMASK, &sv->old_mask, NULL);
         os_error(S, line, err, "%s(): signalfd", sv->name);
     }
     S->serve = sv;

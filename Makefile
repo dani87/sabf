@@ -45,7 +45,7 @@ sabf: build/main.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
 api_test: build/api_test.o $(LIB_OBJ) $(TLS_OBJ)
-	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -pthread -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
 inventory: build/inventory.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
@@ -59,7 +59,7 @@ build/%.o: src/%.c $(HDR) build/flags
 	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(call flags_for,$*) -c $< -o $@
 
 build/api_test.o: test/api_test.c $(HDR) build/flags
-	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -pthread -c $< -o $@
 
 build/inventory.o: tools/inventory.c $(HDR) build/flags
 	$(CC) $(CPPFLAGS) $(TLS_CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) -c $< -o $@

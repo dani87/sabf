@@ -18,6 +18,19 @@ typedef struct SabfState SabfState;
 // build needs under 512 KB of stack and an unoptimized one up to 2 MB, so give threads that run
 // scripts at least that much.
 
+// Threads: states share nothing, so several threads may each run their own state; one state must not be
+// used by two threads at once. What a script does to the process stays in its thread where it can:
+// run(input=) blocks SIGPIPE only in the calling thread while it writes. These are the process's:
+// - serve.auth() and serve.spoe() block SIGTERM and SIGINT in their thread and read them from a signalfd,
+//   which sees a signal sent to the process only if every other thread blocks it too. With systemd
+//   socket activation (no listen=) they remove LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES from the
+//   process's environment, so don't read the environment in another thread meanwhile.
+// - fw.apply(confirm=) and the net.* changes with confirm= start a watcher that is a fork() of the
+//   whole process (only the calling thread is copied into it), and there is one pending confirmation
+//   per kind and network namespace on the host, whichever process or thread made it.
+// - The umask and the current directory: fs reads them and nothing changes them, except that without
+//   /proc mounted the umask can only be read by setting it, for a moment.
+
 // Creates an interpreter with its own globals and heap. Returns NULL if out of memory.
 SabfState *sabf_new(void);
 

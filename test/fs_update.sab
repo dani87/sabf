@@ -20,6 +20,7 @@ me = run("id", "-un").out.strip()
 gid = int(run("id", "-g").out.strip())
 print(fs.update(p, "port=82\n", owner=me, group=gid))          # false: already ours
 print(fs.update(p, "port=83\n", owner=me))                      # true
+print(fs.update(p, "port=83\n", group=run("id", "-gn").out.strip()))  # false: a group name, already ours
 
 # a symlink: its target is updated
 link = fs.join(tmp, "link.conf")
@@ -91,6 +92,7 @@ def show(f):
 show(lambda: fs.update(p, 5))                                   # TypeError: fs.update() data must be a string or bytes, not int
 show(lambda: fs.update(p, "x", mode="644"))                     # TypeError: fs.update() mode must be an int, like 0o644
 show(lambda: fs.update(p, "x", owner="no-such-user-here"))      # ValueError: Unknown user "no-such-user-here"
+show(lambda: fs.update(p, "x", group="no-such-group-here"))     # ValueError: Unknown group "no-such-group-here"
 show(lambda: fs.update(p, "x", group=[]))                       # TypeError: fs.update() group must be a name or an id, not list
 show(lambda: fs.update(p, "x", validate=["true"]))              # TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
 show(lambda: fs.update(p, "x", validate="nginx -t {}"))         # TypeError: fs.update() validate must be a command list with "{}" for the new file, like ["nginx", "-t", "-c", "{}"]
