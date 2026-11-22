@@ -386,13 +386,14 @@ static void *feed_early_exits(void *result) {
 }
 
 static void test_threads(void) {
+    struct sigaction was, now;  // SIG_DFL, or SIG_IGN if inherited (as on GitHub's runners): left as it was
+    CHECK(sigaction(SIGPIPE, NULL, &was) == 0);
     pthread_t threads[2];
     bool ok[2] = {false, false};
     for (int i = 0; i < 2; ++i) CHECK(pthread_create(&threads[i], NULL, feed_early_exits, &ok[i]) == 0);
     for (int i = 0; i < 2; ++i) pthread_join(threads[i], NULL);
     CHECK(ok[0] && ok[1]);
-    struct sigaction now;
-    CHECK(sigaction(SIGPIPE, NULL, &now) == 0 && now.sa_handler == SIG_DFL);
+    CHECK(sigaction(SIGPIPE, NULL, &now) == 0 && now.sa_handler == was.sa_handler);
 
     // A SIGPIPE already pending (so blocked) is the caller's: it's still there afterwards, and still blocked
     sigset_t pipe_only, before;
