@@ -1,0 +1,9 @@
+systemd-journald.service loaded active
+nil
+1
+PermissionError: systemd.restart(): systemd-journald.service: Permission denied
+PermissionError: systemd.daemon_reload(): Permission denied
+active
+active
+active
+OSError: systemd.unit(): can't connect to the system manager (/nonexistent): No such file or directory on line 1

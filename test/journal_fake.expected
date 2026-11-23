@@ -30,3 +30,5 @@ true
 true []
 Unsupported '+' between types stream and int
 journal.read(): journalctl: Failed to add match 'FAIL=1': Invalid argument
+journal.read(): journalctl: No journal files were opened due to insufficient permissions.
+journal.follow(): journalctl: Failed to open /var/log/journal/x: Permission denied
