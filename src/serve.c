@@ -295,8 +295,10 @@ bool serve_flush(Conn *c) {
         c->out_off += (size_t)n;
         c->until = monotonic_seconds() + WRITE_SECONDS;
     }
-    c->out_off = c->out_len = 0;
-    c->until = monotonic_seconds() + IDLE_SECONDS;
+    if (c->out_len) {  // a partial request keeps the deadline it got when it began
+        c->out_off = c->out_len = 0;
+        c->until = monotonic_seconds() + (c->len ? PARTIAL_SECONDS : IDLE_SECONDS);
+    }
     return true;
 }
 
@@ -382,7 +384,8 @@ static const char *request_uri(const Request *rq, size_t *len) {
         *len = rq->target_len;
     }
     if (*len > 7 && (strncasecmp(v, "http://", 7) == 0 || strncasecmp(v, "https://", 8) == 0)) {  // absolute form
-        const char *slash = memchr(v + 8, '/', *len - 8);
+        size_t skip = (v[4] == ':') ? 7 : 8;
+        const char *slash = *len > skip ? memchr(v + skip, '/', *len - skip) : NULL;
         *len = slash ? *len - (size_t)(slash - v) : 0;
         v = slash ? slash : v;
     }
@@ -544,14 +547,8 @@ static Value decoded(SabfState *S, const char *s, size_t len, bool plus) {
 static Value clean_path(SabfState *S, const char *s, size_t len) {
     decode_into_scratch(S, s, len, false);
     size_t n = S->scratch_len;
-    char *d = malloc(n + 2);
-    if (!d) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
-    memcpy(d, S->scratch, n);
-    char *out = malloc(n + 2);
-    if (!out) {
-        free(d);
-        sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
-    }
+    char *out = scratch_extend(S, n + 2);  // the result goes after the decoded path, in the same buffer
+    const char *d = S->scratch;
     size_t o = 0;
     bool trailing = false;
     for (size_t i = 0; i < n;) {
@@ -572,10 +569,7 @@ static Value clean_path(SabfState *S, const char *s, size_t len) {
     }
     if (o == 0 || (trailing && n > 0)) out[o++] = '/';
     if (o > 1 && out[o - 1] == '/' && out[o - 2] == '/') --o;
-    Value v = make_string(S, out, o);
-    free(d);
-    free(out);
-    return v;
+    return make_string(S, out, o);
 }
 
 // name=value&... → {name: first value}
@@ -1004,7 +998,7 @@ static void serve_loop(SabfState *S, Serve *sv, const ServeOptions *o) {
             else
                 wait = sv->accept_after - now;
         }
-        int nl = n - first_listener;
+        int nl = n - first_listener, accepting = nl;  // accepting: 0 once a signal closed the listeners
         for (int i = 0; i < sv->nconns; ++i) {
             Conn *c = &sv->conns[i];
             short events = c->out_len > c->out_off ? POLLOUT : POLLIN;
@@ -1025,14 +1019,14 @@ static void serve_loop(SabfState *S, Serve *sv, const ServeOptions *o) {
                 notify_systemd("STOPPING=1");
                 for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
                 sv->nlisten = 0;
-                nl = 0;
+                accepting = 0;
             }
         }
         // the connections polled are the first nconns now; accept() only appends after them
         int polled = sv->nconns;
         short *revents = sv->revents;
         for (int i = 0; i < polled; ++i) revents[i] = sv->fds[first_listener + nl + i].revents;
-        for (int i = 0; i < nl; ++i)
+        for (int i = 0; i < accepting; ++i)
             if (sv->fds[first_listener + i].revents) accept_all(sv, sv->fds[first_listener + i].fd);
 
         now = monotonic_seconds();

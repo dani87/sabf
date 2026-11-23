@@ -81,6 +81,8 @@ e = http.post(base + "/to?code=307&url=echo", data="x").json()
 print(e["method"], e["body"])  # POST x
 e = http.put(base + "/to?code=301&url=/echo", data="x").json()
 print(e["method"], e["body"])  # PUT x
+# a server that redirects before taking a big body: our sending fails, the 307 is read, and the next hop is sent
+show(lambda: http.post(base + "/early", data="x" * 8000000, timeout=10).text.strip())  # status 200
 e = http.get(base + "/to?code=308&url=" + secure + "/echo").json()
 print(e["headers"]["host"] == "localhost:" + str(ports["https"]))  # true: from http to https
 r = http.get(base + "/to?url=/status/404", check=false)

@@ -1,7 +1,9 @@
 nil
-31 requests; the socket was removed: true
+33 requests; the socket was removed: true
 200 text/plain; charset=utf-8 [] "[\"GET\", \"/info/a/./b/../c//d?x=1&x=2&y=a+b&z&%41=%e2%82%ac\", \"/info/a/c/d\", {\"x\": \"1\", \"y\": \"a b\", \"z\": \"\", \"A\": \"€\"}, \"auth\", \"http\", nil, b\"\", nil]"
 200 text/plain; charset=utf-8 [] "[\"POST\", \"/info/app/%2E%2E/admin/?q=1\", \"/info/admin/\", {\"q\": \"1\"}, \"example.com\", \"https\", 10.1.2.3, b\"\", nil]"
+200 text/plain; charset=utf-8 [] "[\"GET\", \"/info/admin/x\", \"/info/admin/x\", {}, \"auth\", \"http\", nil, b\"\", nil]"
+200 text/plain; charset=utf-8 [] "[\"GET\", \"/info/b\", \"/info/b\", {}, \"auth\", \"http\", nil, b\"\", nil]"
 200 text/plain; charset=utf-8 [] "[\"PUT\", \"/info/orig\", \"/info/orig\", {}, \"auth\", \"http\", 2001:db8::1, b\"\", \"a=1\"]"
 200 text/plain; charset=utf-8 [] "[\"GET\", \"/info\", \"/info\", {}, \"auth\", \"http\", nil, b\"\", nil]"
 200 text/plain; charset=utf-8 [] "[\"POST\", \"/info\", \"/info\", {}, \"auth\", \"http\", nil, b\"\\x00body\", nil]"

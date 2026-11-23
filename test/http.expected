@@ -29,6 +29,7 @@ true
 GET ""
 POST x
 PUT x
+status 200
 true
 404 true
 OSError: http.get(): bad redirect to "ftp://x/": only http:// and https:// URLs are supported

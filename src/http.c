@@ -237,6 +237,7 @@ static void close_conn(Req *r) {
     if (r->fd >= 0) close(r->fd);
     r->fd = -1;
     r->rx.len = r->rx_pos = 0;
+    r->io_errno = r->send_errno = 0;  // the next connection (a redirect's) starts clean
 }
 
 static void free_req(Req *r) {
@@ -1559,7 +1560,7 @@ static void download_path(Req *r, Value v) {
             i += 2;
         }
         ok = c != 0 && c != '/' && n < sizeof(name) - 1;
-        name[n++] = (char)c;
+        if (ok) name[n++] = (char)c;
     }
     name[n] = 0;
     if (!ok || n == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
