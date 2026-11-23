@@ -494,7 +494,12 @@ static bool grep_ok(SabfState *S, const Query *q, Value grep, Value entry, int l
 
 static void SABF_NORETURN failed(SabfState *S, const Query *q, Jc *j, int status, int line) {
     if (status < 0) sabf_raise(S, ERR_COMMAND, line, "%s(): journalctl was killed", q->fname);
-    sabf_raise(S, ERR_COMMAND, line, "%s(): journalctl: %s", q->fname, err_line(j));
+    // A user who may not read the journal ("No journal files were opened due to insufficient permissions.", or
+    // "...: Permission denied") gets a PermissionError, as Python would raise for a file it can't open.
+    const char *text = err_line(j);
+    size_t n = strlen(text), d = sizeof("Permission denied") - 1;
+    bool denied = strstr(text, "insufficient permissions") || (n >= d && !strcmp(text + n - d, "Permission denied"));
+    sabf_raise(S, denied ? ERR_PERMISSION : ERR_COMMAND, line, "%s(): journalctl: %s", q->fname, text);
 }
 
 // Runs journalctl with the arguments in args (rooted) and appends the entries grep (rooted) lets through

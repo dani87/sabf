@@ -1,0 +1,41 @@
+# needs: systemd
+# A user that isn't root reaches systemd through the system bus (Hello, then method calls routed by the bus), not
+# through systemd's private socket. DBUS_SYSTEM_BUS_ADDRESS is read with its %XX escapes and ;-separated entries,
+# and entries that aren't unix:path= are passed over. Without polkit (none in the test image), changes are
+# PermissionErrors. (Runs as root in a throwaway systemd container, and runs ./sabf again as nobody through setpriv.)
+tmp = run("mktemp", "-d").out.strip()
+run("chmod", "755", tmp)
+script = fs.join(tmp, "bus.sab")
+fs.write(script, """
+u = systemd.unit("systemd-journald")
+print(u["name"], u["load"], u["active"])
+print(systemd.unit("no-such-unit-here"))
+print(len(systemd.units("systemd-journald.service")))
+for f in [lambda: systemd.restart("systemd-journald"), lambda: systemd.daemon_reload()]:
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+""", mode=0o644)
+
+def as_nobody(path, address=nil):
+    extra = {} if address == nil else {"DBUS_SYSTEM_BUS_ADDRESS": address}
+    r = run("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "./sabf", path, env=extra, check=false)
+    print((r.out + r.err).strip())
+
+as_nobody(script)
+# systemd-journald.service loaded active
+# nil
+# 1
+# PermissionError: systemd.restart(): systemd-journald.service: Permission denied
+# PermissionError: systemd.daemon_reload(): Permission denied
+
+one = fs.join(tmp, "one.sab")
+fs.write(one, "print(systemd.unit(\"systemd-journald\")[\"active\"])\n", mode=0o644)
+as_nobody(one, "unix:guid=0123,path=/run/dbus/system%5fbus_socket")        # active: %5f is "_"
+as_nobody(one, "tcp:host=localhost,port=1;unix:path=/run/dbus/system_bus_socket")  # active: the second entry
+as_nobody(one, "tcp:host=localhost,port=1")                                 # active: no unix:path=, so the default
+as_nobody(one, "unix:path=/nonexistent")
+# OSError: systemd.unit(): can't connect to the system manager (/nonexistent): No such file or directory on line 1
+run("rm", "-r", tmp)
+# needs: full (left out of MODULES=core builds)

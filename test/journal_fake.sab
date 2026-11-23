@@ -62,4 +62,13 @@ try:
     journal.read(match={"FAIL": "1"})
 except CommandError as e:
     print(e)
+
+# without permission to read the journal it's a PermissionError, from read and from follow
+for f in [lambda: journal.read(match={"DENY": "1"}), lambda: list(journal.follow(match={"DENY": "2"}))]:
+    try:
+        f()
+    except PermissionError as e:
+        print(e)
+# journal.read(): journalctl: No journal files were opened due to insufficient permissions.
+# journal.follow(): journalctl: Failed to open /var/log/journal/x: Permission denied
 # needs: full (left out of MODULES=core builds)
