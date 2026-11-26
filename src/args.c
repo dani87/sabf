@@ -512,6 +512,13 @@ static void read_spec(Parser *p, Value spec, int index) {
 }
 
 // args.parse(description, specs, argv=nil): argv is sys.args unless given
+// "-", "-5", "-.5" and "-5abc" are values; "--" and anything else starting with '-' is an option. A word after an
+// option that takes a value must not look like one (as argparse: a forgotten value fails instead of eating the
+// next option); --name=--x and -p-x pass such text
+static bool looks_like_option(const char *s, size_t len) {
+    return s[0] == '-' && len > 1 && !(s[1] >= '0' && s[1] <= '9') && s[1] != '.';
+}
+
 static Value args_parse(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "args.parse", argc, 2, 3, line);
     if (args[0].type != VAL_NIL && args[0].type != VAL_STRING)
@@ -574,8 +581,7 @@ static Value args_parse(SabfState *S, int argc, Value *args, int line) {
         Value word = words->items[w];
         const char *s = AS_STRING(word)->chars;
         size_t len = AS_STRING(word)->len;
-        bool option_like = !options_done && s[0] == '-' && len > 1 && !(s[1] >= '0' && s[1] <= '9') && s[1] != '.';
-        if (!option_like) {
+        if (options_done || !looks_like_option(s, len)) {
             push(S, word);
             continue;
         }
@@ -610,6 +616,10 @@ static Value args_parse(SabfState *S, int argc, Value *args, int line) {
                 text = make_string(S, eq + 1, len - (size_t)(eq + 1 - s));
             } else {
                 if (w + 1 >= words->count) usage_error(p, "%s needs a value", a->dashed);
+                Value next = words->items[w + 1];
+                if (looks_like_option(AS_STRING(next)->chars, AS_STRING(next)->len))
+                    usage_error(p, "%s needs a value (write %s=%.100s to pass that text)", a->dashed, a->dashed,
+                                AS_STRING(next)->chars);
                 text = words->items[++w];
             }
             push(S, text);
@@ -623,14 +633,20 @@ static Value args_parse(SabfState *S, int argc, Value *args, int line) {
             if (i == p->count) usage_error(p, "unknown option -%c", s[k] ? s[k] : '?');
             Arg *a = &p->arg[i];
             if (a->kind == 'f') {
+                if (s[k + 1] == '=') usage_error(p, "-%c takes no value", s[k]);
                 store(p, i, make_bool(true));
                 continue;
             }
             Value text;
-            if (k + 1 < len) {
-                text = make_string(S, s + k + 1, len - k - 1);
+            if (k + 1 < len) {  // -p22, -p=22 (as argparse: one '=' goes)
+                size_t at = k + 1 + (s[k + 1] == '=');
+                text = make_string(S, s + at, len - at);
             } else {
                 if (w + 1 >= words->count) usage_error(p, "-%c needs a value", s[k]);
+                Value next = words->items[w + 1];
+                if (looks_like_option(AS_STRING(next)->chars, AS_STRING(next)->len))
+                    usage_error(p, "-%c needs a value (write -%c%.100s to pass that text)", s[k], s[k],
+                                AS_STRING(next)->chars);
                 text = words->items[++w];
             }
             push(S, text);

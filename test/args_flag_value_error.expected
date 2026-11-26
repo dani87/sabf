@@ -1,0 +1,4 @@
+[stderr]
+usage: args_flag_value_error.sab [-h] [-v]
+args_flag_value_error.sab: error: -v takes no value
+[exit 2]

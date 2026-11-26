@@ -1,0 +1,4 @@
+[stderr]
+usage: args_short_value_error.sab [-h] [-p PORT] [-v]
+args_short_value_error.sab: error: -p needs a value (write -p-v to pass that text)
+[exit 2]

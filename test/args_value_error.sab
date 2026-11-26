@@ -1,0 +1,4 @@
+# args: an option's value can't be a separate word that looks like an option (a forgotten value would take the
+# next option otherwise); write --name=--verbose for that text
+args.parse(nil, [args.option("name"), args.flag("verbose")], argv=["--name", "--verbose"])
+print("not reached")

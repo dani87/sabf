@@ -9,6 +9,10 @@ line 2
 3
 1000000
 5
+b"\xff\x00a"
+"�a"
+true
+b"\xfe" b"" 3
 /
 hi
 hi there

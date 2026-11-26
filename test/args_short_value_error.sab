@@ -1,0 +1,3 @@
+# args: the same for a short option
+args.parse(nil, [args.option("port", "-p"), args.flag("verbose", "-v")], argv=["-p", "-v"])
+print("not reached")

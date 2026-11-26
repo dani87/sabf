@@ -1,0 +1,4 @@
+[stderr]
+usage: args_value_error.sab [-h] [--name NAME] [--verbose]
+args_value_error.sab: error: --name needs a value (write --name=--verbose to pass that text)
+[exit 2]
