@@ -252,7 +252,8 @@ static int read_filter(SabfState *S, const char *fname, int argc, Value *kw, Fil
         for (int i = 0; i < TCP_STATES && f->state < 0; ++i)
             if (strcmp(tcp_states[i], AS_STRING(v)->chars) == 0) f->state = i;
         if (f->state < 0)
-            sabf_raise(S, ERR_VALUE, line, "%s(): unknown state \"%.40s\" (established syn_sent syn_recv fin_wait close_wait last_ack time_wait close)",
+            sabf_raise(S, ERR_VALUE, line, "%s(): unknown state \"%.40s\" (established syn_sent syn_recv fin_wait close_wait last_ack time_wait close "
+                       "syn_sent2 none)",
                        fname, AS_STRING(v)->chars);
     }
     return given;
@@ -347,9 +348,11 @@ static Value conn_dict(SabfState *S, const Conn *c, int line) {
     return S->stack[--S->sp];
 }
 
-// Dumps the table: each connection that matches f goes into the list on top of the stack (as a dict) or,
-// if list is false, into ct->drops
-static void dump(SabfState *S, const char *fname, Ct *ct, const Filter *f, bool list, int line) {
+enum { DUMP_LIST, DUMP_DROPS, DUMP_COUNT };
+
+// Dumps the table: each connection that matches f goes into the list on top of the stack (as a dict), into
+// ct->drops, or is only counted in ct->ndrops
+static void dump(SabfState *S, const char *fname, Ct *ct, const Filter *f, int mode, int line) {
     int err = send_msg(ct, CT_MSG(CT_GET), NL_REQUEST | NL_DUMP, f->family, NULL, 0);
     if (err) ct_fail(S, fname, err, line);
     for (;;) {
@@ -363,7 +366,12 @@ static void dump(SabfState *S, const char *fname, Ct *ct, const Filter *f, bool 
             memcpy(&type, m + 4, 2);
             if (mlen < NL_HDR || mlen > (size_t)n - off) break;
             off += (mlen + 3u) & ~3u;
-            if (type == NL_DONE) return;
+            if (type == NL_DONE) {  // a dump that failed partway says so here
+                int32_t e = 0;
+                if (mlen >= NL_HDR + 4) memcpy(&e, m + NL_HDR, 4);
+                if (e < 0) ct_fail(S, fname, -e, line);
+                return;
+            }
             if (type == NL_ERROR && mlen >= NL_HDR + 4) {
                 int32_t e;
                 memcpy(&e, m + NL_HDR, 4);
@@ -372,7 +380,9 @@ static void dump(SabfState *S, const char *fname, Ct *ct, const Filter *f, bool 
             }
             Conn c;
             if (type != CT_MSG(CT_NEW) || mlen < NL_HDR + NFGEN_HDR || !parse_conn(m, mlen, &c) || !matches(f, &c)) continue;
-            if (list) {
+            if (mode == DUMP_COUNT) {
+                ct->ndrops++;
+            } else if (mode == DUMP_LIST) {
                 Value d = conn_dict(S, &c, line);
                 push(S, d);
                 list_append(S, AS_LIST(S->stack[S->sp - 2]), d);
@@ -480,7 +490,7 @@ static Value run_ct(SabfState *S, const char *fname, int argc, Value *args, int 
     Value result;
     if (!drop) {
         push(S, new_list(S, 0));
-        dump(S, fname, ct, &f, true, line);
+        dump(S, fname, ct, &f, DUMP_LIST, line);
         result = S->stack[--S->sp];
     } else {
         int64_t count = 0;
@@ -488,7 +498,7 @@ static Value run_ct(SabfState *S, const char *fname, int argc, Value *args, int 
             Filter any;
             memset(&any, 0, sizeof(any));
             any.proto = any.state = any.sport = any.dport = -1;
-            dump(S, fname, ct, &any, false, line);
+            dump(S, fname, ct, &any, DUMP_COUNT, line);
             count = (int64_t)ct->ndrops;
             if (!dry_run_skip(S)) {
                 int err = delete_conn(ct, NULL);
@@ -496,7 +506,7 @@ static Value run_ct(SabfState *S, const char *fname, int argc, Value *args, int 
                 audit_end(S, AUDIT_NO_CODE);
             }
         } else {
-            dump(S, fname, ct, &f, false, line);
+            dump(S, fname, ct, &f, DUMP_DROPS, line);
             count = (int64_t)ct->ndrops;
             if (!dry_run_skip(S)) {
                 count = 0;

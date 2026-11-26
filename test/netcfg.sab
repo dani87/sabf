@@ -70,6 +70,10 @@ for r in routes(): print(r)
 print(routes("ip", 100))  # ["10.7.0.0/16 unicast via 10.1.0.254 dev d0 metric 0"]
 for r in routes("ip6"):
     if "2001:db8::fe" in r: print(r)  # metric 1024
+# IPv6 has no metric 0: the kernel keeps such a route at 1024, and a second call finds it there
+print(net.route_add("2001:db8:2::/48", gateway="2001:db8::fe", metric=0))  # true
+print(net.route_add("2001:db8:2::/48", gateway="2001:db8::fe", metric=0))  # false
+print(net.route_del("2001:db8:2::/48", metric=0))  # true
 print(net.route_del("default", gateway="10.1.0.1"))  # false: no such gateway
 print(net.route_del("default"))  # true: both metrics
 print(net.route_del("default"))  # false

@@ -35,6 +35,7 @@ ValueError: net.neighbors(): no link named "nope"
 []
 ["ip", "tcp", "listen", 127.0.0.1, 8080, 0.0.0.0, 0]
 ["ip6", "udp", "unconn", ::1, 5353, ::, 0]
+0
 1 2
 1 0
 3 0

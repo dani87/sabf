@@ -161,6 +161,20 @@ t.sendall(b"GET /n HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
 print(Sock(t).response())
 t.close()
 
+print("pipelined answers the client doesn't read: the server stops running the hook until it reads them")
+def hook_runs():
+    probe = Sock(connect())
+    probe.send(b"GET /n HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    return int(probe.response().split("X-N: ")[1].split(" ")[0])
+before = hook_runs()
+c = Sock(connect())
+c.send(b"GET /big HTTP/1.1\r\nHost: a\r\n\r\n" * 300)  # 300 answers of 16 KiB: ~5 MB
+time.sleep(0.5)
+ran = hook_runs() - before - 1
+print("  hook runs so far well under 300:", ran < 100)
+print("  all 300 answered once read:", sum(c.response().startswith("HTTP/1.1 200") for _ in range(300)) == 300)
+c.s.close()
+
 trickler.join()
 print("a request trickling in is dropped after 10 s:", 9.5 < dropped[0] < 13)
 print("graceful stop: a request in flight finishes, idle connections close")

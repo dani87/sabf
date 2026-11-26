@@ -24,6 +24,8 @@ enum {
 #define PARTIAL_SECONDS 10.0  // a request (or frame) must arrive within this, once it began
 #define IDLE_SECONDS 60.0     // a kept-alive HTTP connection with nothing to do is closed after this
 #define WRITE_SECONDS 10.0    // a response must be taken within this
+#define PASS_REQUESTS 16      // serve.auth: pipelined requests one connection gets handled per pass
+#define PASS_OUT (64 * 1024)  // serve.auth: no more are handled while this much of the answers is unsent
 
 typedef struct {
     int      fd;
@@ -35,6 +37,7 @@ typedef struct {
     double   started;     // spoe.c: when the frame in `in` (or the connection) began
     uint32_t frame_max;   // spoe.c: the max-frame-size agreed on; 0 = no HELLO yet
     bool     close_after; // close once out is sent
+    bool     more;        // serve.auth: complete requests may be waiting in `in` (polled for POLLOUT, ready at once)
 } Conn;
 
 struct Serve {

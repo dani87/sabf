@@ -161,8 +161,34 @@ table ip6 codes6 {
 ValueError: fw.raw(): expression 1: unknown log level "loud" (emerg alert crit err warn notice info debug audit)
 ValueError: fw.raw(): expression 1: {"drop": ...} takes no other keys
 {"exprs": [{"reject": "host-prohibited"}]}
-ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: reject takes true, "tcp reset" or an icmp code (net-unreachable, host-unreachable, prot-unreachable, port-unreachable, net-prohibited, host-prohibited, admin-prohibited)
+ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: reject takes true, "tcp reset", an icmp code (net-unreachable, host-unreachable, prot-unreachable, port-unreachable, net-prohibited, host-prohibited, admin-prohibited) or "icmp <code>"
 ValueError: fw.raw(): expression 2: reject with tcp reset: the rule already matches protocol udp
+table inet fam {
+	comment "managed by sabf"
+	chain c {
+		reject with icmp net-unreachable
+		reject with icmp port-unreachable
+		tcp dport 22 reject with icmpv6 admin-prohibited
+		reject with icmpv6 no-route
+	}
+}
+table ip fam4 {
+	comment "managed by sabf"
+	chain c {
+		reject with icmp net-unreachable
+		reject
+	}
+}
+table ip6 fam6 {
+	comment "managed by sabf"
+	chain c {
+		reject with icmpv6 policy-fail
+	}
+}
+
+ValueError: fw.raw(): expression 2: reject with icmpv6: the rule already matches IPv4 packets
+ValueError: fw.table(): table ip t, chain c, rule 1, expression 1: reject with icmpv6 can't match in an ip table
+ValueError: fw.raw(): expression 1: reject with icmp takes a code (net-unreachable, host-unreachable, prot-unreachable, port-unreachable, net-prohibited, host-prohibited, admin-prohibited)
 ValueError: fw.apply(): confirm must be more than 0 and at most 1d
 ValueError: fw.apply(): confirm must be more than 0 and at most 1d
 TypeError: fw.apply(): confirm takes seconds (confirm=60s), not string
@@ -201,6 +227,26 @@ table inet b {
 		type filter hook input priority filter + 1; policy accept;
 		tcp dport 1 log group 1 accept
 		meta mark 0x00000001 accept
+	}
+}
+
+table inet g {
+	comment "managed by sabf"
+	chain c {
+		log prefix "g " group 3 log level info
+	}
+}
+
+ValueError: fw.drop(): log prefix is longer than 127 bytes
+1 2
+table inet p {
+	comment "managed by sabf"
+	chain a {
+		type filter hook input priority -2147483647; policy accept;
+	}
+
+	chain b {
+		type filter hook input priority 2147483647; policy accept;
 	}
 }
 

@@ -15,3 +15,4 @@ table inet filter
 fw.apply(): the kernel refused rule 1 in chain b of table inet loop: Too many links (chains jump to each other in a loop, or nest too deep)
 ""
 20000
+1 16

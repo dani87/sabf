@@ -1,0 +1,16 @@
+true
+true
+true
+true
+0
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+OSError: net.rollback(): rollback failed: can't add the route to 10.60.0.0/16 back: its nexthop object 1 is gone

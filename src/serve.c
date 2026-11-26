@@ -765,6 +765,9 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
                    value_type_to_string(v.type));
     }
 
+    bool no_body = status == 204 || status == 304;  // RFC 9110: no content, and no Content-Length that says 0
+    if (no_body && body.type != VAL_NIL && AS_STRING(body)->len)
+        sabf_raise(S, ERR_VALUE, line, "serve.auth(): a %d response can't have a body", status);
     sv->buf_len = 0;
     char line_text[128];
     snprintf(line_text, sizeof(line_text), "HTTP/1.1 %d %s\r\n", status, reason(status));
@@ -801,7 +804,10 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
         buf_text(S, sv, body.type == VAL_STRING ? "Content-Type: text/plain; charset=utf-8\r\n"
                                                 : "Content-Type: application/octet-stream\r\n");
     char tail[80];
-    snprintf(tail, sizeof(tail), "Content-Length: %zu\r\n%s\r\n", blen, closing ? "Connection: close\r\n" : "");
+    if (no_body)
+        snprintf(tail, sizeof(tail), "%s\r\n", closing ? "Connection: close\r\n" : "");
+    else
+        snprintf(tail, sizeof(tail), "Content-Length: %zu\r\n%s\r\n", blen, closing ? "Connection: close\r\n" : "");
     buf_text(S, sv, tail);
     if (blen && !head_only) buf_add(S, sv, AS_STRING(body)->chars, blen);
     return status;
@@ -812,13 +818,18 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
 static void report(SabfState *S, const Value *request, bool allowed) {
     if (request->type != VAL_NAMESPACE) {  // making it failed (out of memory)
         fflush(stdout);
-        fprintf(stderr, "serve.auth: %s: %s (%s)\n", S->err_kind ? S->err_kind->name : "Error", S->err_message,
-                allowed ? "allowed" : "denied");
+        char message[2048];
+        fprintf(stderr, "serve.auth: %s: %s (%s)\n", S->err_kind ? S->err_kind->name : "Error",
+                safe_text(message, sizeof(message), S->err_message, strlen(S->err_message)), allowed ? "allowed" : "denied");
         fflush(stderr);
         return;
     }
     ObjNamespace *rq = (ObjNamespace *)request->as.obj;
-    const char *method = AS_STRING(rq->values[0])->chars, *uri = AS_STRING(rq->values[1])->chars;
+    // the method and uri can come from the client's X-Forwarded-* headers, and the message can quote them
+    char method[84], uri[1204], message[2048];
+    safe_text(method, sizeof(method), AS_STRING(rq->values[0])->chars, AS_STRING(rq->values[0])->len < 20 ? AS_STRING(rq->values[0])->len : 20);
+    safe_text(uri, sizeof(uri), AS_STRING(rq->values[1])->chars, AS_STRING(rq->values[1])->len < 300 ? AS_STRING(rq->values[1])->len : 300);
+    safe_text(message, sizeof(message), S->err_message, strlen(S->err_message));
     char client[64] = "";
     if (rq->values[6].type == VAL_IP) {
         scratch_reset(S);
@@ -830,10 +841,10 @@ static void report(SabfState *S, const Value *request, bool allowed) {
     char where[400];
     line_text(S, S->err_line, where, sizeof(where));
     if (S->err_line > 0)
-        fprintf(stderr, "serve.auth: %.20s %.300s%s: %s: %s on %s (%s)\n", method, uri, client, kind,
-                S->err_message, where, allowed ? "allowed" : "denied");
+        fprintf(stderr, "serve.auth: %s %s%s: %s: %s on %s (%s)\n", method, uri, client, kind, message, where,
+                allowed ? "allowed" : "denied");
     else
-        fprintf(stderr, "serve.auth: %.20s %.300s%s: %s: %s (%s)\n", method, uri, client, kind, S->err_message,
+        fprintf(stderr, "serve.auth: %s %s%s: %s: %s (%s)\n", method, uri, client, kind, message,
                 allowed ? "allowed" : "denied");
     fflush(stderr);
 }
@@ -876,10 +887,11 @@ Value serve_call(SabfState *S, const ServeOptions *o, Value fn, Value *arg) {
 
 void serve_error_text(SabfState *S, char *buf, size_t size) {
     const char *kind = S->err_kind ? S->err_kind->name : "Error";
-    char where[400];
+    char where[400], message[2048];
     line_text(S, S->err_line, where, sizeof(where));
-    if (S->err_line > 0) snprintf(buf, size, "%s: %s on %s", kind, S->err_message, where);
-    else snprintf(buf, size, "%s: %s", kind, S->err_message);
+    safe_text(message, sizeof(message), S->err_message, strlen(S->err_message));
+    if (S->err_line > 0) snprintf(buf, size, "%s: %s on %s", kind, message, where);
+    else snprintf(buf, size, "%s: %s", kind, message);
 }
 
 typedef struct {
@@ -953,7 +965,14 @@ static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, 
             if (c->len > HEAD_MAX + BODY_MAX) break;
         }
     }
-    while (!c->close_after && c->len > 0) {
+    // Pipelined requests are handled a few at a time, and not while the client leaves answers unread: the
+    // rest wait in `in`, and `more` gets this connection another pass once the others had theirs
+    c->more = false;
+    for (int handled = 0; !c->close_after && c->len > 0; ++handled) {
+        if (handled == PASS_REQUESTS || c->out_len - c->out_off >= PASS_OUT) {
+            c->more = true;
+            break;
+        }
         Request rq;
         int r = parse_request(c, &rq);
         if (r == 0) break;
@@ -1001,7 +1020,7 @@ static void serve_loop(SabfState *S, Serve *sv, const ServeOptions *o) {
         int nl = n - first_listener, accepting = nl;  // accepting: 0 once a signal closed the listeners
         for (int i = 0; i < sv->nconns; ++i) {
             Conn *c = &sv->conns[i];
-            short events = c->out_len > c->out_off ? POLLOUT : POLLIN;
+            short events = c->out_len > c->out_off || c->more ? POLLOUT : POLLIN;
             sv->fds[n++] = (struct pollfd){c->fd, events, 0};
             if (c->until == 0) continue;  // no time limit
             double left = c->until > now ? c->until - now : 0;

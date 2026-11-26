@@ -1017,6 +1017,7 @@ static void parse_head(Req *r) {
                 !isdigit((unsigned char)line[11]) || (line[12] && line[12] != ' '))
                 bad_response(r, "it isn't HTTP");
             r->status = (line[9] - '0') * 100 + (line[10] - '0') * 10 + (line[11] - '0');
+            if (r->status < 100) bad_response(r, "its status is below 100");  // as Python's http.client
             r->reason = line[12] ? line + 13 : line + 12;
             continue;
         }
@@ -1206,9 +1207,11 @@ static void open_connection(Req *r) {
         build_request(r, true);
         send_all(r, r->out.p, r->out.len);
         read_head(r);
-        if (r->status / 100 != 2)
-            fail(r, ERR_OS, "the proxy %s refused to connect to %s port %d: %d %.100s", r->proxy.host, r->url.host,
-                 r->url.port, r->status, r->reason);
+        if (r->status / 100 != 2) {
+            char reason[404];
+            fail(r, ERR_OS, "the proxy %s refused to connect to %s port %d: %d %s", r->proxy.host, r->url.host,
+                 r->url.port, r->status, safe_text(reason, sizeof(reason), r->reason, strnlen(r->reason, 100)));
+        }
         r->rx.len = r->rx_pos = 0;
     }
     start_tls(r);
@@ -1697,8 +1700,9 @@ static Value request(Req *r, const Value *args, const Value *given, const char *
     if (change && !readonly) audit_end(S, r->status);
     if (check && !ok) {
         push(S, response);
-        raise_status(S, response, line, "%s(): %d%s%.100s for %.300s", fname, r->status, *r->reason ? " " : "",
-                     r->reason, shown);
+        char reason[404];  // the server's text, control characters escaped
+        safe_text(reason, sizeof(reason), r->reason, strnlen(r->reason, 100));
+        raise_status(S, response, line, "%s(): %d%s%s for %.300s", fname, r->status, *reason ? " " : "", reason, shown);
     }
     S->sp = base;
     return response;

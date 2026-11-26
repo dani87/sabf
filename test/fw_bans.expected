@@ -8,6 +8,10 @@ false
 true
 [[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
 [[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
+false true
+false false true
+true false false
+[[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
 ValueError: fw.ban(): set nets: "198.51.100.128/25" overlaps an element that's there
 ValueError: fw.ban(): set banned: "10.0.0.0/8" is a range, and the set isn't an interval set
 ValueError: fw.ban(): set banned: expected an IPv4 address, not 2001:db8::1

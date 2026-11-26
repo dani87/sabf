@@ -280,8 +280,8 @@ static void haproxy_disconnect(Conn *c, Rd *r) {
         else if (klen == 7 && memcmp(key, "message", 7) == 0 && d.type == T_STR) msg = d.s, mlen = d.len;
     }
     if (status != 0) {
-        char text[256];
-        snprintf(text, sizeof(text), "%.*s", (int)(mlen > 200 ? 200 : mlen), (const char *)msg);
+        char text[804];  // HAProxy's own text, escaped like anything from the other side
+        safe_text(text, sizeof(text), (const char *)msg, mlen > 200 ? 200 : mlen);
         fflush(stdout);
         fprintf(stderr, "serve.spoe: HAProxy closed a connection: %s (status %d)\n", text, (int)(status > 999 ? 999 : status));
         fflush(stderr);
@@ -467,11 +467,11 @@ static void message_body(SabfState *S, void *ctx) {
 }
 
 static void report(SabfState *S, const uint8_t *name, size_t len) {
-    char error[700];
+    char error[700], shown[404];
     serve_error_text(S, error, sizeof(error));
+    safe_text(shown, sizeof(shown), (const char *)name, len > 100 ? 100 : len);
     fflush(stdout);
-    fprintf(stderr, "serve.spoe: message %.*s: %s (error set)\n", (int)(len > 100 ? 100 : len), (const char *)name,
-            error);
+    fprintf(stderr, "serve.spoe: message %s: %s (error set)\n", shown, error);
     fflush(stderr);
 }
 

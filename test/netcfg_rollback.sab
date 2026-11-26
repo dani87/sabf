@@ -1,0 +1,77 @@
+# needs: netns
+# What a rollback puts back besides the touched links themselves: the links stacked on them (the kernel
+# changes a vlan's or macvlan's mtu, state and IPv6 addresses with its parent's), the routes on other links
+# that take a touched address as their source, renames that swap names, and routes through a nexthop
+# object. A rollback that can't put something back says so instead of returning true.
+run("ip", "link", "set", "lo", "up")
+
+kernel_routes = r"^(local [0-9a-f]*:[0-9a-f:]* |fe80::/64 |multicast ff00::/8 )"
+def state():
+    out = []
+    for l in json.parse(run("ip", "-d", "-j", "link", "show").out):
+        out.append([l["ifindex"], l["ifname"], l.get("link"), l["flags"], l["mtu"], l["address"], l.get("master")])
+    addrs = [re.sub(r"^\d+: ", "", re.sub(r"\s+valid_lft.*", "", a)).replace(" tentative", "")
+             for a in run("ip", "-o", "addr").out.splitlines() if "kernel_ll" not in a]
+    routes = [r for r in run("ip", "route", "show", "table", "all").out.splitlines() if not re.match(kernel_routes, r)]
+    return [sorted(out), sorted(addrs), sorted(routes)]
+
+def same(was):
+    now = state()
+    for i in range(3):
+        for x in was[i]:
+            if x not in now[i]: print("-", x)
+        for x in now[i]:
+            if x not in was[i]: print("+", x)
+    return now == was
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+net.link_add("d0", "dummy", up=true, mac="02:00:00:00:00:01")
+net.addr_add("d0", "10.1.0.1/24")
+net.link_add("d0.5", "vlan", parent="d0", id=5, up=true)
+net.addr_add("d0.5", "10.5.0.1/24")
+run("ip", "addr", "add", "fd00:5::1/64", "dev", "d0.5", "nodad")
+net.link_add("d0.6", "vlan", parent="d0", id=6)  # down
+net.link_add("d0.6.7", "vlan", parent="d0.6", id=7)  # on a vlan
+net.link_add("mv0", "macvlan", parent="d0", mode="bridge", up=true, mac="02:00:00:00:00:02")
+net.link_add("d1", "dummy", up=true, mac="02:00:00:00:00:03")
+net.link_add("d2", "dummy", mac="02:00:00:00:00:04")
+net.route_add("10.50.0.0/16", link="d1", src="10.1.0.1")
+before = state()
+
+# taking the parent down and lowering its mtu changes the vlans and the macvlan on it too (a moment later,
+# on newer kernels); bringing it back up brings every vlan on it up, the one that was down too
+print(net.link_set("d0", mtu=1400, up=false, confirm=1m))  # true
+wait_for(lambda: net.link("d0.5")["mtu"] == 1400 and not net.link("d0.5")["up"], timeout=5s, interval=0.01s)
+print(net.rollback())  # true
+print(same(before))  # true
+
+# the kernel drops the routes that take a deleted address as their source, on any link
+print(net.addr_del("d0", "10.1.0.1", confirm=1m))  # true
+print(len([r for r in net.routes("ip") if str(r["dst"]) == "10.50.0.0/16"]))  # 0
+print(net.rollback())  # true
+print(same(before))  # true
+
+# two links that swap names
+print(net.link_set("d1", rename="x1", confirm=1m))  # true
+print(net.link_set("d2", rename="d1"))  # true
+print(net.rollback())  # true
+print(same(before))  # true
+
+# a route through a nexthop object
+run("ip", "nexthop", "add", "id", "1", "via", "10.1.0.254", "dev", "d0")
+run("ip", "route", "add", "10.60.0.0/16", "nhid", "1")
+before = state()
+print(net.route_del("10.60.0.0/16", confirm=1m))  # true
+print(net.rollback())  # true
+print(same(before))  # true
+
+# the kernel deletes a nexthop object with its link's state, and a rollback doesn't make those again: it
+# says so
+print(net.link_set("d0", up=false, confirm=1m))  # true
+check(lambda: net.rollback())  # OSError: rollback failed: ...
+# needs: full (left out of MODULES=core builds)

@@ -778,6 +778,9 @@ static inline void scratch_add(SabfState *S, const char *s, size_t len) {
 char *scratch_extend(SabfState *S, size_t len);  // appends len bytes to fill in; moves S->scratch
 void  format_value(SabfState *S, Value v, bool repr);  // appends to S->scratch; v must be rooted
 void  append_quoted(SabfState *S, const char *s, size_t len, bool bytes);  // "a\n", b"\xff" to S->scratch
+// Text from elsewhere (a server's reason, a request header) for a log line or error message: control characters
+// as \x1b, cut to fit out (size >= 1); returns out
+char *safe_text(char *out, size_t size, const char *in, size_t len);
 Value value_to_string(SabfState *S, Value v);           // str(v); v must be rooted
 Value iterable_to_list(SabfState *S, Value v, int line); // a new list of v's items; v must be rooted
 

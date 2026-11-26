@@ -7,7 +7,7 @@ true true true
 [] [] []
 ValueError: net.conntrack_drop(): give a filter (src=..., dport=...), or all=true to drop every connection
 ValueError: net.conntrack_drop(): all=true drops every connection; leave out the filters
-ValueError: net.conntrack(): unknown state "open" (established syn_sent syn_recv fin_wait close_wait last_ack time_wait close)
+ValueError: net.conntrack(): unknown state "open" (established syn_sent syn_recv fin_wait close_wait last_ack time_wait close syn_sent2 none)
 ValueError: net.conntrack(): unknown proto "tcpp" (tcp udp icmp icmpv6 sctp udplite gre esp ah igmp, or a number)
 ValueError: net.conntrack(): family must be "ip" or "ip6", not "inet"
 ValueError: net.conntrack(): src is IPv4 but dst is IPv6

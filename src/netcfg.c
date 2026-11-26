@@ -31,6 +31,7 @@
 #define SCOPE_HOST       254
 #define PROTO_KERNEL     2
 #define TABLE_LOCAL      255
+#define TABLE_MAIN       254
 #define PROTO_BOOT       3
 #define RTN_UNICAST_     1
 #define IFA_F_TEMPORARY_ 0x01   // for IPv6; IFA_F_SECONDARY for IPv4
@@ -38,6 +39,7 @@
 #define RTNH_SETTABLE    0x6    // onlink pervasive (not dead, linkdown, offload, ...)
 #define CONFIRM_MAX      86400.0
 #define TOUCH_MAX        32     // links one waiting change covers ("what" has to fit a status line)
+#define LINKS_MAX        2048   // links one change touches (a bridge has up to 1024 ports)
 #define CANON_MAX        4096   // a bigger route (hundreds of nexthops) isn't saved or compared
 #define ADDR_MAX         512
 
@@ -106,7 +108,7 @@ typedef struct {
     int         type;       // 0: any (route_del)
     // planning
     bool        same;       // route_add: the route is there as asked
-    int         touched[TOUCH_MAX];
+    int         touched[LINKS_MAX];
     int         ntouched;
     bool        noif;       // touches routes without a link
     int         nmsgs;
@@ -430,8 +432,8 @@ static void touch(SabfState *S, Change *c, int index, int line) {
     }
     for (int i = 0; i < c->ntouched; ++i)
         if (c->touched[i] == index) return;
-    if (c->ntouched == TOUCH_MAX)
-        sabf_raise(S, ERR_VALUE, line, "%s(): one change can touch at most %d links", c->fname, TOUCH_MAX);
+    if (c->ntouched == LINKS_MAX)
+        sabf_raise(S, ERR_VALUE, line, "%s(): one change can touch at most %d links", c->fname, LINKS_MAX);
     c->touched[c->ntouched++] = index;
 }
 
@@ -724,7 +726,7 @@ static bool can_make_again(const Link *l) {
 static void plan_link_del(SabfState *S, Nl *nl, Change *c, int line) {
     const Link *l = find_link(nl, c->link);
     if (!l) return;
-    int gone[TOUCH_MAX], n = 0;  // what goes with it
+    int gone[LINKS_MAX], n = 0;  // what goes with it
     gone[n++] = l->index;
     if (strcmp(l->kind, "veth") == 0 && link_at(nl, l->parent)) gone[n++] = l->parent;
     for (bool more = true; more;) {
@@ -732,8 +734,8 @@ static void plan_link_del(SabfState *S, Nl *nl, Change *c, int line) {
         for (size_t i = 0; i < nl->nlinks; ++i) {
             const Link *d = &nl->links[i];
             if (!goes_with_parent(d) || has_index(gone, n, d->index) || !has_index(gone, n, d->parent)) continue;
-            if (n == TOUCH_MAX)
-                sabf_raise(S, ERR_VALUE, line, "%s(): one change can touch at most %d links", c->fname, TOUCH_MAX);
+            if (n == LINKS_MAX)
+                sabf_raise(S, ERR_VALUE, line, "%s(): one change can touch at most %d links", c->fname, LINKS_MAX);
             gone[n++] = d->index;
             more = true;
         }
@@ -925,7 +927,16 @@ static size_t canon_route(const uint8_t *m, size_t len, uint8_t *out, bool del) 
         [RTA_PRIORITY] = true, [RTA_PREFSRC] = true,  [RTA_METRICS] = true,   [RTA_MULTIPATH] = true,
         [RTA_FLOW] = true,    [RTA_TABLE] = true,     [RTA_VIA] = true,       [RTA_PREF] = true,
         [RTA_ENCAP_TYPE] = true, [RTA_ENCAP] = true,  [RTA_NH_ID] = true};
+    // a route through a nexthop object is listed with the object's gateway and link, which the kernel
+    // refuses next to RTA_NH_ID
+    static const bool by_nexthop[RTA_MAX_ + 1] = {
+        [RTA_OIF] = true, [RTA_GATEWAY] = true, [RTA_MULTIPATH] = true, [RTA_FLOW] = true, [RTA_VIA] = true,
+        [RTA_ENCAP_TYPE] = true, [RTA_ENCAP] = true};
     if (len < 12 || len > CANON_MAX) return 0;
+    const uint8_t *at[RTA_MAX_ + 1];
+    size_t al[RTA_MAX_ + 1];
+    nl_attrs(m + 12, len - 12, at, al, RTA_MAX_);
+    bool nhid = at[RTA_NH_ID] != NULL;
     memcpy(out, m, 12);
     uint32_t flags = u32_at(m + 8) & RTNH_SETTABLE;
     memcpy(out + 8, &flags, 4);
@@ -936,7 +947,7 @@ static size_t canon_route(const uint8_t *m, size_t len, uint8_t *out, bool del) 
         memcpy(&type, m + off + 2, 2);
         if (alen < 4 || off + alen > len) break;
         type &= 0x3fff;
-        if (type <= RTA_MAX_ && keep[type] && !(del && type == RTA_MULTIPATH)) {
+        if (type <= RTA_MAX_ && keep[type] && !(del && type == RTA_MULTIPATH) && !(nhid && by_nexthop[type])) {
             memcpy(out + used, m + off, alen);
             memset(out + used + alen, 0, pad4(alen) - alen);
             for (size_t h = 4; type == RTA_MULTIPATH && h + 8 <= alen;) {
@@ -970,8 +981,9 @@ static void on_route_plan(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, siz
     if (memcmp(dst, c->ip, n) != 0) return;
     int64_t metric = at[RTA_PRIORITY] && al[RTA_PRIORITY] >= 4 ? u32_at(at[RTA_PRIORITY]) : 0;
     int links[16], nlinks = route_links(m, len, links, 16);
+    // IPv6 has no metric 0: the kernel stores 0 (and no metric) as 1024
+    int64_t want = c->metric > 0 || (c->metric == 0 && c->family == 2) ? c->metric : c->family == 2 ? 0 : 1024;
     if (c->op == ROUTE_ADD) {
-        int64_t want = c->metric >= 0 ? c->metric : c->family == 2 ? 0 : 1024;
         if (metric != want) return;
         if (m[7] == c->type && !at[RTA_MULTIPATH] && same_addr(at[RTA_GATEWAY], al[RTA_GATEWAY], c->has_gw ? c->gw : NULL, n) &&
             same_addr(at[RTA_PREFSRC], al[RTA_PREFSRC], c->has_src ? c->src : NULL, n) &&
@@ -983,7 +995,7 @@ static void on_route_plan(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, siz
         if (!nlinks) touch(S, c, 0, line);
         return;
     }
-    if (c->metric >= 0 && metric != c->metric) return;
+    if (c->metric >= 0 && metric != want) return;
     if (c->has_gw && !same_addr(at[RTA_GATEWAY], al[RTA_GATEWAY], c->gw, n)) return;
     if (c->type && m[7] != c->type) return;
     if (c->index) {
@@ -1060,8 +1072,9 @@ static void plan_route(SabfState *S, Nl *nl, Change *c, int line) {
 typedef struct {
     SabfState *S;
     int        line;
-    Link      *links;   // the touched links, as they were
+    Link      *links;   // the touched links, as they were, and the links stacked on them
     size_t     nlinks, lcap;
+    int        ntouched;  // how many of links a change named (the rest are stacked on those)
     bool       noif;    // routes without a link are touched too
     uint8_t   *addrs;   // what was saved: each a u32 length, then the message, padded
     uint8_t   *routes;
@@ -1073,7 +1086,7 @@ typedef struct {
     size_t     nlen, ncap;
     char       created[TOUCH_MAX][16];  // links the change made, which a rollback deletes
     int        created_index[TOUCH_MAX];  // 0 until it's there
-    int        ncreated;  // links and created share TOUCH_MAX
+    int        ncreated;  // ntouched and ncreated share TOUCH_MAX
     char       what[600];  // the link names, and * for routes without a link
 } Watch;
 
@@ -1199,18 +1212,38 @@ static void on_save_addr(SabfState *S, Nl *nl, void *ctx, const uint8_t *m, size
     if (n) save(S, &w->addrs, &w->alen, &w->acap, out, n, line);
 }
 
-// Whether route m goes through a touched link, or has none and those are touched. With fresh, only
-// if it wasn't saved before: it goes through a link touched just now and none touched earlier.
+// The place in w->links of the link with the saved address a, or -1
+static int addr_owner(const Watch *w, int family, const uint8_t *a) {
+    EACH_SAVED(w->addrs, w->alen, m, mlen) {
+        AddrKey k;
+        if (addr_key(m, mlen, &k) && k.family == family && memcmp(k.local, a, addr_len(family)) == 0)
+            return touched_at(w, k.index);
+    }
+    return -1;
+}
+
+// Whether route m goes through a touched link (or has none and those are touched), or takes an address of
+// one as its source (the kernel deletes it with the address). With fresh, only if it wasn't saved before:
+// one of those links was touched just now and none earlier.
 static bool route_touched(const Watch *w, const uint8_t *m, size_t len, bool fresh) {
     if (len < 12 || (m[0] != 2 && m[0] != 10) || (u32_at(m + 8) & RTM_F_CLONED_)) return false;
     int links[64], n = route_links(m, len, links, 64);
-    if (n == 0) return fresh ? w->newnoif : w->noif;
+    const uint8_t *at[RTA_MAX_ + 1];
+    size_t al[RTA_MAX_ + 1];
+    nl_attrs(m + 12, len - 12, at, al, RTA_MAX_);
     bool now = false, before = false;
-    for (int i = 0; i < n; ++i) {
-        int at = touched_at(w, links[i]);
-        if (at >= (int)w->newfrom) now = true;
-        else if (at >= 0) before = true;
+    if (n == 0) {
+        now = fresh ? w->newnoif : w->noif;
+        before = fresh && w->noif;
     }
+    for (int i = 0; i < n; ++i) {
+        int place = touched_at(w, links[i]);
+        if (place >= (int)w->newfrom) now = true;
+        else if (place >= 0) before = true;
+    }
+    int src = at[RTA_PREFSRC] && al[RTA_PREFSRC] >= addr_len(m[0]) ? addr_owner(w, m[0], at[RTA_PREFSRC]) : -1;
+    if (src >= (int)w->newfrom) now = true;
+    else if (src >= 0) before = true;
     return fresh ? now && !before : now || before;
 }
 
@@ -1232,6 +1265,7 @@ static void watch_close(Watch *w) {
     close(nl->fd);
     free(nl->links);
     free(nl->data);
+    free(nl->dump);
     free(nl);
     w->nl = NULL;
 }
@@ -1285,19 +1319,34 @@ static void do_touch(Watch *w, void *arg) {
             w->created_index[at] = 0;
             continue;
         }
-        if (w->nlinks + (size_t)w->ncreated == TOUCH_MAX)
+        if (w->ntouched + w->ncreated >= TOUCH_MAX)
             sabf_raise(S, ERR_VALUE, line, "a waiting network change can touch at most %d links", TOUCH_MAX);
         snprintf(w->created[w->ncreated], sizeof(w->created[0]), "%s", t->create[i]);
         w->created_index[w->ncreated++] = 0;
     }
     for (int i = 0; i < t->n; ++i) {
         if (touched_at(w, t->index[i]) >= 0 || created_at(w, t->index[i], NULL) >= 0) continue;
-        if (w->nlinks + (size_t)w->ncreated == TOUCH_MAX)
+        if (w->ntouched + w->ncreated >= TOUCH_MAX)
             sabf_raise(S, ERR_VALUE, line, "a waiting network change can touch at most %d links", TOUCH_MAX);
         const char *name = link_name(nl, t->index[i]);
         if (!name) sabf_raise(S, ERR_VALUE, line, "link %d is gone", t->index[i]);
         w->links = nl_grow(S, w->links, &w->lcap, w->nlinks, sizeof(Link), line);
         w->links[w->nlinks++] = *find_link(nl, name);
+        ++w->ntouched;
+    }
+    // The links stacked on a saved one (vlans, macvlans and ipvlans on it, a veth's peer), and the ones on
+    // those: the kernel changes their mtu and state with it, and flushes their IPv6 addresses
+    for (bool more = true; more;) {
+        more = false;
+        for (size_t i = 0; i < nl->nlinks; ++i) {
+            const Link *l = &nl->links[i];
+            if (!l->parent || touched_at(w, l->parent) < 0 || touched_at(w, l->index) >= 0 ||
+                created_at(w, l->index, NULL) >= 0)
+                continue;
+            w->links = nl_grow(S, w->links, &w->lcap, w->nlinks, sizeof(Link), line);
+            w->links[w->nlinks++] = *l;
+            more = true;
+        }
     }
     w->newnoif = t->noif && !w->noif;
     if (w->nlinks > w->newfrom) {
@@ -1331,7 +1380,7 @@ static void watch_touch(Watch *w, const char *args, char *reply, size_t size) {
         while (*p && *p != ' ' && *p != '\n') ++p;
     }
     size_t nlinks = w->nlinks, alen = w->alen, rlen = w->rlen, nlen = w->nlen;
-    int ncreated = w->ncreated;
+    int ncreated = w->ncreated, ntouched = w->ntouched;
     w->newfrom = nlinks;
     if (!guarded(w, do_touch, &t)) {
         w->nlinks = nlinks;
@@ -1339,18 +1388,19 @@ static void watch_touch(Watch *w, const char *args, char *reply, size_t size) {
         w->rlen = rlen;
         w->nlen = nlen;
         w->ncreated = ncreated;
+        w->ntouched = ntouched;
         snprintf(reply, size, "error %s\n", w->S->err_message);
         return;
     }
-    size_t used = 0;
+    // the names that fit (with the links stacked on touched ones, there can be more than TOUCH_MAX)
+    size_t used = 0, room = sizeof(w->what) - 3;  // " *" and the NUL
     w->what[0] = '\0';
-    for (size_t i = 0; i < w->nlinks; ++i)
-        used += (size_t)snprintf(w->what + used, sizeof(w->what) - used, "%s%s", used ? " " : "", w->links[i].name);
-    for (int i = 0; i < w->ncreated; ++i) {
+    for (size_t i = 0; i < w->nlinks + (size_t)w->ncreated; ++i) {
+        const char *name = i < w->nlinks ? w->links[i].name : w->created[i - w->nlinks];
         bool listed = false;
-        for (size_t j = 0; j < w->nlinks; ++j) listed = listed || strcmp(w->links[j].name, w->created[i]) == 0;
-        if (!listed)
-            used += (size_t)snprintf(w->what + used, sizeof(w->what) - used, "%s%s", used ? " " : "", w->created[i]);
+        for (size_t j = 0; i >= w->nlinks && j < w->nlinks; ++j) listed = listed || strcmp(w->links[j].name, name) == 0;
+        if (listed || used + (used > 0) + strlen(name) > room) continue;
+        used += (size_t)snprintf(w->what + used, sizeof(w->what) - used, "%s%s", used ? " " : "", name);
     }
     if (w->noif) snprintf(w->what + used, sizeof(w->what) - used, "%s*", used ? " " : "");
     snprintf(reply, size, "ok\n");
@@ -1375,11 +1425,14 @@ static const char *watch_what(void *ctx) {
     return ((Watch *)ctx)->what;
 }
 
-// Sends one message while rolling back; the first failure is kept in problem
-static void undo(Watch *w, int type, int flags, const uint8_t *body, size_t len, bool best_effort, const char *what,
-                 char *problem, size_t size) {
+// Sends one message while rolling back; the first failure is kept in problem. A delete of what's gone
+// already, or an add of what's there already, isn't one; any other change to a link is.
+static void undo(Watch *w, int type, int flags, const uint8_t *body, size_t len, const char *what, char *problem,
+                 size_t size) {
     int err = nl_request(w->S, w->nl, NULL, type, flags | NL_ACK, body, len, -1, NULL, w->line);
-    if (!err || best_effort || err == EEXIST || err == ESRCH || err == ENOENT || err == EADDRNOTAVAIL || err == ENODEV)
+    bool del = type == RTM_DELLINK || type == RTM_DELADDR || type == RTM_DELROUTE || type == RTM_DELNEIGH;
+    if (!err || (del && (err == ENOENT || err == ESRCH || err == EADDRNOTAVAIL || err == ENODEV)) ||
+        (!del && (flags & NL_CREATE) && err == EEXIST))
         return;
     if (!problem[0]) snprintf(problem, size, "can't %s: %s", what, strerror(err));
 }
@@ -1405,41 +1458,41 @@ static void restore_link(Watch *w, const Link *was, char *problem, size_t size) 
                memcmp(was->mac, now->mac, was->mac_len) != 0;
     if ((rename || mac || to_bond || (kind == K_BOND && k.mode >= 0)) && up) {
         snprintf(what, sizeof(what), "take %s down", now->name);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, IFF_UP_, 0, NULL, 0), false, what, problem, size);
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, IFF_UP_, 0, NULL, 0), what, problem, size);
         up = false;
     }
     if (rename) {
         snprintf(what, sizeof(what), "rename %s back to %s", now->name, was->name);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_IFNAME, was->name, strlen(was->name) + 1),
-             false, what, problem, size);
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_IFNAME, was->name, strlen(was->name) + 1), what,
+             problem, size);
     }
     if (mac) {
         snprintf(what, sizeof(what), "set the mac of %s back", was->name);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_ADDRESS, was->mac, was->mac_len), false,
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_ADDRESS, was->mac, was->mac_len),
              what, problem, size);
     }
     if (was->mtu != now->mtu) {
         uint32_t mtu = was->mtu;
         snprintf(what, sizeof(what), "set the mtu of %s back to %u", was->name, mtu);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MTU, &mtu, 4), false, what, problem, size);
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MTU, &mtu, 4), what, problem, size);
     }
     if (k.mode >= 0 || k.miimon >= 0 || k.stp >= 0) {
         size_t used = link_body(body, was->index, 0, 0, 0, NULL, 0);
         put_linkinfo(body, &used, &k);
         snprintf(what, sizeof(what), "set the %s settings of %s back", was->kind, was->name);
-        undo(w, RTM_NEWLINK, 0, body, used, false, what, problem, size);
+        undo(w, RTM_NEWLINK, 0, body, used, what, problem, size);
     }
     if (was->master != now->master) {
         uint32_t index = (uint32_t)was->master;
         snprintf(what, sizeof(what), "set the master of %s back", was->name);
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MASTER, &index, 4), false, what, problem,
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, 0, 0, IFLA_MASTER, &index, 4), what, problem,
              size);
         if (to_bond) up = true;  // a bond brings its ports up, and takes the ones it lets go down
         else if (from_bond) up = false;
     }
     if (((was->flags & IFF_UP_) != 0) != up) {
         snprintf(what, sizeof(what), "bring %s %s", was->name, was->flags & IFF_UP_ ? "up" : "down");
-        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, was->flags & IFF_UP_, IFF_UP_, 0, NULL, 0), false, what,
+        undo(w, RTM_NEWLINK, 0, body, link_body(body, was->index, was->flags & IFF_UP_, IFF_UP_, 0, NULL, 0), what,
              problem, size);
     }
 }
@@ -1452,7 +1505,7 @@ static void delete_created(Watch *w, char *problem, size_t size) {
         const Link *l = w->created_index[i] ? link_at(w->nl, w->created_index[i]) : find_link(w->nl, w->created[i]);
         if (!l) continue;
         snprintf(what, sizeof(what), "delete %s", l->name);
-        undo(w, RTM_DELLINK, 0, body, link_body(body, l->index, 0, 0, 0, NULL, 0), false, what, problem, size);
+        undo(w, RTM_DELLINK, 0, body, link_body(body, l->index, 0, 0, 0, NULL, 0), what, problem, size);
     }
 }
 
@@ -1613,13 +1666,119 @@ static void restore_v4_order(Watch *w, int index, char *problem, size_t size) {
     for (n = 0; nth_v4(nl->data, nl->dlen, index, n, &b, &blen); ++n) {}
     while (n-- > 0) {  // secondaries first, so none is promoted on the way
         const uint8_t *m = nth_v4(nl->data, nl->dlen, index, n, &b, &blen);
-        undo(w, RTM_DELADDR, 0, m, blen, false, "delete an address", problem, size);
+        undo(w, RTM_DELADDR, 0, m, blen, "delete an address", problem, size);
     }
     for (n = 0;; ++n) {
         const uint8_t *m = nth_v4(w->addrs, w->alen, index, n, &a, &alen);
         if (!m) break;
-        undo(w, RTM_NEWADDR, NL_CREATE | NL_REPLACE, m, alen, false, "add an address back", problem, size);
+        undo(w, RTM_NEWADDR, NL_CREATE | NL_REPLACE, m, alen, "add an address back", problem, size);
     }
+}
+
+// How deep link l is stacked on other saved links: 0 if it's on none of them (a veth's peer isn't below it)
+static int stack_depth(const Watch *w, const Link *l) {
+    int depth = 0, at;
+    while (depth < 8 && l->parent && kind_of(l->kind) != K_VETH && (at = touched_at(w, l->parent)) >= 0) {
+        l = &w->links[at];
+        ++depth;
+    }
+    return depth;
+}
+
+// Each link after the ones it's stacked on (bringing a link up brings every vlan on it up), and each as
+// it is at that moment
+static void restore_links(Watch *w, char *problem, size_t size) {
+    for (int depth = 0; depth <= 8; ++depth)
+        for (size_t i = 0; i < w->nlinks; ++i) {
+            if (stack_depth(w, &w->links[i]) != depth) continue;
+            load_links(w->S, w->nl, "net.rollback", w->line);
+            restore_link(w, &w->links[i], problem, size);
+        }
+}
+
+static void route_text(const uint8_t *m, size_t len, char *out, size_t size) {  // "the route to 10.0.0.0/8"
+    const uint8_t *at[RTA_MAX_ + 1];
+    size_t al[RTA_MAX_ + 1];
+    nl_attrs(m + 12, len - 12, at, al, RTA_MAX_);
+    char ip[46] = "default";
+    if (at[RTA_DST] && al[RTA_DST] >= addr_len(m[0])) ip_text(m[0], at[RTA_DST], ip);
+    size_t used = (size_t)snprintf(out, size, "the route to %s", ip);
+    if (at[RTA_DST] && used < size) used += (size_t)snprintf(out + used, size - used, "/%d", m[1]);
+    uint32_t table = route_table(m, at, al);
+    if (table != TABLE_MAIN && used < size) snprintf(out + used, size - used, " in table %u", table);
+}
+
+// The saved links as they are now against how they were saved: the first difference goes into problem
+static void check_links(Watch *w, char *problem, size_t size) {
+    Nl *nl = w->nl;
+    load_links(w->S, nl, "net.rollback", w->line);
+    for (size_t i = 0; i < w->nlinks && !problem[0]; ++i) {
+        const Link *was = &w->links[i], *now = link_at(nl, was->index);
+        if (!now) snprintf(problem, size, "link %s is gone", was->name);
+        else if (strcmp(now->name, was->name) != 0) snprintf(problem, size, "%s is named %s", was->name, now->name);
+        else if (now->mtu != was->mtu) snprintf(problem, size, "%s has mtu %u, saved %u", was->name, now->mtu, was->mtu);
+        else if ((now->flags ^ was->flags) & IFF_UP_)
+            snprintf(problem, size, "%s is %s, saved %s", was->name, now->flags & IFF_UP_ ? "up" : "down",
+                     was->flags & IFF_UP_ ? "up" : "down");
+        else if (now->master != was->master) snprintf(problem, size, "%s has another master than saved", was->name);
+        else if (!is_bond(link_at(nl, was->master)) && was->mac_len &&
+                 (now->mac_len != was->mac_len || memcmp(now->mac, was->mac, was->mac_len) != 0))
+            snprintf(problem, size, "%s has another mac address than saved", was->name);
+    }
+}
+
+// The kernel passes a link's state and mtu on to the vlans on it a moment later, from a work queue (newer
+// kernels; up to a few ms here), and that work can undo what the rollback did to a vlan meanwhile: the
+// links are read again until they stay as saved twice in a row, and put back again where they aren't
+static void settle_links(Watch *w, char *problem, size_t size) {
+    for (int round = 0, clean = 0; clean < 2 && round < 20; ++round) {
+        sleep_seconds(0.02);
+        char differs[300] = "";
+        check_links(w, differs, sizeof(differs));
+        if (differs[0]) restore_links(w, problem, size);
+        clean = differs[0] ? 0 : clean + 1;
+    }
+}
+
+// What's there after a rollback against what was saved: the first difference goes into problem, so a
+// rollback that didn't put everything back never says it did. Routes and addresses the kernel makes
+// itself aren't compared (see do_rollback).
+static void check_rollback(Watch *w, char *problem, size_t size) {
+    Nl *nl = w->nl;
+    char ip[46];
+    check_links(w, problem, size);
+    if (problem[0]) return;
+    read_current(w, RTM_GETADDR, on_current_addr);
+    for (int pass = 0; pass < 2 && !problem[0]; ++pass)
+        EACH_SAVED(pass ? w->addrs : nl->data, pass ? w->alen : nl->dlen, m, mlen) {
+            AddrKey k;
+            if (!addr_key(m, mlen, &k) || saved_addr(pass ? nl->data : w->addrs, pass ? nl->dlen : w->alen, &k)) continue;
+            const char *name = link_name(nl, k.index);
+            ip_text(k.family, k.local, ip);
+            snprintf(problem, size, "%s %s the address %s/%d", name ? name : "a link", pass ? "is missing" : "has another",
+                     ip, k.prefix);
+            return;
+        }
+    read_current(w, RTM_GETNEIGH, on_current_neigh);
+    for (int pass = 0; pass < 2 && !problem[0]; ++pass)
+        EACH_SAVED(pass ? w->neighs : nl->data, pass ? w->nlen : nl->dlen, m, mlen) {
+            if (saved_neigh(pass ? nl->data : w->neighs, pass ? nl->dlen : w->nlen, m, mlen, true)) continue;
+            const char *name = link_name(nl, (int)u32_at(m + 4));
+            ip_text(m[0], m + 16, ip);
+            snprintf(problem, size, "the neighbor %s on %s %s", ip, name ? name : "a link",
+                     pass ? "is missing" : "isn't as saved");
+            return;
+        }
+    read_current(w, RTM_GETROUTE, on_current_route);
+    for (int pass = 0; pass < 2 && !problem[0]; ++pass)
+        EACH_SAVED(pass ? w->routes : nl->data, pass ? w->rlen : nl->dlen, m, mlen) {
+            if (m[5] == PROTO_KERNEL || saved_route(pass ? nl->data : w->routes, pass ? nl->dlen : w->rlen, m, mlen))
+                continue;
+            char text[100];
+            route_text(m, mlen, text, sizeof(text));
+            snprintf(problem, size, "%s %s", text, pass ? "is missing" : "isn't as saved");
+            return;
+        }
 }
 
 // Deletes the links the change made, makes the deleted ones again, then puts the touched links back as
@@ -1636,20 +1795,22 @@ static void do_rollback(Watch *w, void *arg) {
     load_links(S, nl, "net.rollback", w->line);
     delete_created(w, problem, sizeof(problem));
     make_links_again(w, problem, sizeof(problem));
-    load_links(S, nl, "net.rollback", w->line);
-    for (size_t i = 0; i < w->nlinks; ++i) restore_link(w, &w->links[i], problem, sizeof(problem));
+    char once[300] = "";
+    restore_links(w, once, sizeof(once));
+    if (once[0]) restore_links(w, problem, sizeof(problem));  // a rename onto another one's old name (a swap)
+    settle_links(w, problem, sizeof(problem));
 
     read_current(w, RTM_GETADDR, on_current_addr);
     EACH_SAVED(nl->data, nl->dlen, m, mlen) {
         AddrKey k;
         if (addr_key(m, mlen, &k) && !saved_addr(w->addrs, w->alen, &k))
-            undo(w, RTM_DELADDR, 0, m, mlen, false, "delete an address", problem, sizeof(problem));
+            undo(w, RTM_DELADDR, 0, m, mlen, "delete an address", problem, sizeof(problem));
     }
     read_current(w, RTM_GETADDR, on_current_addr);
     EACH_SAVED(w->addrs, w->alen, m, mlen) {
         AddrKey k;
         if (addr_key(m, mlen, &k) && !saved_addr(nl->data, nl->dlen, &k))
-            undo(w, RTM_NEWADDR, NL_CREATE | NL_REPLACE, m, mlen, false, "add an address back", problem, sizeof(problem));
+            undo(w, RTM_NEWADDR, NL_CREATE | NL_REPLACE, m, mlen, "add an address back", problem, sizeof(problem));
     }
     read_current(w, RTM_GETADDR, on_current_addr);
     for (size_t i = 0; i < w->nlinks; ++i) restore_v4_order(w, w->links[i].index, problem, sizeof(problem));
@@ -1657,17 +1818,17 @@ static void do_rollback(Watch *w, void *arg) {
     read_current(w, RTM_GETNEIGH, on_current_neigh);
     EACH_SAVED(nl->data, nl->dlen, m, mlen)
     if (!saved_neigh(w->neighs, w->nlen, m, mlen, false))
-        undo(w, RTM_DELNEIGH, 0, m, mlen, false, "delete a neighbor", problem, sizeof(problem));
+        undo(w, RTM_DELNEIGH, 0, m, mlen, "delete a neighbor", problem, sizeof(problem));
     EACH_SAVED(w->neighs, w->nlen, m, mlen)
     if (!saved_neigh(nl->data, nl->dlen, m, mlen, true))
-        undo(w, RTM_NEWNEIGH, NL_CREATE | NL_REPLACE, m, mlen, false, "add a neighbor back", problem, sizeof(problem));
+        undo(w, RTM_NEWNEIGH, NL_CREATE | NL_REPLACE, m, mlen, "add a neighbor back", problem, sizeof(problem));
 
     read_current(w, RTM_GETROUTE, on_current_route);
     EACH_SAVED(nl->data, nl->dlen, m, mlen) {
         if (m[5] == PROTO_KERNEL || saved_route(w->routes, w->rlen, m, mlen)) continue;
         uint8_t del[CANON_MAX + 4];
         size_t n = canon_route(m, mlen, del, true);
-        if (n) undo(w, RTM_DELROUTE, 0, del, n, false, "delete a route", problem, sizeof(problem));
+        if (n) undo(w, RTM_DELROUTE, 0, del, n, "delete a route", problem, sizeof(problem));
     }
     // A route can need another one first (a gateway is reached through a subnet's route), so the missing
     // ones are added in rounds until a round adds none
@@ -1679,14 +1840,25 @@ static void do_rollback(Watch *w, void *arg) {
             if (saved_route(nl->data, nl->dlen, m, mlen)) continue;
             int err = nl_request(S, nl, NULL, RTM_NEWROUTE, NL_CREATE | NL_EXCL | NL_ACK, m, mlen, -1, NULL, w->line);
             if (!err) added = true;
-            else if (m[5] != PROTO_KERNEL && err != EEXIST && !first[0])
-                snprintf(first, sizeof(first), "can't add a route back: %s", strerror(err));
+            else if (m[5] != PROTO_KERNEL && err != EEXIST && !first[0]) {
+                const uint8_t *at[RTA_MAX_ + 1];
+                size_t al[RTA_MAX_ + 1];
+                nl_attrs(m + 12, mlen - 12, at, al, RTA_MAX_);
+                char text[100], why[80];
+                route_text(m, mlen, text, sizeof(text));
+                if (err == EINVAL && at[RTA_NH_ID] && al[RTA_NH_ID] >= 4)  // the kernel deletes those with their link
+                    snprintf(why, sizeof(why), "its nexthop object %u is gone", u32_at(at[RTA_NH_ID]));
+                else
+                    snprintf(why, sizeof(why), "%s", strerror(err));
+                snprintf(first, sizeof(first), "can't add %s back: %s", text, why);
+            }
         }
         if (!added || round == 8) {
             if (first[0] && !problem[0]) snprintf(problem, sizeof(problem), "%s", first);
             break;
         }
     }
+    if (!problem[0]) check_rollback(w, problem, sizeof(problem));
     if (problem[0]) sabf_raise(S, ERR_OS, w->line, "%s", problem);
 }
 
@@ -1753,6 +1925,9 @@ static bool watch_change(SabfState *S, const Change *c, Confirm *P, int line) {
                    "net.rollback() it first (or run sabf --confirm)", c->fname, text);
     }
     if (status <= 0 && c->confirm <= 0) return false;
+    if (c->ntouched > TOUCH_MAX)  // the watcher saves each one, and the list goes to it in one line
+        sabf_raise(S, ERR_VALUE, line, "%s(): a change %s can touch at most %d links, and this one touches %d",
+                   c->fname, c->confirm > 0 ? "with confirm=" : "while one waits for confirmation", TOUCH_MAX, c->ntouched);
     bool fresh = status <= 0;
     if (fresh) {
         Watch w;  // the watcher process runs inside confirm_start, so w stays valid there
