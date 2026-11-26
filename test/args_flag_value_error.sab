@@ -1,0 +1,3 @@
+# args: a short flag takes no value
+args.parse(nil, [args.flag("verbose", "-v")], argv=["-v=1"])
+print("not reached")

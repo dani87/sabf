@@ -7,6 +7,9 @@ a ["b", "c"] d x
 a b
 -5 -1 -
 1048576
+22 =x true
+--verbose false
+""
 1000
 2 x
 false 2

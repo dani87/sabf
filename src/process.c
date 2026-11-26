@@ -125,8 +125,9 @@ static Value env_block(SabfState *S, Value overrides, int *count, int line) {
 
 // ---- run() ----
 
-enum { OPT_CHECK, OPT_STREAM, OPT_INPUT, OPT_CWD, OPT_ENV, OPT_TIMEOUT, OPT_READONLY, OPT_COUNT };
-static const char *const run_params[OPT_COUNT] = {"check", "stream", "input", "cwd", "env", "timeout", "readonly"};
+enum { OPT_CHECK, OPT_STREAM, OPT_INPUT, OPT_CWD, OPT_ENV, OPT_TIMEOUT, OPT_READONLY, OPT_BINARY, OPT_COUNT };
+static const char *const run_params[OPT_COUNT] = {"check", "stream",  "input",    "cwd",
+                                                  "env",   "timeout", "readonly", "binary"};
 
 // Appends one argument, NUL-terminated, to S->scratch.
 static void add_arg(SabfState *S, Value v, int *count, int line) {
@@ -470,11 +471,14 @@ int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *
 // r.out, r.err, r.code, r.ok, r.cmd: the output is in the buffers at base + 2 and base + 3, the
 // arguments in the bytes at base. For an error's details (error=true): out, err, code (nil if the
 // command didn't finish) and cmd.
-static Value run_result(SabfState *S, int base, int nargs, const size_t used[2], Value code, bool error) {
+static Value run_result(SabfState *S, int base, int nargs, bool binary, const size_t used[2], Value code, bool error) {
     static const char *const names[] = {"out", "err", "code", "ok", "cmd"};
     static const char *const error_names[] = {"out", "err", "code", "cmd"};
-    S->stack[base + 2] = make_string(S, AS_STRING(S->stack[base + 2])->chars, used[0]);
-    S->stack[base + 3] = make_string(S, AS_STRING(S->stack[base + 3])->chars, used[1]);
+    for (int k = 0; k < 2; ++k) {  // text (bad UTF-8 replaced), or with binary=true the bytes as they came
+        const char *got = AS_STRING(S->stack[base + 2 + k])->chars;
+        S->stack[base + 2 + k] =
+            binary ? make_bytes(S, (const unsigned char *)got, used[k]) : make_string(S, got, used[k]);
+    }
     push(S, new_list(S, nargs));
     const char *arg_text = AS_STRING(S->stack[base])->chars;
     for (int i = 0; i < nargs; ++i, arg_text += strlen(arg_text) + 1) {
@@ -511,31 +515,32 @@ static void SABF_NORETURN raise_with(SabfState *S, Value details, ErrorKind kind
 // Raises a CommandError or TimeoutError whose details are what the command did: e.out and e.err
 // (what it printed, possibly cut short), e.code (nil if it didn't finish) and e.cmd. The child must
 // already be stopped (abandon()).
-static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, const size_t used[2], Value code,
-                                        ErrorKind kind, int line, const char *fmt, ...) SABF_PRINTF(8, 9);
-static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, const size_t used[2], Value code,
-                                        ErrorKind kind, int line, const char *fmt, ...) {
+static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, bool binary, const size_t used[2],
+                                        Value code, ErrorKind kind, int line, const char *fmt, ...) SABF_PRINTF(9, 10);
+static void SABF_NORETURN command_error(SabfState *S, int base, int nargs, bool binary, const size_t used[2],
+                                        Value code, ErrorKind kind, int line, const char *fmt, ...) {
     char message[ERROR_MAX];  // the arguments may point into the scratch buffer, which run_result() can reuse
     va_list args;
     va_start(args, fmt);
     vsnprintf(message, sizeof(message), fmt, args);
     va_end(args);
-    raise_with(S, run_result(S, base, nargs, used, code, true), kind, line, "%s", message);
+    raise_with(S, run_result(S, base, nargs, binary, used, code, true), kind, line, "%s", message);
 }
 
-static void SABF_NORETURN timed_out(SabfState *S, Child *c, int base, int nargs, const size_t used[2],
+static void SABF_NORETURN timed_out(SabfState *S, Child *c, int base, int nargs, bool binary, const size_t used[2],
                                     const char *cmd, double timeout, int line) {
     abandon(c);
     if (S->deadline != 0) deadline_check(S, line);  // a serve hook's time limit came first
-    command_error(S, base, nargs, used, make_nil(), ERR_TIMEOUT, line, "\"%s\" timed out after %gs", cmd, timeout);
+    command_error(S, base, nargs, binary, used, make_nil(), ERR_TIMEOUT, line,
+                  "\"%s\" timed out after %gs", cmd, timeout);
 }
 
-// run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil, readonly=false).
+// run(*args, check=true, stream=false, input=nil, cwd=nil, env=nil, timeout=nil, readonly=false, binary=false).
 // The keyword slots follow the arguments.
 static Value native_run(SabfState *S, int argc, Value *args, int line) {
     Value *opt = args + argc;
     bool check = opt[OPT_CHECK].type == VAL_NIL || is_truthy(opt[OPT_CHECK]);
-    bool stream = is_truthy(opt[OPT_STREAM]);
+    bool stream = is_truthy(opt[OPT_STREAM]), binary = is_truthy(opt[OPT_BINARY]);
     Value input = opt[OPT_INPUT], cwd = opt[OPT_CWD], env = opt[OPT_ENV], timeout = opt[OPT_TIMEOUT];
     if (input.type != VAL_NIL && input.type != VAL_STRING && input.type != VAL_BYTES)
         sabf_raise(S, ERR_TYPE, line, "run() input must be a string or bytes, not %s", value_type_to_string(input.type));
@@ -584,8 +589,11 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     char program[PATH_MAX];
     int allowed = guard_run(S, arg_text, path_var, cwd_text, program, line);
     size_t used[2] = {0, 0};
-    if (allowed < 0) command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
-    if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S)) return run_result(S, base, nargs, used, make_int(0), false);
+    if (allowed < 0)
+        command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
+                      "Command not found: \"%s\"", cmd);
+    if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S))
+        return run_result(S, base, nargs, binary, used, make_int(0), false);
 
     // argv and envp point into those, from the scratch buffer (owned by S, so nothing leaks).
     scratch_reset(S);
@@ -620,7 +628,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (!ok || c.pid < 0) {
         c.pid = 0;
         abandon(&c);
-        command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't start \"%s\": %s", cmd,
+        command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line, "Can't start \"%s\": %s", cmd,
                       strerror(saved));
     }
 
@@ -629,11 +637,12 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (sp.stage != STAGE_NONE) {
         abandon(&c);
         if (failure[0] == STAGE_EXEC && failure[1] == ENOENT)
-            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Command not found: \"%s\"", cmd);
+            command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
+                          "Command not found: \"%s\"", cmd);
         if (failure[0] == STAGE_CWD)
-            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't run \"%s\" in %s: %s", cmd,
-                          AS_STRING(cwd)->chars, strerror(failure[1]));
-        command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't run \"%s\": %s", cmd,
+            command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
+                          "Can't run \"%s\" in %s: %s", cmd, AS_STRING(cwd)->chars, strerror(failure[1]));
+        command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line, "Can't run \"%s\": %s", cmd,
                       strerror(failure[1]));
     }
 
@@ -655,7 +664,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         if (c.err >= 0) { fds[n].fd = c.err; fds[n].events = POLLIN; which[n++] = 2; }
         int ready = poll(fds, (nfds_t)n, wait_ms(deadline));
         if (ready < 0 && errno != EINTR) break;
-        if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, used, cmd, seconds, line);
+        if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
         for (int i = 0; ready > 0 && i < n; ++i) {
             if (!fds[i].revents) continue;
             if (which[i] == 0) {
@@ -687,11 +696,11 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         if (r < 0 && errno != EINTR) {
             int saved_errno = errno;
             c.pid = 0;  // nothing to wait for or stop
-            command_error(S, base, nargs, used, make_nil(), ERR_COMMAND, line, "Can't get the exit status of \"%s\": %s",
-                          cmd, strerror(saved_errno));
+            command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
+                          "Can't get the exit status of \"%s\": %s", cmd, strerror(saved_errno));
         }
         if (r == 0) {
-            if (now() >= deadline) timed_out(S, &c, base, nargs, used, cmd, seconds, line);
+            if (now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
             struct timespec ts = {0, (long)(pause * 1e9)};
             nanosleep(&ts, NULL);
             if (pause < 0.05) pause *= 2;
@@ -704,13 +713,13 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         char tail[STDERR_SHOWN];
         last_line(AS_STRING(S->stack[base + 3])->chars, used[1], tail, sizeof(tail));
         if (code < 0)
-            command_error(S, base, nargs, used, make_int(code), ERR_COMMAND, line, "\"%s\" was killed by signal %d%s%s",
-                          cmd, -code, tail[0] ? ": " : "", tail);
-        command_error(S, base, nargs, used, make_int(code), ERR_COMMAND, line, "\"%s\" failed with exit code %d%s%s",
-                      cmd, code, tail[0] ? ": " : "", tail);
+            command_error(S, base, nargs, binary, used, make_int(code), ERR_COMMAND, line,
+                          "\"%s\" was killed by signal %d%s%s", cmd, -code, tail[0] ? ": " : "", tail);
+        command_error(S, base, nargs, binary, used, make_int(code), ERR_COMMAND, line,
+                      "\"%s\" failed with exit code %d%s%s", cmd, code, tail[0] ? ": " : "", tail);
     }
 
-    return run_result(S, base, nargs, used, make_int(code), false);
+    return run_result(S, base, nargs, binary, used, make_int(code), false);
 }
 
 // ---- sleep() ----

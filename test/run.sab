@@ -21,6 +21,16 @@ big = "x" * 1000000
 print(len(run("cat", input=big).out))           # 1000000: no deadlock on full pipes
 print(len(run("head", "-c", 5, input=big).out))  # 5: the command can stop reading early
 
+# Output is text (bad UTF-8 replaced); binary=true gives out and err as the bytes the command wrote, also in a
+# CommandError's details
+print(repr(run("printf", "\\377\\000a", binary=true).out))  # b"\xff\x00a"
+print(repr(run("printf", "\\377a").out))  # "�a"
+print(run("cat", input=b"\x00\xff", binary=true).out == b"\x00\xff")  # true
+try:
+    run("sh", "-c", "printf '\\376' >&2; exit 3", binary=true)
+except CommandError as e:
+    print(repr(e.err), repr(e.out), e.code)  # b"\xfe" b"" 3
+
 print(run("pwd", cwd="/").out, end="")          # /
 
 # env is a dict of the environment, and commands get its current contents.

@@ -38,6 +38,15 @@ c = args.parse(nil, [args.positional("n", default=3), args.option("k", default=0
                argv=["-5", "--k", "-1", "-"])
 print(c.n, c.k, c.file)  # -5 -1 -
 print(args.parse(nil, [args.option("size", default=0)], argv=["--size", "1MiB"]).size)  # 1048576
+
+# A value can be attached as -p=22 (one "=" goes, as in argparse) or -p-x; text that looks like an option goes
+# attached, since a separate word that looks like one is refused (args_value_error.sab)
+o = [args.option("port", "-p", default=0), args.option("name", "-n"), args.flag("verbose", "-v")]
+e = args.parse(nil, o, argv=["-p=22", "-vn==x"])
+print(e.port, e.name, e.verbose)  # 22 =x true
+e = args.parse(nil, o, argv=["-n-v", "--name=--verbose"])
+print(e.name, e.verbose)  # --verbose false
+print(repr(args.parse(nil, o, argv=["-n="]).name))  # ""
 print(args.parse(nil, [args.option("n", default=0)], argv=["--n=1e3"]).n)  # 1000
 
 # Numeric choices, required options
