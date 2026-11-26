@@ -61,6 +61,7 @@ HTTP/1.1 200 OK | X-N: 14 | Content-Length: 0
 (closed)
 TCP
 HTTP/1.1 200 OK | X-N: 15 | Content-Length: 0 | Connection: close
+a request trickling in is dropped after 10 s: True
 graceful stop: a request in flight finishes, idle connections close
 HTTP/1.1 200 OK | X-N: 16 | Content-Length: 0
 idle connection closed: True

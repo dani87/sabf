@@ -1,7 +1,7 @@
 # The client for test/serve_raw.sab: raw HTTP to serve.auth() on a unix socket and a TCP port, then a
 # graceful stop with a request in flight. Prints one line per response: the status line and the headers
 # that matter. Arguments: socket path, TCP port, the server's pid.
-import os, signal, socket, sys, time
+import os, signal, socket, sys, threading, time
 
 sock_path, port, server = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 
@@ -82,6 +82,25 @@ def one(data, n=1, head_only=False):
     print("  closed after" if c.closed() else "  kept open")
     c.s.close()
 
+dropped = []
+def trickle():  # one header line a second: the request must still be complete 10 s after it began
+    c = Sock(connect())
+    start = time.time()
+    c.send(b"GET /n HTTP/1.1\r\nHost: a\r\n")
+    c.s.settimeout(1)
+    while time.time() - start < 20:
+        try:
+            if c.s.recv(1) == b"":
+                break
+        except socket.timeout:
+            c.send(b"X-A: b\r\n")
+        except OSError:
+            break
+    dropped.append(time.time() - start)
+    c.s.close()
+trickler = threading.Thread(target=trickle)
+trickler.start()
+
 print("keep-alive: two requests, one connection")
 c = Sock(connect())
 c.send(b"GET /n HTTP/1.1\r\nHost: a\r\n\r\n")
@@ -142,6 +161,8 @@ t.sendall(b"GET /n HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
 print(Sock(t).response())
 t.close()
 
+trickler.join()
+print("a request trickling in is dropped after 10 s:", 9.5 < dropped[0] < 13)
 print("graceful stop: a request in flight finishes, idle connections close")
 idle = Sock(connect())
 idle.send(b"GET /n HTTP/1.1\r\n\r\n")

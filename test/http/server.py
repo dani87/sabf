@@ -30,6 +30,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def handle_any(self):
         url = urllib.parse.urlsplit(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
+        if path == "/early":  # answers before taking the body, then closes: the client's sending fails
+            self.send(307, b"", [("Location", "/status/200"), ("Connection", "close")])
+            self.close_connection = True
+            return
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         if path.startswith("/echo"):

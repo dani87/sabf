@@ -12,6 +12,9 @@ def get(path, headers=nil):
 # what the hook sees: the request line, or the proxy's X-Forwarded-* / X-Original-* headers
 get("/info/a/./b/../c//d?x=1&x=2&y=a+b&z&%41=%e2%82%ac")
 get("/info", {"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/info/app/%2E%2E/admin/?q=1", "X-Forwarded-Host": "example.com", "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9, 10.1.2.3"})
+# an absolute-form URI: the path starts at the first slash after the authority, even an empty one
+get("/info", {"X-Forwarded-Uri": "http:///info/admin/x"})
+get("/info", {"X-Forwarded-Uri": "https://example.com/info/b"})
 get("/info", {"X-Original-Method": "PUT", "X-Original-URI": "/info/orig", "X-Real-IP": "2001:db8::1", "Cookie": "a=1"})
 get("/info", {"X-Forwarded-For": "not-an-ip"})
 show(http.post("http://auth/info", unix=sock, check=false, data=b"\x00body"))
