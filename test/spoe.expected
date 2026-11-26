@@ -84,5 +84,5 @@ serve.spoe: closing a connection from HAProxy: HAProxy's max-frame-size is below
 serve.spoe: closing a connection from HAProxy: frame too big (status 3)
 serve.spoe: closing a connection from HAProxy: frame too big (status 3)
 serve.spoe: closing a connection from HAProxy: invalid NOTIFY frame (status 4)
-serve.spoe: HAProxy closed a connection: timeout (status 2)
+serve.spoe: HAProxy closed a connection: time\x1bout (status 2)
 serve.spoe: message timeout: TimeoutError: the serve.spoe() hook ran past its time limit (300ms) on line 31 (error set)

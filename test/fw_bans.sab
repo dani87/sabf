@@ -28,6 +28,20 @@ print(fw.ban("inet filter", "nets", "10.0.0.1", timeout=90s))  # true
 print(bans("banned"))  # [[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
 print(bans("nets"))  # [[10.0.0.1, 90, true], [198.51.100.0/24, 600, true]]
 
+# under --dry-run, each answers what the real call would: false for a ban of an element that's there
+dry = run("mktemp").out.strip()
+fs.write(dry, """
+print(fw.ban("filter", "banned", "203.0.113.7"), fw.ban("filter", "banned", "203.0.113.9"))
+print(fw.ban("filter", "nets", "198.51.100.0/24"), fw.ban("filter", "nets", "10.0.0.1"), fw.ban("filter", "nets", "10.0.0.2"))
+print(fw.unban("filter", "banned", "203.0.113.7"), fw.unban("filter", "banned", "203.0.113.9"), fw.unban("filter", "nets", "198.51.100.0/25"))
+""")
+print(run("./sabf", "--dry-run", dry).out, end="")
+# false true
+# false false true
+# true false false
+run("rm", dry)
+print(bans("banned"))  # unchanged: [[203.0.113.7, 3600, true], [203.0.113.8, 7200, true]]
+
 check(lambda: fw.ban("filter", "nets", "198.51.100.128/25"))  # ValueError: overlaps
 check(lambda: fw.ban("filter", "banned", "10.0.0.0/8"))  # ValueError: not an interval set
 check(lambda: fw.ban("filter", "banned", "2001:db8::1"))  # ValueError: not an IPv4 address

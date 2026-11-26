@@ -50,6 +50,8 @@
 #define NL_ACK_TLVS  0x200  // in an error message: extended ack attributes follow
 #define NL_ERROR     2
 #define NL_DONE      3
+#define NL_DUMP_INTR 0x10  // in a dump's messages: the ruleset changed while it was read
+#define DUMP_TRIES   5     // reads of an interrupted dump before request() gives up
 #define NL_NESTED    0x8000
 #define NL_HDR       16     // struct nlmsghdr
 #define NFGEN_HDR    4      // struct nfgenmsg
@@ -121,7 +123,8 @@ enum { CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE };
 
 #define MARK_TEXT "managed by sabf"  // the comment SABF puts on its tables
 #define NAME_MAX_ 128
-#define TEXT_MAX 128                 // comments and log prefixes
+#define TEXT_MAX 128                 // comments
+#define LOG_PREFIX_MAX 127           // log prefixes: the kernel refuses 128 (NF_LOG_PREFIXLEN with its NUL)
 #define ELEMS_PER_MSG 1000
 
 // ---- data types and fields ----
@@ -347,6 +350,7 @@ struct Fw {
     char  *buf;    size_t len, cap;  // the netlink batch
     size_t last_msg;                 // offset of the last message begun
     uint8_t *rbuf;                   // replies (RBUF bytes)
+    uint8_t *dump;   size_t dump_len, dump_cap;  // request(): a dump's messages, until the whole dump is in
     int    fd;                       // the netlink socket, -1 when closed
     bool   no_netlink;               // the last nl_open() found no nfnetlink (QEMU, gVisor, no module)
     uint32_t seq;
@@ -436,6 +440,7 @@ void fw_free(SabfState *S) {
     free(F->msgs);
     free(F->buf);
     free(F->rbuf);
+    free(F->dump);
     free(F->snap);
     free(F->snames);
     free_pool(F);
@@ -569,11 +574,11 @@ static ObjString *name_arg(Ctx *C, Value v, const char *what) {
     return s;
 }
 
-// A comment or log prefix: printable, no quotes or backslashes, at most TEXT_MAX bytes
-static ObjString *text_arg(Ctx *C, Value v, const char *what) {
+// A comment or log prefix: printable, no quotes or backslashes, at most max bytes
+static ObjString *text_arg(Ctx *C, Value v, const char *what, int max) {
     if (v.type != VAL_STRING) fail(C, ERR_TYPE, "%s must be a string, not %s", what, value_type_to_string(v.type));
     ObjString *s = AS_STRING(v);
-    if (s->len > TEXT_MAX) fail(C, ERR_VALUE, "%s is longer than %d bytes", what, TEXT_MAX);
+    if (s->len > (size_t)max) fail(C, ERR_VALUE, "%s is longer than %d bytes", what, max);
     for (size_t i = 0; i < s->len; ++i) {
         unsigned char c = (unsigned char)s->chars[i];
         if (c < 32 || c == 127 || c == '"' || c == '\\')
@@ -1162,7 +1167,9 @@ static void compile_nat(Ctx *C, Value d, bool snat) {
     }
 }
 
-// Reject codes: inet tables use icmpx (type 2), ip icmp and ip6 icmpv6 (type 0); port-unreachable is the default
+// Reject codes: plain names are icmpx (type 2) in inet tables, icmp / icmpv6 (type 0) in ip / ip6 ones; "icmp X"
+// and "icmpv6 X" name type 0 codes in any table (in inet the rule matches that family first, as nft adds it).
+// The Stmt keeps type 0's family in len. port-unreachable is the default.
 static const Sym icmpx_codes[] = {{"no-route", 0}, {"port-unreachable", 1}, {"host-unreachable", 2},
                                   {"admin-prohibited", 3}, {NULL, 0}};
 static const Sym icmp_codes[] = {{"net-unreachable", 0}, {"host-unreachable", 1}, {"prot-unreachable", 2},
@@ -1171,20 +1178,42 @@ static const Sym icmp_codes[] = {{"net-unreachable", 0}, {"host-unreachable", 1}
 static const Sym icmp6_codes[] = {{"no-route", 0}, {"admin-prohibited", 1}, {"addr-unreachable", 3},
                                   {"port-unreachable", 4}, {"policy-fail", 5}, {"reject-route", 6}, {NULL, 0}};
 
-static const Sym *reject_codes(int family, int type) {
+static const Sym *reject_codes(int type, int family) {  // family: type 0's
     return type == 2 ? icmpx_codes : family == FAM_IP6 ? icmp6_codes : icmp_codes;
 }
 
+static const char *reject_kind(int type, int family) {
+    return type == 2 ? "icmpx" : family == FAM_IP6 ? "icmpv6" : "icmp";
+}
+
 static void compile_reject(Ctx *C, Value v) {
-    int type = C->family == FAM_INET ? 2 : 0;
-    const Sym *codes = reject_codes(C->family, type);
+    int type = C->family == FAM_INET ? 2 : 0, family = C->family == FAM_INET ? 0 : C->family;
+    const char *s = v.type == VAL_STRING ? AS_STRING(v)->chars : NULL;
+    if (s && (strncmp(s, "icmp ", 5) == 0 || strncmp(s, "icmpv6 ", 7) == 0)) {
+        type = 0;
+        family = s[4] == ' ' ? FAM_IP : FAM_IP6;
+        need_nfproto(C, family, family == FAM_IP ? "reject with icmp" : "reject with icmpv6");
+        s += family == FAM_IP ? 5 : 7;
+        const Sym *named = sym_by_name(reject_codes(type, family), s);
+        if (!named) {
+            char names[160] = "";
+            for (const Sym *c = reject_codes(type, family); c->name; ++c)
+                snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", names[0] ? ", " : "", c->name);
+            fail(C, ERR_VALUE, "reject with %s takes a code (%s)", reject_kind(type, family), names);
+        }
+        Stmt *st = new_stmt(C, S_REJECT);
+        st->num = type;
+        st->num2 = (int32_t)named->value;
+        st->len = (uint8_t)family;
+        C->verdict = true;
+        return;
+    }
+    const Sym *codes = reject_codes(type, family);
     int code = (int)sym_by_name(codes, "port-unreachable")->value;
-    const Sym *named = v.type == VAL_STRING ? sym_by_name(codes, AS_STRING(v)->chars) : NULL;
+    const Sym *named = s ? sym_by_name(codes, s) : NULL;
     // outside a table (fw.raw, fw.chain) the family isn't known yet: any family's name will do for now
-    if (!named && C->table < 0 && v.type == VAL_STRING &&
-        (sym_by_name(icmp_codes, AS_STRING(v)->chars) || sym_by_name(icmp6_codes, AS_STRING(v)->chars)))
-        named = codes;
-    if (v.type == VAL_STRING && strcmp(AS_STRING(v)->chars, "tcp reset") == 0) {
+    if (!named && C->table < 0 && s && (sym_by_name(icmp_codes, s) || sym_by_name(icmp6_codes, s))) named = codes;
+    if (s && strcmp(s, "tcp reset") == 0) {
         // like nft, add the tcp match it needs; nft lists it in inet tables only
         bool had = C->l4 == 6;
         need_l4(C, 6, "reject with tcp reset");
@@ -1197,12 +1226,14 @@ static void compile_reject(Ctx *C, Value v) {
         char names[160] = "";
         for (const Sym *c = codes; c->name; ++c)
             snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", c == codes ? "" : ", ", c->name);
-        fail(C, ERR_VALUE, "reject takes true, \"tcp reset\" or an %s code (%s)",
-             type == 2 ? "icmpx" : C->family == FAM_IP6 ? "icmpv6" : "icmp", names);
+        fail(C, ERR_VALUE, "reject takes true, \"tcp reset\", an %s code (%s) or %s", reject_kind(type, family), names,
+             C->family == FAM_IP ? "\"icmp <code>\"" : C->family == FAM_IP6 ? "\"icmpv6 <code>\""
+                                                     : "\"icmp <code>\" / \"icmpv6 <code>\"");
     }
     Stmt *st = new_stmt(C, S_REJECT);
     st->num = type;
     st->num2 = code;
+    st->len = (uint8_t)family;
     C->verdict = true;
 }
 
@@ -1244,7 +1275,7 @@ static void compile_expr(Ctx *C, Value e) {
     Value key = undef(), v = undef();
     for (int i = 0; i < dict->used; ++i) {
         if (dict->entries[i].key.type == VAL_UNDEF || is_key(dict->entries[i].key, "port") ||
-            is_key(dict->entries[i].key, "level"))
+            is_key(dict->entries[i].key, "level") || is_key(dict->entries[i].key, "group"))
             continue;
         key = dict->entries[i].key;
         v = dict->entries[i].value;
@@ -1276,7 +1307,7 @@ static void compile_expr(Ctx *C, Value e) {
         need_nat_chain(C, "masquerade", 0x10);
         new_stmt(C, S_MASQ);
     } else if (strcmp(k, "log") == 0) {
-        ObjString *prefix = is_true(v) ? NULL : text_arg(C, v, "log prefix");
+        ObjString *prefix = is_true(v) ? NULL : text_arg(C, v, "log prefix", LOG_PREFIX_MAX);
         Stmt *st = new_stmt(C, S_LOG);
         st->num = 4;
         st->num2 = -1;
@@ -1327,10 +1358,12 @@ static void merge_ranges(Fw *F, Rule *r) {
 static void hide_deps(Fw *F, const Rule *r, int family) {
     for (int i = r->first; i < r->first + r->count; ++i) {
         const Stmt *st = &F->stmts[i];
-        // so does "reject with tcp reset" in an ip or ip6 table (not in inet)
+        // so does "reject with tcp reset" in an ip or ip6 table (not in inet), and in inet the family match
+        // before "reject with icmp(v6) ..."
         bool reset = st->kind == S_REJECT && st->num == 1 && family != FAM_INET;
-        if (st->kind != S_MATCH && !reset && !(st->kind == S_UNKNOWN && st->field >= 0)) continue;
-        int dep = reset ? D_TCP : fields[st->field].dep;
+        bool icmp = st->kind == S_REJECT && st->num == 0 && family == FAM_INET;
+        if (st->kind != S_MATCH && !reset && !icmp && !(st->kind == S_UNKNOWN && st->field >= 0)) continue;
+        int dep = reset ? D_TCP : icmp ? (st->len == FAM_IP6 ? D_IP6 : D_IP4) : fields[st->field].dep;
         int nf = dep == D_IP4 || dep == D_ICMP ? FAM_IP : dep == D_IP6 || dep == D_ICMP6 ? FAM_IP6 : 0;
         int l4 = dep == D_TCP ? 6 : dep == D_UDP ? 17 : dep == D_ICMP ? 1 : dep == D_ICMP6 ? 58 : -1;
         if (family != FAM_INET) nf = 0;
@@ -1362,7 +1395,7 @@ static void compile_rule(Ctx *C, Value rule) {
     F->rules[r].first = F->nstmts;
     F->rules[r].chain = C->chain;
     if (comment.type != VAL_UNDEF && comment.type != VAL_NIL) {
-        ObjString *c = text_arg(C, comment, "comment");
+        ObjString *c = text_arg(C, comment, "comment", TEXT_MAX);
         F->rules[r].comment = c->chars;
         F->rules[r].comment_len = c->len;
     }
@@ -1708,12 +1741,11 @@ static void out_stmt(SabfState *S, const Fw *F, const Stmt *st, int family) {
         if (st->num2 >= 0) outf(S, " group %d", (int)st->num2);
         break;
     case S_REJECT: {
-        const Sym *codes = reject_codes(family, st->num);
-        const char *name = sym_name(codes, (uint32_t)st->num2);
+        const char *name = sym_name(reject_codes(st->num, st->len), (uint32_t)st->num2), *kind = reject_kind(st->num, st->len);
         if (st->num == 1) out(S, "reject with tcp reset");
         else if (name && strcmp(name, "port-unreachable") == 0 && (st->num == 2) == (family == FAM_INET)) out(S, "reject");
-        else if (name) outf(S, "reject with %s %s", st->num == 2 ? "icmpx" : family == FAM_IP6 ? "icmpv6" : "icmp", name);
-        else outf(S, "reject with %s %d", st->num == 2 ? "icmpx" : family == FAM_IP6 ? "icmpv6" : "icmp", st->num2);
+        else if (name) outf(S, "reject with %s %s", kind, name);
+        else outf(S, "reject with %s %d", kind, st->num2);
         break;
     }
     case S_NAT: {
@@ -1749,10 +1781,10 @@ static void out_rule(SabfState *S, const Fw *F, const Rule *r, int family) {
 static void out_priority(SabfState *S, const Chain *ch) {
     int best = -1, dist = 11;
     for (int i = 0; i < 6; ++i) {
-        int d = ch->priority - prios[i].value;
-        if ((prios[i].hooks & (1u << ch->hook)) && abs(d) < dist) {
+        long long d = (long long)ch->priority - prios[i].value;  // a priority near INT_MIN overflows an int
+        if ((prios[i].hooks & (1u << ch->hook)) && d > -dist && d < dist) {
             best = i;
-            dist = abs(d);
+            dist = (int)(d < 0 ? -d : d);
         }
     }
     if (best < 0) {
@@ -2340,32 +2372,62 @@ static const uint8_t *find_attr(const uint8_t *p, size_t len, int type, size_t *
 static void request(Ctx *C, int type, int flags, int family, const char *table, const char *set,
                     void (*fn)(Ctx *, const uint8_t *, size_t)) {
     Fw *F = C->F;
-    F->len = 0;
-    F->nmsgs = 0;
-    size_t m = msg_begin(C, type, flags, family, M_BEGIN, 0);
-    if (table) attr_str(C, 1, table, strlen(table));  // CHAIN_TABLE, RULE_TABLE, SET_TABLE, ELEMS_TABLE
-    if (set) attr_str(C, ELEMS_SET, set, strlen(set));
-    msg_end(C, m);
-    uint32_t seq = F->seq;
-    nl_send(C);
-    for (;;) {
-        size_t n = nl_recv(C);
-        for (size_t off = 0; off + NL_HDR <= n;) {
-            const uint8_t *p = F->rbuf + off;
-            uint32_t len = get_u32(p);
-            uint16_t t = get_u16(p + 4);
-            if (len < NL_HDR || off + len > n) break;
-            off += (len + 3u) & ~3u;
-            if (get_u32(p + 8) != seq) continue;
-            if (t == NL_DONE) return;
-            if (t == NL_ERROR) {
-                int err = (int)get_u32(p + NL_HDR);
-                if (err) kernel_fail(C, -err, "reading the firewall", NULL);
-                return;
+    bool dump = (flags & NL_DUMP) == NL_DUMP;
+    // A dump the kernel marks as interrupted (the ruleset changed while it was read) is read again, so its
+    // messages are kept until a whole dump came in unmarked, and only then go to fn
+    for (int tries = 0;; ++tries) {
+        if (tries == DUMP_TRIES)
+            fail(C, ERR_OS, "the ruleset changed while it was read, %d times in a row", DUMP_TRIES);
+        F->len = 0;
+        F->nmsgs = 0;
+        size_t m = msg_begin(C, type, flags, family, M_BEGIN, 0);
+        if (table) attr_str(C, 1, table, strlen(table));  // CHAIN_TABLE, RULE_TABLE, SET_TABLE, ELEMS_TABLE
+        if (set) attr_str(C, ELEMS_SET, set, strlen(set));
+        msg_end(C, m);
+        uint32_t seq = F->seq;
+        nl_send(C);
+        bool interrupted = false;
+        F->dump_len = 0;
+        for (bool done = false; !done;) {
+            size_t n = nl_recv(C);
+            for (size_t off = 0; off + NL_HDR <= n && !done;) {
+                const uint8_t *p = F->rbuf + off;
+                uint32_t len = get_u32(p);
+                uint16_t t = get_u16(p + 4);
+                if (len < NL_HDR || off + len > n) break;
+                off += (len + 3u) & ~3u;
+                if (get_u32(p + 8) != seq) continue;
+                if (get_u16(p + 6) & NL_DUMP_INTR) interrupted = true;
+                if (t == NL_DONE || t == NL_ERROR) {  // a dump that failed partway says so in DONE
+                    int err = len >= NL_HDR + 4 ? (int)get_u32(p + NL_HDR) : 0;
+                    if (err < 0) kernel_fail(C, -err, "reading the firewall", NULL);
+                    done = true;
+                    continue;
+                }
+                if (!dump) {
+                    fn(C, p, len);
+                    return;
+                }
+                if (F->dump_cap - F->dump_len < len) {
+                    size_t cap = F->dump_cap ? F->dump_cap : RBUF;
+                    while (cap - F->dump_len < len) cap *= 2;
+                    uint8_t *q = realloc(F->dump, cap);
+                    if (!q) out_of_memory(C);
+                    F->dump = q;
+                    F->dump_cap = cap;
+                }
+                memcpy(F->dump + F->dump_len, p, len);
+                F->dump_len += (len + 3u) & ~3u;
             }
-            fn(C, p, len);
-            if (!(flags & NL_DUMP)) return;
         }
+        if (!dump) return;
+        if (!interrupted) break;
+    }
+    for (size_t off = 0; off < F->dump_len;) {  // (no fn makes a request of its own)
+        const uint8_t *p = F->dump + off;
+        uint32_t len = get_u32(p);
+        off += (len + 3u) & ~3u;
+        fn(C, p, len);
     }
 }
 
@@ -2664,6 +2726,7 @@ typedef struct {
     int     last;         // the field a cmp just used, still in its register (older nft: >= a, <= b on one load)
     int     family;
     char    pending[40];  // field -2: a load fw can't name ("@nh,8,8"); it and what uses it become one unknown
+    int     tiles[8], ntiles;  // field -2 from nft merging adjacent matches: the fields it splits into
 } Dec;
 
 // An expression fw can't represent, named after it and the load it works on ("tcp dport lookup")
@@ -2678,6 +2741,7 @@ static Stmt *dec_unknown(Ctx *C, Dec *D, const char *name) {
     st->text_len = strlen(buf);
     st->field = (int8_t)(D->field >= 0 ? D->field : -1);  // so hide_deps sees what it depends on
     D->field = -1;
+    D->ntiles = 0;
     D->masked = D->swapped = false;
     return st;
 }
@@ -2688,7 +2752,8 @@ static int field_of(int kind, uint32_t code) {
     return -1;
 }
 
-// The payload field at base / offset (len bytes, fewer for an address prefix), as the rule's context says
+// The payload field at base / offset (len bytes, fewer for an address prefix), as the rule's context says;
+// never one of a protocol the rule doesn't match (ip6 saddr for a 2-byte load at 8 in an ip table)
 static int payload_field(const Dec *D, uint32_t base, uint32_t off, uint32_t len) {
     int best = -1, score = -1;
     for (int i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])); ++i) {
@@ -2701,12 +2766,35 @@ static int payload_field(const Dec *D, uint32_t base, uint32_t off, uint32_t len
         int l4 = d == D_TCP ? 6 : d == D_UDP ? 17 : d == D_ICMP ? 1 : d == D_ICMP6 ? 58 : -1;
         bool ok = (!nf || D->nfproto == nf) && (l4 < 0 || D->l4 == l4);
         int sc = ok ? (d ? 2 : 1) : 0;
-        if (sc > score) {
+        if (sc > score && sc > 0) {
             best = i;
             score = sc;
         }
     }
     return best;
+}
+
+// nft merges adjacent matches into one load ("tcp sport 80 tcp dport 81" loads 4 bytes, "icmp type 8 icmp code
+// 0" 2): the fields of what the rule matched (tcp, udp, icmp, icmpv6, ip, ip6) that tile the load exactly, or
+// 0. Fields that depend on nothing (th sport) don't count: nft doesn't split those either.
+static int payload_tiles(const Dec *D, uint32_t base, uint32_t off, uint32_t len, int *out, int max) {
+    int n = 0;
+    for (uint32_t at = off; at < off + len;) {
+        int found = -1;
+        for (int i = 0; i < NFIELDS && found < 0; ++i) {
+            const Field *f = &fields[i];
+            int d = f->dep;
+            int nf = d == D_IP4 || d == D_ICMP ? FAM_IP : d == D_IP6 || d == D_ICMP6 ? FAM_IP6 : 0;
+            int l4 = d == D_TCP ? 6 : d == D_UDP ? 17 : d == D_ICMP ? 1 : d == D_ICMP6 ? 58 : -1;
+            if (f->kind == K_PAYLOAD && f->code == base && f->offset == at && f->len <= off + len - at && d != D_NONE &&
+                (!nf || D->nfproto == nf) && (l4 < 0 || D->l4 == l4))
+                found = i;
+        }
+        if (found < 0 || n == max) return 0;
+        out[n++] = found;
+        at += fields[found].len;
+    }
+    return n >= 2 ? n : 0;
 }
 
 // The prefix length if mask is that many leading ones, else -1
@@ -2719,6 +2807,20 @@ static int mask_prefix(const uint8_t *mask, int len) {
 }
 
 static void dec_cmp(Ctx *C, Dec *D, int op, const uint8_t *v, size_t vlen) {
+    if (D->field == -2 && D->ntiles && op == CMP_EQ && !D->swapped && vlen == (size_t)D->len) {  // a merged load
+        for (int i = 0, at = 0; i < D->ntiles; at += fields[D->tiles[i]].len, ++i) {
+            Stmt *st = new_stmt(C, S_MATCH);
+            st->field = (int8_t)D->tiles[i];
+            st->op = CMP_EQ;
+            st->form = F_VALUE;
+            memcpy(st->a, v + at, fields[D->tiles[i]].len);
+            if (fields[D->tiles[i]].type == T_PROTO) D->l4 = st->a[0];
+        }
+        D->field = -1;
+        D->ntiles = 0;
+        D->last = -1;
+        return;
+    }
     if (D->field == -1 && D->last >= 0) {
         D->field = D->last;
         D->len = fields[D->last].len;
@@ -2800,15 +2902,20 @@ static void dec_expr(Ctx *C, Dec *D, const char *name, const uint8_t *p, size_t 
         if (D->field != -1) dec_unknown(C, D, "load");
         if (find_attr(p, len, 5, &n1) || !a1 || !a2 || !a3 || !a4) {  // payload writes aren't supported
             dec_unknown(C, D, "payload");
-        } else if (fi < 0) {  // nft's raw syntax: @base,offset,length in bits
-            static const char *const bases[] = {"ll", "nh", "th", "ih"};
-            uint32_t base = be32(a2, n2);
-            snprintf(D->pending, sizeof(D->pending), "@%s,%u,%u", base < 4 ? bases[base] : "?",
-                     (unsigned)be32(a3, n3) * 8, (unsigned)be32(a4, n4) * 8);
-            D->field = -2;
         } else {
-            D->field = fi;
-            D->len = (int)be32(a4, n4);
+            uint32_t base = be32(a2, n2), off = be32(a3, n3), plen = be32(a4, n4);
+            // a load nft merged from matches of the rule's protocol splits (if a cmp eq is all that uses it),
+            // also where a field that depends on nothing has its size (icmp type and code as th sport)
+            D->ntiles = fi < 0 || fields[fi].dep == D_NONE ? payload_tiles(D, base, off, plen, D->tiles, 8) : 0;
+            if (fi < 0 || D->ntiles) {  // nft's raw syntax: @base,offset,length in bits
+                static const char *const bases[] = {"ll", "nh", "th", "ih"};
+                snprintf(D->pending, sizeof(D->pending), "@%s,%u,%u", base < 4 ? bases[base] : "?", (unsigned)off * 8,
+                         (unsigned)plen * 8);
+                D->field = -2;
+            } else {
+                D->field = fi;
+            }
+            D->len = (int)plen;
         }
     } else if (strcmp(name, "bitwise") == 0) {
         size_t ml, xl;
@@ -2818,7 +2925,7 @@ static void dec_expr(Ctx *C, Dec *D, const char *name, const uint8_t *p, size_t 
         size_t opl;
         const uint8_t *op = find_attr(p, len, 6, &opl);
         if (D->field == -2) {
-            // stays with the pending load
+            D->ntiles = 0;  // stays with the pending load
         } else if (D->field < 0 || !m || ml > 16 || (x && (xl > 16 || memcmp(x, zero, xl) != 0)) || (op && be32(op, opl) != 0)) {
             dec_unknown(C, D, "bitwise");
         } else {
@@ -2905,9 +3012,20 @@ static void dec_expr(Ctx *C, Dec *D, const char *name, const uint8_t *p, size_t 
         st->num2 = a1 ? (int32_t)(a1[0] << 8 | a1[1]) : -1;
         if (a2) st->text = keep_str(C, a2, n2, &st->text_len);
     } else if (strcmp(name, "reject") == 0 && a1) {
+        // type 0's codes are the family's the rule matched; icmpx (2) only in inet; codes fw has no name for
+        // aren't supported (a dict couldn't say them)
+        uint32_t type = be32(a1, n1);
+        int code = a2 && n2 ? a2[0] : 0;
+        bool ok = type == 1 || (type == 2 && D->family == FAM_INET && sym_name(icmpx_codes, (uint32_t)code)) ||
+                  (type == 0 && D->nfproto && sym_name(reject_codes(0, D->nfproto), (uint32_t)code));
+        if (!ok) {
+            dec_unknown(C, D, "reject");
+            return;
+        }
         Stmt *st = new_stmt(C, S_REJECT);
-        st->num = (int32_t)be32(a1, n1);
-        st->num2 = a2 && n2 ? a2[0] : 0;
+        st->num = (int32_t)type;
+        st->num2 = type == 1 ? 0 : code;
+        st->len = (uint8_t)(type == 0 ? D->nfproto : 0);
     } else if (strcmp(name, "nat") == 0 && a1 && a2 && a3) {
         size_t n5, n6, n7;
         const uint8_t *pmin = find_attr(p, len, 5, &n5), *pmax = find_attr(p, len, 6, &n6), *fl = find_attr(p, len, 7, &n7);
@@ -3195,8 +3313,9 @@ static uint32_t read_live(Ctx *C, int nwant, const Opts *o, bool decode_removed)
             if (!l->ours && !o->ruleset && !o->takeover)
                 fail(C, ERR_VALUE, "table %s %s exists and wasn't made by SABF; pass takeover=true to replace it",
                      family_name(t->family), l->name);
-            read_table(C, j);
+            read_table(C, j);  // may move F->tables, so t is stale from here; the name matches one live table only
             F->tables[i].twin = F->ntables - 1;
+            break;
         }
     }
     for (int j = 0; j < F->nlive; ++j) {
@@ -4347,10 +4466,18 @@ static void push_stmt(SabfState *S, const Fw *F, const Table *t, const Stmt *st,
         }
         break;
     case S_REJECT: {
-        const char *name = sym_name(reject_codes(t->family, st->num), (uint32_t)st->num2);
-        if (st->num == 1) push_text(S, "tcp reset", 9);
-        else if (name && strcmp(name, "port-unreachable") != 0) push_text(S, name, strlen(name));
-        else push(S, make_bool(1));
+        const char *name = sym_name(reject_codes(st->num, st->len), (uint32_t)st->num2);
+        char text[40];
+        if (st->num == 1) {
+            push_text(S, "tcp reset", 9);
+        } else if (st->num == 0 && t->family == FAM_INET) {  // plain names are icmpx there
+            snprintf(text, sizeof(text), "%s %s", reject_kind(st->num, st->len), name ? name : "?");
+            push_text(S, text, strlen(text));
+        } else if (name && strcmp(name, "port-unreachable") != 0) {
+            push_text(S, name, strlen(name));
+        } else {
+            push(S, make_bool(1));
+        }
         put_top(S, d, "reject");
         break;
     }
@@ -4648,9 +4775,18 @@ static Value change_ban(SabfState *S, int argc, Value *args, int line, bool ban)
     memset(&e, 0, sizeof(e));
     memcpy(e.a, v.a, 16);
     memcpy(e.b, v.form == F_VALUE ? v.a : v.b, 16);
-    if (dry_run_skip(S)) {
+    if (S->guard.dry_run) {  // says what the real call would: fw.ban false if elem is there, fw.unban false if it isn't
+        F->cur = si;
+        F->sets[si].first = F->nelems;
+        request(&C, MSG_GETSETELEM, NL_DUMP, family, table, F->sets[si].kname, take_elems);
+        finish_set(F, si);
+        const FwSet *set = &F->sets[si];
+        bool there = false;
+        for (int i = set->first; i < set->first + set->count && !there; ++i)
+            there = memcmp(F->elems[i].a, e.a, (size_t)set->len) == 0 && memcmp(F->elems[i].b, e.b, (size_t)set->len) == 0;
+        dry_run_skip(S);
         close_socket(F);
-        return make_bool(1);
+        return make_bool(ban != there);
     }
     bool done;
     if (ban) {

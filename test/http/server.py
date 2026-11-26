@@ -100,6 +100,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/garbage":
             self.wfile.write(b"hello there\r\n\r\n")
             self.close_connection = True
+        elif path == "/zero":  # a status below 100
+            self.wfile.write(b"HTTP/1.1 000 Zero\r\nContent-Length: 0\r\n\r\n")
+            self.close_connection = True
+        elif path == "/esc-reason":  # a reason with a terminal escape sequence
+            self.wfile.write(b"HTTP/1.1 503 Down\x1b[31m red\x7f\r\nContent-Length: 0\r\n\r\n")
         else:
             self.send(404, b"not found\n")
 

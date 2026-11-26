@@ -270,7 +270,7 @@ if part == "dict":
     show(t)
     show(t)
     t = session()
-    t.sendall(frame(2, text("status-code") + typed(UINT32, 2) + text("message") + typed(STR, "timeout")))
+    t.sendall(frame(2, text("status-code") + typed(UINT32, 2) + text("message") + typed(STR, "time\x1bout")))  # its control character is escaped in the log
     show(t)
     show(t)
 

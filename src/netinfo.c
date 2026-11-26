@@ -25,6 +25,7 @@
 // From the kernel's uapi headers (linux/neighbour.h, linux/inet_diag.h), which musl builds lack
 #define NTF_ROUTER_   0x80
 #define TCP_STATE_BITS 0xffe  // TCP_ESTABLISHED (1) to TCP_CLOSING (11), without TCP_NEW_SYN_RECV
+#define UNCONN_BIT (1u << 31)  // "unconn": a UDP socket in TCP_CLOSE (7), which for TCP is "close"
 
 typedef struct {
     int      value;
@@ -79,6 +80,9 @@ static const char *named(const Named *t, int n, int value) {
 // ---- talking to the kernel ----
 
 void nl_fail(SabfState *S, const char *fname, int err, int line) {
+    if (err == NL_KEPT_CHANGING)
+        sabf_raise(S, ERR_OS, line, "%s(): the kernel's table changed while it was read, %d times in a row", fname,
+                   NL_DUMP_TRIES);
     if (err == EPERM || err == EACCES) sabf_raise(S, ERR_PERMISSION, line, "%s(): %s", fname, strerror(err));
     sabf_raise(S, ERR_OS, line, "%s(): %s", fname, strerror(err));
 }
@@ -153,9 +157,65 @@ static ssize_t nl_recv(Nl *nl) {
     }
 }
 
+// A dump the kernel marks as interrupted (the table changed while it was read) is read again, so its
+// messages are collected first and go to fn only once a whole dump came in unmarked
+static int read_dump(Nl *nl, int type, int flags, const uint8_t *body, size_t blen, int want) {
+    for (int tries = 0; tries < NL_DUMP_TRIES; ++tries) {
+        int err = nl_send(nl, type, NL_REQUEST | flags, body, blen);
+        if (err) return err;
+        uint32_t seq = nl->seq;
+        bool interrupted = false, done = false;
+        nl->dumplen = 0;
+        while (!done) {
+            ssize_t n = nl_recv(nl);
+            if (n < 0) return (int)-n;
+            for (size_t off = 0; off + NL_HDR <= (size_t)n && !done;) {
+                const uint8_t *m = nl->buf + off;
+                uint32_t mlen = u32_at(m), mseq = u32_at(m + 8);
+                uint16_t mtype, mflags;
+                memcpy(&mtype, m + 4, 2);
+                memcpy(&mflags, m + 6, 2);
+                if (mlen < NL_HDR || mlen > (size_t)n - off) break;
+                off += (mlen + 3u) & ~3u;
+                if (mseq != seq) continue;
+                if (mflags & NL_DUMP_INTR) interrupted = true;
+                if (mtype == NL_DONE || mtype == NL_ERROR) {  // a dump that failed partway says so in DONE
+                    int32_t e = 0;
+                    if (mlen >= NL_HDR + 4) memcpy(&e, m + NL_HDR, 4);
+                    if (e < 0) return -e;
+                    done = mtype == NL_DONE;
+                } else if (mtype == want) {
+                    if (nl->dumpcap - nl->dumplen < mlen) {
+                        size_t cap = nl->dumpcap ? nl->dumpcap : RECV_BUFFER;
+                        while (cap - nl->dumplen < mlen) cap *= 2;
+                        uint8_t *p = realloc(nl->dump, cap);
+                        if (!p) return ENOMEM;
+                        nl->dump = p;
+                        nl->dumpcap = cap;
+                    }
+                    memcpy(nl->dump + nl->dumplen, m, mlen);
+                    nl->dumplen += (mlen + 3u) & ~3u;
+                }
+            }
+        }
+        if (!interrupted) return 0;
+    }
+    return NL_KEPT_CHANGING;
+}
+
 int nl_request(SabfState *S, Nl *nl, void *ctx, int type, int flags, const uint8_t *body, size_t blen, int want,
                OnMsg fn, int line) {
-    bool dump = (flags & NL_DUMP) == NL_DUMP;
+    if ((flags & NL_DUMP) == NL_DUMP) {
+        int err = read_dump(nl, type, flags, body, blen, want);
+        if (err) return err;
+        for (size_t off = 0; off < nl->dumplen;) {  // (no fn makes a request of its own)
+            const uint8_t *m = nl->dump + off;
+            uint32_t mlen = u32_at(m);
+            off += (mlen + 3u) & ~3u;
+            if (fn) fn(S, nl, ctx, m + NL_HDR, mlen - NL_HDR, line);
+        }
+        return 0;
+    }
     int err = nl_send(nl, type, NL_REQUEST | flags, body, blen);
     if (err) return err;
     uint32_t seq = nl->seq;
@@ -170,17 +230,14 @@ int nl_request(SabfState *S, Nl *nl, void *ctx, int type, int flags, const uint8
             if (mlen < NL_HDR || mlen > (size_t)n - off) break;
             off += (mlen + 3u) & ~3u;
             if (mseq != seq) continue;
-            if (mtype == NL_DONE) return 0;
             if (mtype == NL_ERROR && mlen >= NL_HDR + 4) {
                 int32_t e;
                 memcpy(&e, m + NL_HDR, 4);
-                if (e) return -e;
-                if (!dump) return 0;  // the ack
-                continue;
+                return e ? -e : 0;  // an error, or the ack
             }
             if (mtype != want) continue;
             if (fn) fn(S, nl, ctx, m + NL_HDR, mlen - NL_HDR, line);
-            if (!dump) return 0;
+            return 0;
         }
     }
 }
@@ -709,7 +766,10 @@ static Value body_sockets(SabfState *S, Nl *nl, const Opts *o, int line) {
             if (o->family && o->family != families[f]) continue;
             // inet_diag_req_v2: family protocol ext pad states, then a sockid of zeros
             uint8_t req[56] = {(uint8_t)families[f], (uint8_t)protos[p]};
-            memcpy(req + 4, &o->states, 4);
+            uint32_t states = o->states & TCP_STATE_BITS;  // state 7 is "close" for TCP, "unconn" for UDP
+            if (protos[p] == 17) states = (states & ~(1u << 7)) | (o->states & UNCONN_BIT ? 1u << 7 : 0);
+            if (!states) continue;
+            memcpy(req + 4, &states, 4);
             Opts each = *o;
             each.proto = protos[p];
             int err = nl_request(S, nl, &each, SOCK_DIAG_BY_FAMILY, NL_DUMP, req, sizeof(req), SOCK_DIAG_BY_FAMILY,
@@ -731,7 +791,8 @@ Value nl_with(SabfState *S, const char *fname, int proto, NlBody body, void *ctx
     nl->links = NULL;
     nl->owners = NULL;
     nl->data = NULL;
-    nl->nlinks = nl->lcap = nl->nowners = nl->ocap = nl->dlen = nl->dcap = 0;
+    nl->dump = NULL;
+    nl->nlinks = nl->lcap = nl->nowners = nl->ocap = nl->dlen = nl->dcap = nl->dumplen = nl->dumpcap = 0;
     nl->fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, proto);
     if (nl->fd < 0) {
         int err = errno;
@@ -748,6 +809,7 @@ Value nl_with(SabfState *S, const char *fname, int proto, NlBody body, void *ctx
         free(nl->links);
         free(nl->owners);
         free(nl->data);
+        free(nl->dump);
         free(nl);
         sabf_rethrow(S);
     }
@@ -757,6 +819,7 @@ Value nl_with(SabfState *S, const char *fname, int proto, NlBody body, void *ctx
     free(nl->links);
     free(nl->owners);
     free(nl->data);
+    free(nl->dump);
     free(nl);
     return result;
 }
@@ -905,7 +968,7 @@ static uint32_t state_bits(SabfState *S, Value v, int line) {
         sabf_raise(S, ERR_TYPE, line, "net.sockets(): state takes a state name or a list of them, not %s",
                    value_type_to_string(v.type));
     const char *s = AS_STRING(v)->chars;
-    if (strcmp(s, "unconn") == 0) return 1u << 7;
+    if (strcmp(s, "unconn") == 0) return UNCONN_BIT;
     for (int i = 1; i < COUNT(tcp_states); ++i)
         if (strcmp(tcp_states[i], s) == 0) return 1u << i;
     sabf_raise(S, ERR_VALUE, line, "net.sockets(): unknown state \"%.40s\" (listen established syn_sent syn_recv fin_wait1 "
@@ -933,7 +996,7 @@ Value net_sockets(SabfState *S, int argc, Value *args, int line) {
     } else if (v.type != VAL_NIL) {
         o.states = state_bits(S, v, line);
     } else {
-        o.states = TCP_STATE_BITS;
+        o.states = TCP_STATE_BITS | UNCONN_BIT;
     }
     if ((o.src = kw[K_SRC].type != VAL_NIL)) net_addr_filter(S, o.fname, "src", kw[K_SRC], &o.src_net, line);
     if ((o.dst = kw[K_DST].type != VAL_NIL)) net_addr_filter(S, o.fname, "dst", kw[K_DST], &o.dst_net, line);

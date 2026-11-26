@@ -621,6 +621,26 @@ void append_quoted(SabfState *S, const char *s, size_t len, bool bytes) {
     append_cstr(S, "\"");
 }
 
+char *safe_text(char *out, size_t size, const char *in, size_t len) {
+    size_t n = 0;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)in[i];
+        bool plain = c >= 0x20 && c != 0x7f;
+        if (n + (plain ? 1 : 4) >= size) break;
+        if (plain) {
+            out[n++] = (char)c;
+        } else {
+            static const char hex[] = "0123456789abcdef";
+            out[n++] = '\\';
+            out[n++] = 'x';
+            out[n++] = hex[c >> 4];
+            out[n++] = hex[c & 15];
+        }
+    }
+    out[n] = 0;
+    return out;
+}
+
 // Containers being formatted, so one that contains itself prints as [...] or {...}. Nesting past
 // FORMAT_DEPTH_MAX (as json.text) is a RecursionError, not a silent [...].
 #define FORMAT_DEPTH_MAX 1000

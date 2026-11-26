@@ -120,6 +120,9 @@ env["SSL_CERT_FILE"] = ca
 show(lambda: http.get("http://127.0.0.1:1/"))  # OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
 show(lambda: http.get(base + "/nothing"))  # OSError: http.get(): 127.0.0.1 closed the connection without answering
 show(lambda: http.get(base + "/garbage"))  # OSError: http.get(): bad response from 127.0.0.1: it isn't HTTP
+show(lambda: http.get(base + "/zero"))  # OSError: http.get(): bad response from 127.0.0.1: its status is below 100
+# control characters in the server's reason are escaped in the message
+show(lambda: http.get(base + "/esc-reason"))  # HTTPError: http.get(): 503 Down\x1b[31m red\x7f for http://127.0.0.1:H/esc-reason
 show(lambda: http.get(base + "/slow", timeout=0.3))  # TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
 show(lambda: http.get(secure + "/slow", timeout=0.3))  # TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
 

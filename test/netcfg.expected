@@ -43,6 +43,9 @@ true
 ["10.7.0.0/16 unicast via 10.1.0.254 dev d0 metric 0"]
 2001:db8:1::/48 unicast via 2001:db8::fe dev d0 metric 1024
 ::/0 unicast via 2001:db8::fe dev d0 metric 1024
+true
+false
+true
 false
 true
 false

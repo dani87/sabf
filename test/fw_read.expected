@@ -97,3 +97,23 @@ table ip legacy {
 
 []
 fw.apply(): table ip legacy, chain input, rule 1: fw can't apply "limit" (an expression fw.list couldn't read)
+[{"payload": "icmp type", "eq": "echo-request"}, {"payload": "icmp code", "eq": 0}, {"accept": true}]
+[{"payload": "icmpv6 type", "eq": "echo-request"}, {"payload": "icmpv6 code", "eq": 0}, {"accept": true}]
+[{"payload": "tcp sport", "eq": 80}, {"payload": "tcp dport", "eq": 81}, {"accept": true}]
+[{"payload": "udp sport", "eq": 53}, {"payload": "udp dport", "eq": 1000}, {"accept": true}]
+[{"payload": "tcp dport", "eq": 22}, {"reject": "icmpv6 admin-prohibited"}]
+[{"reject": "icmp net-unreachable"}]
+[{"reject": "icmp port-unreachable"}]
+[{"reject": "host-unreachable"}]
+[{"reject": true}]
+inet merged true
+[{"payload": "ip ttl", "eq": 3}, {"payload": "ip protocol", "eq": "tcp"}, {"accept": true}]
+[{"payload": "icmp type", "eq": "echo-request"}, {"payload": "icmp code", "eq": 0}, {"accept": true}]
+[{"reject": "net-unreachable"}]
+[{"reject": true}]
+ip merged4 true
+[{"payload": "icmpv6 type", "eq": "echo-request"}, {"payload": "icmpv6 code", "eq": 0}, {"accept": true}]
+[{"reject": "admin-prohibited"}]
+ip6 merged6 true
+true
+[{"exprs": [{"unsupported": "@th,0,32 cmp"}, {"accept": true}]}]

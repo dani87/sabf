@@ -51,6 +51,9 @@ false
 true
 ["lo", "br0", "b0", "d1", "d2"]
 OSError: net.link_del(): can't delete lo (Operation not supported)
+ValueError: net.link_del(): a change with confirm= can touch at most 32 links, and this one touches 41
+true
+40
 true
 false
 true

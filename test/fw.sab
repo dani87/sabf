@@ -121,6 +121,21 @@ check(lambda: fw.raw([{"drop": true, "level": "info"}]))
 print(fw.raw([{"reject": "host-prohibited"}]))  # fine until it goes into a table that isn't ip
 check(lambda: fw.table("t", [fw.chain("c", rules=[fw.raw([{"reject": "no-route"}])])], family="ip"))
 check(lambda: fw.raw([{"payload": "udp dport", "eq": 53}, {"reject": "tcp reset"}]))
+# "icmp <code>" / "icmpv6 <code>" name that family's codes in any table; in inet the rule then matches that
+# family (added as nft adds it, and hidden like nft hides it)
+fam = fw.table("fam", [fw.chain("c", rules=[
+    fw.raw([{"reject": "icmp net-unreachable"}]),
+    fw.raw([{"reject": "icmp port-unreachable"}]),
+    fw.raw([{"payload": "tcp dport", "eq": 22}, {"reject": "icmpv6 admin-prohibited"}]),
+    fw.raw([{"meta": "nfproto", "eq": "ipv6"}, {"reject": "icmpv6 no-route"}]),
+])])
+fam4 = fw.table("fam4", [fw.chain("c", rules=[fw.raw([{"reject": "icmp net-unreachable"}]),
+                                              fw.raw([{"reject": "icmp port-unreachable"}])])], family="ip")
+fam6 = fw.table("fam6", [fw.chain("c", rules=[fw.raw([{"reject": "icmpv6 policy-fail"}])])], family="ip6")
+print(fw.render([fam, fam4, fam6]))
+check(lambda: fw.raw([{"payload": "ip saddr", "eq": "10.0.0.1"}, {"reject": "icmpv6 admin-prohibited"}]))  # ValueError: IPv4 already
+check(lambda: fw.table("t", [fw.chain("c", rules=[fw.raw([{"reject": "icmpv6 no-route"}])])], family="ip"))  # ValueError
+check(lambda: fw.raw([{"reject": "icmp no-route"}]))  # ValueError: not an icmp code
 
 # fw.apply(confirm=) takes seconds; nothing is waiting for confirmation here
 check(lambda: fw.apply([t], confirm=0))
@@ -148,4 +163,12 @@ check(lambda: parallel(lambda x: fw.apply([], confirm=1m), [1]))  # ValueError: 
 
 # A bool counts as an int in numbers (ports, log groups, priorities, raw values), as in Python
 print(fw.render([fw.table("b", [fw.chain("c", [fw.accept(proto="tcp", dport=true, log={"group": true}), fw.raw([{"meta": "mark", "eq": true}, {"accept": true}])], hook="input", priority=true)])]))
+
+# a log's "group" and "level" keys may come before "log" in a raw dict
+print(fw.render([fw.table("g", [fw.chain("c", rules=[fw.raw([{"group": 3, "log": "g "}, {"level": "info", "log": true}])])])]))
+# the kernel takes log prefixes of up to 127 bytes; comments may have 128
+check(lambda: fw.drop(tcp=1, log="x" * 128))  # ValueError: longer than 127 bytes
+print(len(fw.drop(tcp=1, log="x" * 127)), len(fw.accept(tcp=1, comment="x" * 128)))  # 1 2
+# priorities at both ends of the range are printed as numbers, not as a distance from a named one
+print(fw.render([fw.table("p", [fw.chain("a", hook="input", priority=-2147483647), fw.chain("b", hook="input", priority=2147483647)])]))
 # needs: full (left out of MODULES=core builds)

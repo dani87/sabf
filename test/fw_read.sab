@@ -89,4 +89,55 @@ try:
     fw.apply([legacy], takeover=true)
 except ValueError as e:
     print(e)
+
+# nft merges adjacent matches into one load (icmp type and code, tcp ports, ip ttl and protocol), and a reject's
+# icmp or icmpv6 code depends on the family matched: fw.list reads them as nft lists them, and fw.apply puts back
+# the same rules
+run("nft", "-f", "-", input="""
+table inet merged {
+    chain c {
+        icmp type echo-request icmp code 0 accept
+        icmpv6 type echo-request icmpv6 code 0 accept
+        tcp sport 80 tcp dport 81 accept
+        udp sport 53 udp dport 1000 accept
+        tcp dport 22 reject with icmpv6 admin-prohibited
+        reject with icmp net-unreachable
+        reject with icmp port-unreachable
+        reject with icmpx host-unreachable
+        reject
+    }
+}
+table inet anyproto {
+    chain c {
+        th sport 1 th dport 2 accept
+    }
+}
+table ip merged4 {
+    chain c {
+        ip ttl 3 ip protocol tcp accept
+        icmp type echo-request icmp code 0 accept
+        reject with icmp net-unreachable
+        reject
+    }
+}
+table ip6 merged6 {
+    chain c {
+        icmpv6 type echo-request icmpv6 code 0 accept
+        reject with icmpv6 admin-prohibited
+    }
+}
+""")
+def listed(name):  # as nft lists it, without the comment fw.apply gives a table
+    family, table = name.split(" ")
+    return run("nft", "list", "table", family, table).out.replace('\tcomment "managed by sabf"\n', "")
+names = ["inet merged", "ip merged4", "ip6 merged6"]
+before = [listed(name) for name in names]
+for name in names:
+    got = fw.list(name)
+    for r in got["chains"][0]["rules"]:
+        print(r["exprs"])
+    print(name, fw.render([got]).replace('\tcomment "managed by sabf"\n', "") == listed(name))  # true
+fw.apply([fw.list(name) for name in names], takeover=true)
+print([listed(name) for name in names] == before)  # true
+print(fw.list("inet anyproto")["chains"][0]["rules"])  # nft doesn't split th sport and th dport either
 # needs: full (left out of MODULES=core builds)

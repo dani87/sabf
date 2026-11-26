@@ -51,6 +51,8 @@ true
 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
 OSError: http.get(): 127.0.0.1 closed the connection without answering
 OSError: http.get(): bad response from 127.0.0.1: it isn't HTTP
+OSError: http.get(): bad response from 127.0.0.1: its status is below 100
+HTTPError: http.get(): 503 Down\x1b[31m red\x7f for http://127.0.0.1:H/esc-reason
 TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
 TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
 /echo?p=1 ["GET http://127.0.0.1:H/echo?p=1 HTTP/1.1"]

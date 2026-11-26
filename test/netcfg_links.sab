@@ -77,6 +77,12 @@ check(lambda: net.link_del("v1"))  # false
 check(lambda: net.link_del("d0"))  # true: with d0.5, qq0 and mv0
 print(names())  # lo br0 b0 d1 d2
 check(lambda: net.link_del("lo"))  # OSError: the kernel's answer
+# a bridge with 40 ports: more than a change with confirm= can cover, but a plain delete takes it with its ports
+run("ip", "link", "add", "brbig", "type", "bridge")
+for i in range(40): run("ip", "link", "add", "port" + str(i), "master", "brbig", "type", "dummy")
+check(lambda: net.link_del("brbig", confirm=30s))  # ValueError: at most 32 links
+check(lambda: net.link_del("brbig"))  # true
+print(len([l for l in net.links() if l["name"].startswith("port") and l["master"] == nil]))  # 40
 
 # neighbors
 net.link_add("d0", "dummy", up=true)

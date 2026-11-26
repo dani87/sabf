@@ -19,8 +19,11 @@
 #define NL_DUMP            0x300
 #define NL_ERROR           2
 #define NL_DONE            3
+#define NL_DUMP_INTR       0x10   // nlmsg_flags: the dump was interrupted and may be inconsistent
 #define NL_HDR             16
 #define RECV_BUFFER        65536
+#define NL_DUMP_TRIES      5
+#define NL_KEPT_CHANGING   4096   // nl_request: a dump interrupted NL_DUMP_TRIES times (not an errno)
 
 enum { RTM_NEWLINK = 16, RTM_DELLINK, RTM_GETLINK, RTM_NEWADDR = 20, RTM_DELADDR, RTM_GETADDR, RTM_NEWROUTE = 24,
        RTM_DELROUTE, RTM_GETROUTE, RTM_NEWNEIGH = 28, RTM_DELNEIGH, RTM_GETNEIGH, SOCK_DIAG_BY_FAMILY = 20 };
@@ -69,6 +72,8 @@ typedef struct {
     size_t   nowners, ocap;
     uint8_t *data;    // the caller's own (netcfg.c: what it read and the messages it will send)
     size_t   dlen, dcap;
+    uint8_t *dump;    // nl_request: a dump's messages, kept until the whole dump is in
+    size_t   dumplen, dumpcap;
     uint8_t  buf[RECV_BUFFER];
 } Nl;
 

@@ -104,4 +104,11 @@ print(repr(live()))  # ""
 many = fw.set("many", [net.ip("10.0.0.0") + i * 2 for i in range(20000)])
 fw.apply([fw.table("big", [many, fw.chain("in", hook="input", rules=[fw.drop(src=many)])])])
 print(len(re.findall(r"10\.\d+\.\d+\.\d+", run("nft", "list set inet big many").out)))  # 20000
+
+# applying 16 tables that all exist reads each one back while the list of tables grows
+sixteen = [fw.table("t" + str(i), [fw.chain("c", hook="input", rules=[fw.accept(tcp=i + 1)])]) for i in range(16)]
+fw.apply(sixteen, mode="ruleset")
+sixteen[15] = fw.table("t15", [fw.chain("c", hook="input", rules=[fw.drop(tcp=99)])])
+fw.apply(sixteen, mode="ruleset")
+print(run("nft", "list table inet t15").out.count("tcp dport 99 drop"), len(run("nft", "list tables").out.splitlines()))  # 1 16
 # needs: full (left out of MODULES=core builds)
