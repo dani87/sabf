@@ -753,7 +753,9 @@ static bool is_space(char c) {
 
 // strptime: Python's rules (whitespace in the format matches one or more spaces, letters match
 // ignoring case, the whole text must be used)
-static bool parse_codes(const char **pp, const char *fmt, size_t len, Fields *f, const char **unsupported) {
+// end: the text's end; a NUL in the format matches only a NUL in the text, not the one after it
+static bool parse_codes(const char **pp, const char *end, const char *fmt, size_t len, Fields *f,
+                        const char **unsupported) {
     const char *p = *pp;
     for (size_t i = 0; i < len; ++i) {
         char ch = fmt[i];
@@ -764,7 +766,7 @@ static bool parse_codes(const char **pp, const char *fmt, size_t len, Fields *f,
             continue;
         }
         if (ch != '%') {
-            if (tolower((unsigned char)*p) != tolower((unsigned char)ch)) return false;
+            if (p == end || tolower((unsigned char)*p) != tolower((unsigned char)ch)) return false;
             p++;
             continue;
         }
@@ -831,13 +833,13 @@ static bool parse_codes(const char **pp, const char *fmt, size_t len, Fields *f,
                 f->has_offset = true;
                 f->offset = 0;
                 break;
-            case 'T': if (!parse_codes(&p, "%H:%M:%S", 8, f, unsupported)) return false; break;
-            case 'R': if (!parse_codes(&p, "%H:%M", 5, f, unsupported)) return false; break;
-            case 'F': if (!parse_codes(&p, "%Y-%m-%d", 8, f, unsupported)) return false; break;
+            case 'T': if (!parse_codes(&p, end, "%H:%M:%S", 8, f, unsupported)) return false; break;
+            case 'R': if (!parse_codes(&p, end, "%H:%M", 5, f, unsupported)) return false; break;
+            case 'F': if (!parse_codes(&p, end, "%Y-%m-%d", 8, f, unsupported)) return false; break;
             case 'D':
-            case 'x': if (!parse_codes(&p, "%m/%d/%y", 8, f, unsupported)) return false; break;
-            case 'X': if (!parse_codes(&p, "%H:%M:%S", 8, f, unsupported)) return false; break;
-            case 'c': if (!parse_codes(&p, "%a %b %d %H:%M:%S %Y", 20, f, unsupported)) return false; break;
+            case 'x': if (!parse_codes(&p, end, "%m/%d/%y", 8, f, unsupported)) return false; break;
+            case 'X': if (!parse_codes(&p, end, "%H:%M:%S", 8, f, unsupported)) return false; break;
+            case 'c': if (!parse_codes(&p, end, "%a %b %d %H:%M:%S %Y", 20, f, unsupported)) return false; break;
             case '%':
                 if (*p++ != '%') return false;
                 break;
@@ -1015,7 +1017,7 @@ static Value time_parse(SabfState *S, int argc, Value *args, int line) {
         f.month = f.day = 1;
         ObjString *format = AS_STRING(fmt);
         const char *p = text->chars, *unsupported = NULL;
-        bool ok = parse_codes(&p, format->chars, format->len, &f, &unsupported);
+        bool ok = parse_codes(&p, text->chars + text->len, format->chars, format->len, &f, &unsupported);
         if (unsupported)
             sabf_raise(S, ERR_VALUE, line, "time.parse() can't parse '%%%c'", *unsupported ? *unsupported : ' ');
         if (!ok)
