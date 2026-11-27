@@ -508,6 +508,7 @@ typedef struct {
 } Run;
 
 static void emit(Run *R, const char *s, size_t n) {
+    if (n == 0) return;  // w->out may still be NULL, and memcpy(NULL, s, 0) is undefined
     Work *w = R->w;
     if (n > w->out_cap - w->len) {
         size_t cap = w->out_cap ? w->out_cap : 1024;
