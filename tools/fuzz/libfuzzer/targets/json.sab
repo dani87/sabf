@@ -1,0 +1,9 @@
+# json.parse on any text; what parses must print and parse back to the same text
+def target(data):
+    v = json.parse(data.decode("utf-8", "replace"))
+    try:
+        t = json.text(v)
+    except ValueError:
+        return
+    if json.text(json.parse(t)) != t:
+        sys.exit("FUZZ: json round trip changed " + repr(t)[:200])

@@ -1,0 +1,15 @@
+# args.parse with a fixed spec on NUL-separated words (usage errors exit 2: an ordinary outcome)
+SPECS = [
+    args.positional("hosts", many=true),
+    args.option("port", "-p", default=22),
+    args.option("timeout", default=30s),
+    args.option("env", short="-e", choices=["dev", "prod"], default="dev"),
+    args.option("tag", many=true),
+    args.option("ratio", default=0.5),
+    args.flag("verbose", "-v"),
+    args.flag("dry_run"),
+]
+
+def target(data):
+    words = [w.decode("utf-8", "replace") for w in data.split(b"\0")] if data else []
+    args.parse(nil, SPECS, argv=words)

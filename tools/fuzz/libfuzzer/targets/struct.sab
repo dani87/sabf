@@ -1,0 +1,19 @@
+# struct: format NUL buffer; int.from_bytes and to_bytes must round-trip
+def target(data):
+    fmt, _, buf = data.partition(b"\0")
+    f = fmt.decode("utf-8", "replace")
+    try:
+        size = struct.calcsize(f)
+        if size <= len(buf):
+            struct.unpack_from(f, buf)
+            struct.unpack(f, buf[:size])
+        if size > 0 and len(buf) % size == 0:
+            for item in struct.iter_unpack(f, buf):
+                pass
+    except Error:
+        pass
+    if 0 < len(data) <= 8:
+        for order in ["big", "little"]:
+            n = int.from_bytes(data, order, signed=true)
+            if n.to_bytes(len(data), order, signed=true) != data:
+                sys.exit("FUZZ: int.from_bytes/to_bytes round trip " + data.hex())

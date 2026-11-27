@@ -1,0 +1,31 @@
+# re: the first byte picks the flags, then pattern NUL subject; as str and as bytes
+FLAGS = [re.NOFLAG, re.I, re.M, re.S, re.X, re.A, re.I | re.M | re.S]
+
+def str_side(flags, pattern, subject):
+    p = re.compile(pattern.decode("utf-8", "replace"), flags)
+    s = subject.decode("utf-8", "replace")
+    m = p.search(s)
+    if m:
+        m.groups()
+        m.span()
+    p.findall(s)
+    p.sub("<\\g<0>>", s)
+    p.split(s, 3)
+    p.fullmatch(s)
+
+def bytes_side(flags, pattern, subject):
+    p = re.compile(pattern, flags)
+    p.search(subject)
+    p.findall(subject)
+    p.sub(b"-", subject)
+
+def target(data):
+    if len(data) < 1:
+        return
+    flags = FLAGS[data[0] % len(FLAGS)]
+    pattern, _, subject = data[1:].partition(b"\0")
+    try:
+        str_side(flags, pattern, subject)
+    except Error:
+        pass
+    bytes_side(flags, pattern, subject)
