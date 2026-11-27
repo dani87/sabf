@@ -1,0 +1,12 @@
+PermissionError: net.confirm(): unsafe runtime directory DIR/open: DIR/open can be used by other users (chmod 700 it) on line 1
+PermissionError: net.link_set(): unsafe runtime directory DIR/open: DIR/open can be used by other users (chmod 700 it) on line 1
+65536
+PermissionError: net.confirm(): unsafe runtime directory DIR/shared/rt: DIR/shared can be written by other users on line 1
+PermissionError: net.rollback(): unsafe runtime directory DIR/file: DIR/file isn't a directory on line 1
+false
+false
+false
+true
+true
+untouched
+1400

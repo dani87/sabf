@@ -15,8 +15,12 @@
 //
 // At the deadline it rolls back by itself. Either way it writes "<pid> <outcome>" to a .last file next to
 // the socket, so fw.confirm() / net.confirm() can tell a script what happened to its change.
+//
+// Only the watcher's own user (or root) is answered, and the runtime directory must be safe from other users
+// (a root run that kept SABF_RUNTIME_DIR through sudo -E, say), or a planted link would make root write
+// where another user wants.
 
-#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE  // struct ucred
 
 #include <errno.h>
 #include <fcntl.h>
@@ -40,15 +44,80 @@ static bool failed(Confirm *c, ErrorKind kind, const char *fmt, const char *a, c
     return false;
 }
 
+// In a user namespace (unshare -r, a rootless container) the files of users it doesn't map, the real root's
+// among them, show as the overflow uid. A run there has no more rights than the user who made the namespace,
+// so on the way to the runtime directory that uid counts as root. -1 in the initial namespace.
+static uid_t unmapped_uid(void) {
+    char line[100] = "";
+    FILE *f = fopen("/proc/self/uid_map", "r");
+    if (f) {
+        if (!fgets(line, sizeof(line), f)) line[0] = '\0';
+        fclose(f);
+    }
+    char *at = line, *end;
+    unsigned long inside = strtoul(at, &end, 10), outside = strtoul(end, &at, 10);
+    unsigned long count = strtoul(at, &end, 10);
+    if (end == line || (inside == 0 && outside == 0 && count == 4294967295UL)) return (uid_t)-1;
+    uid_t overflow = 65534;
+    f = fopen("/proc/sys/kernel/overflowuid", "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f)) overflow = (uid_t)strtoul(line, NULL, 10);
+        fclose(f);
+    }
+    return overflow;
+}
+
+// Every directory on the way to real (a path without links) belongs to root or to us and only its owner can
+// write to it, unless it's sticky as /tmp is; the last one is ours alone. Then no other user can swap a
+// directory or plant a file or link in it.
+static bool safe_dir(Confirm *c, const char *real) {
+    char path[PATH_MAX];
+    size_t len = strlen(real), end = 1;  // "/" first, then each longer prefix
+    uid_t me = geteuid(), unmapped = unmapped_uid();
+    for (;;) {
+        bool last = end >= len;
+        memcpy(path, real, end);
+        path[end] = '\0';
+        struct stat st;
+        if (lstat(path, &st) < 0) return failed(c, ERR_OS, "can't check %.200s: %s", path, strerror(errno));
+        const char *why = NULL;
+        if (!S_ISDIR(st.st_mode)) why = "isn't a directory";
+        else if (st.st_uid != me && (last || (st.st_uid != 0 && st.st_uid != unmapped)))
+            why = "belongs to another user";
+        else if (last && (st.st_mode & 077)) why = "can be used by other users (chmod 700 it)";
+        else if (!last && (st.st_mode & 022) && !(st.st_mode & S_ISVTX)) why = "can be written by other users";
+        if (why) {
+            c->err_kind = ERR_PERMISSION;
+            snprintf(c->err, sizeof(c->err), "unsafe runtime directory %.160s: %.160s %s", real, path, why);
+            return false;
+        }
+        if (last) return true;
+        const char *next = strchr(real + end + (real[end] == '/'), '/');
+        end = next ? (size_t)(next - real) : len;
+    }
+}
+
 bool confirm_init(Confirm *c, const char *kind, const char *noun, bool create) {
     c->kind = kind;
     c->noun = noun;
     c->err_kind = ERR_OS;
     c->err[0] = '\0';
+    c->sock[0] = c->last[0] = '\0';
     const char *env = getenv("SABF_RUNTIME_DIR"), *xdg = getenv("XDG_RUNTIME_DIR");
     if (env && *env) snprintf(c->dir, sizeof(c->dir), "%s", env);
     else if (getuid() != 0 && xdg && *xdg) snprintf(c->dir, sizeof(c->dir), "%s/sabf", xdg);
     else snprintf(c->dir, sizeof(c->dir), "/run/sabf");
+    if (create && mkdir(c->dir, 0700) < 0 && errno != EEXIST)
+        return failed(c, errno == EACCES ? ERR_PERMISSION : ERR_OS, "can't create %s: %s", c->dir, strerror(errno));
+    char real[PATH_MAX];
+    if (!realpath(c->dir, real)) {
+        if (errno == ENOENT && !create) return true;  // no watcher can be there
+        return failed(c, errno == EACCES ? ERR_PERMISSION : ERR_OS, "can't find %s: %s", c->dir, strerror(errno));
+    }
+    if (strlen(real) >= sizeof(c->dir))
+        return failed(c, ERR_VALUE, "the runtime directory's path is too long: %.200s...%s", real, "");
+    if (!safe_dir(c, real)) return false;
+    memcpy(c->dir, real, strlen(real) + 1);  // links resolved now can't be moved later
     struct stat st;
     unsigned long ns = stat("/proc/self/ns/net", &st) == 0 ? (unsigned long)st.st_ino : 0;
     snprintf(c->sock, sizeof(c->sock), "%s/%s-%lu.sock", c->dir, kind, ns);
@@ -57,8 +126,6 @@ bool confirm_init(Confirm *c, const char *kind, const char *noun, bool create) {
         c->sock[0] = '\0';  // so no watcher can be there
         if (create) return failed(c, ERR_VALUE, "the runtime directory's path is too long for a socket: %s%s", c->dir, "");
     }
-    if (create && mkdir(c->dir, 0700) < 0 && errno != EEXIST)
-        return failed(c, errno == EACCES ? ERR_PERMISSION : ERR_OS, "can't create %s: %s", c->dir, strerror(errno));
     return true;
 }
 
@@ -143,7 +210,7 @@ bool confirm_outcome(const Confirm *c, int pid, char *outcome, size_t size) {
 }
 
 static void write_last(const Confirm *c, const char *outcome) {
-    int fd = open(c->last, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int fd = open(c->last, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return;
     char text[ERROR_MAX + 80];
     int n = snprintf(text, sizeof(text), "%ld %s\n", (long)getpid(), outcome);
@@ -169,6 +236,13 @@ static void watch(Confirm *c, const WatchOps *ops, int lfd, double seconds) {
             if (poll(&pf, 1, (int)(left * 1000) + 1) <= 0) continue;
             client = accept(lfd, NULL, NULL);
             if (client < 0) continue;
+            struct ucred who;
+            socklen_t size = sizeof(who);
+            bool known = getsockopt(client, SOL_SOCKET, SO_PEERCRED, &who, &size) == 0;
+            if (!known || (who.uid != geteuid() && who.uid != 0)) {
+                close(client);  // another user: not answered, and the change stays pending
+                continue;
+            }
             struct timeval tv = {2, 0};
             setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             char cmd[ERROR_MAX];

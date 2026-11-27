@@ -29,7 +29,8 @@ unset SABF_PATH  # modules are found next to the tests only
 # fw.apply(confirm=) keeps its watcher's socket here instead of /run/sabf
 SABF_RUNTIME_DIR=$(mktemp -d /tmp/sabf-test.XXXXXX)  # short: it holds a socket
 export SABF_RUNTIME_DIR
-trap 'rm -rf "$SABF_RUNTIME_DIR"' EXIT
+rootdir=""
+trap 'rm -rf "$SABF_RUNTIME_DIR"; [ -z "$rootdir" ] || sudo -n rm -rf "$rootdir"' EXIT
 
 update=0
 netns=""
@@ -37,7 +38,9 @@ if command -v nft >/dev/null; then
   if unshare -rn nft list ruleset >/dev/null 2>&1; then netns="unshare -rn"
   elif unshare -n nft list ruleset >/dev/null 2>&1; then netns="unshare -n"
   elif sudo -n unshare -n nft list ruleset >/dev/null 2>&1; then
-    netns="sudo -n --preserve-env=TZ,TZDIR,SABF_RUNTIME_DIR,ASAN_OPTIONS,UBSAN_OPTIONS unshare -n"
+    # root's watchers refuse a directory another user owns, so root gets one of its own
+    rootdir=$(sudo -n mktemp -d /tmp/sabf-root.XXXXXX)
+    netns="sudo -n --preserve-env=TZ,TZDIR,ASAN_OPTIONS,UBSAN_OPTIONS env SABF_RUNTIME_DIR=$rootdir unshare -n"
   fi
 fi
 [ "$1" = "--update" ] && update=1
@@ -94,7 +97,7 @@ fail=0
 skip=0
 times=""
 out=$(mktemp)
-trap 'rm -rf "$SABF_RUNTIME_DIR" "$out"' EXIT
+trap 'rm -rf "$SABF_RUNTIME_DIR" "$out"; [ -z "$rootdir" ] || sudo -n rm -rf "$rootdir"' EXIT
 for file in "${files[@]}"; do
   n=$((n + 1))
   name=${file#test/}
