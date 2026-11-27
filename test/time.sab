@@ -62,6 +62,7 @@ print(time.parse("15 pm", "%H %p", zone="UTC").hour, time.parse("12", "%I", zone
 print(time.parse("02 14", "%I %H", zone="UTC").hour, time.parse(" 7/ 4", "%H/%d", zone="UTC"))  # 14 1900-01-04T07:00:00Z
 print(time.parse("2026-308", "%Y-%j", zone="UTC"))  # 2026-11-04T00:00:00Z
 print(time.parse("WEDNESDAY 4 november 2026", "%A %d %B %Y", zone="UTC"))  # 2026-11-04T00:00:00Z
+print(time.parse("1\x002026", "%d\x00%Y", zone="UTC"))  # 2026-01-01T00:00:00Z (a NUL matches a NUL in the text)
 
 # JSON writes times as ISO 8601 text
 print(json.text({"at": t, "local": local}))  # {"at": "2026-11-04T09:30:00Z", "local": "2026-11-04T10:30:00+01:00"}
@@ -81,7 +82,7 @@ for bad in [lambda: time.at(2026, 2, 29), lambda: time.at(2026, 13, 1), lambda: 
             lambda: time.parse("2026-11-04 09:30"[:12]), lambda: time.parse("12:00x", "%H:%M"),
             lambda: time.parse("12:00", "%H:%Q"), lambda: t.format("%Q"), lambda: t + "1h", lambda: t * 2,
             lambda: t < 5, lambda: f"{5:%H}", lambda: {t: 1}, lambda: t.replace(hour=24),
-            lambda: time.parse("0 036", "%d %j"), lambda: t.in_zone("UTC\0junk")]:
+            lambda: time.parse("0 036", "%d %j"), lambda: t.in_zone("UTC\0junk"), lambda: time.parse("x", "x\0")]:
     try:
         bad()
     except Error as e:
