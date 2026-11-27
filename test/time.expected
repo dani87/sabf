@@ -41,6 +41,7 @@ Wed Nov  4 09:30:00 2026|11/04/26|09:30:00|11/04/26|09:30|09:30:00|2026-11-04|26
 2026-11-04T00:00:00Z
 2026-11-04T00:00:00Z
 2026-01-01T00:00:00Z
+"10:30 |"
 {"at": "2026-11-04T09:30:00Z", "local": "2026-11-04T10:30:00+01:00"}
 Europe/Berlin UTC
 true true
@@ -65,3 +66,4 @@ ValueError: Hour must be 0 to 23, not 24
 ValueError: time.parse(): "0 036" doesn't match the format "%d %j"
 ValueError: in_zone() zone contains a NUL character
 ValueError: time.parse(): "x" doesn't match the format "x"
+ValueError: Unknown time zone "Test/BadAbbr" (no such file in test/zoneinfo)

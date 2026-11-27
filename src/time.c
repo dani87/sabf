@@ -353,7 +353,7 @@ static Zone *read_zone_file(SabfState *S, const char *path, const char *name, in
         z->type[i].off = (int32_t)be32(p);
         z->type[i].dst = p[4] != 0;
         z->type[i].abbr = p[5];
-        if (p[5] >= chars && chars > 0) goto bad;
+        if (chars ? p[5] >= chars : p[5] != 0) goto bad;  // no abbreviations: only the empty one at 0
         if (z->type[i].off < -25 * 3600 || z->type[i].off > 26 * 3600) goto bad;
     }
     memcpy(z->chars, p, chars);
