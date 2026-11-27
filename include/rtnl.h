@@ -24,6 +24,7 @@
 #define RECV_BUFFER        65536
 #define NL_DUMP_TRIES      5
 #define NL_KEPT_CHANGING   4096   // nl_request: a dump interrupted NL_DUMP_TRIES times (not an errno)
+#define NL_NO_MEMORY       4097   // read_dump: no memory to collect the dump in (nl_request raises it)
 
 enum { RTM_NEWLINK = 16, RTM_DELLINK, RTM_GETLINK, RTM_NEWADDR = 20, RTM_DELADDR, RTM_GETADDR, RTM_NEWROUTE = 24,
        RTM_DELROUTE, RTM_GETROUTE, RTM_NEWNEIGH = 28, RTM_DELNEIGH, RTM_GETNEIGH, SOCK_DIAG_BY_FAMILY = 20 };
