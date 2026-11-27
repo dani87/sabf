@@ -1,0 +1,13 @@
+# net.ip and net.cidr on any text; what parses must print and parse back to an equal value
+def target(data):
+    s = data.decode("utf-8", "replace")
+    try:
+        a = net.ip(s)
+        if net.ip(str(a)) != a:
+            sys.exit("FUZZ: net.ip round trip " + repr(s)[:200])
+    except ValueError:
+        pass
+    n = net.cidr(s, strict=false)
+    if net.cidr(str(n)) != n:
+        sys.exit("FUZZ: net.cidr round trip " + repr(s)[:200])
+    n.supernet()

@@ -1,0 +1,12 @@
+# time.parse with and without a format (text NUL format), then printing the result
+def target(data):
+    text, sep, fmt = data.partition(b"\0")
+    s = text.decode("utf-8", "replace")
+    try:
+        t = time.parse(s)
+        t.format("%Y-%m-%d %H:%M:%S %z %Z %j %U %a %b")
+    except Error:
+        pass
+    if sep:
+        t = time.parse(s, format=fmt.decode("utf-8", "replace"))
+        t.format(fmt.decode("utf-8", "replace"))

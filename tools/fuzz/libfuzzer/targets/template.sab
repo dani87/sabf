@@ -1,0 +1,5 @@
+# template.render on any text, with a few variables of each kind
+VARS = {"name": "web<1>", "n": 3, "x": 1.5, "items": [1, "two", [3]], "d": {"k": "v"}, "none": nil, "ok": true}
+
+def target(data):
+    template.render(data.decode("utf-8", "replace"), VARS)

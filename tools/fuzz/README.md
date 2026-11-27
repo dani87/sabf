@@ -124,3 +124,26 @@ results. A case SABF can't parse is reported as `syntax` and the rest still run.
 reported as `stopped` with the exit code and stderr. A case Python needs over 2 seconds for is skipped and counted
 ("too slow in Python"): Python's re backtracks, so a pattern like `(a*)*b` can take exponential time there. The exit
 code is 1 if anything differed.
+
+## libfuzzer/: coverage-guided fuzzing with sanitizers
+
+`fuzz.c` is a libFuzzer driver; `build.sh` builds it with clang, ASan and UBSan in a copy of the tree (needs
+clang and libFuzzer, e.g. Debian/Ubuntu `clang libclang-rt-dev`). `SABF_FUZZ` picks the target:
+
+```sh
+tools/fuzz/libfuzzer/build.sh                                    # fuzz-out/libfuzzer/sabf-fuzz
+tools/fuzz/libfuzzer/build.sh fuzz-out/gc -DSABF_GC_STRESS        # a second build that collects on every allocation
+mkdir -p corpus/json
+SABF_FUZZ=tools/fuzz/libfuzzer/targets/json.sab fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/json
+SABF_FUZZ=script fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/script test/   # seeds from the tests
+```
+
+- `parse`: the input is a script; lexer, parser and resolver only.
+- `script`: the input is a script, run under `sabf_restrict()` with nothing allowed, a 256 MB memory limit and a
+  2 s time limit; `parallel`, `journal`, `sleep`, `wait_for` and `serve` are set to nil first.
+- `targets/NAME.sab`: defines `target(data)`, which gets each input as bytes: json, re, template, struct (and
+  int.from_bytes), time, ip, args, hex.
+
+An error the script raises is an ordinary outcome. A target reports a broken property (a round trip that
+changes the value) with `sys.exit("FUZZ: ...")`, which aborts like a crash. Use `-close_fd_mask=3` to keep
+output that targets print (args' help) out of the way.

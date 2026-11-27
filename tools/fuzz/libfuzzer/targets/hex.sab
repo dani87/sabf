@@ -1,0 +1,5 @@
+# bytes.fromhex on any text; hex() must give back what fromhex read
+def target(data):
+    b = bytes.fromhex(data.decode("utf-8", "replace"))
+    if bytes.fromhex(b.hex()) != b:
+        sys.exit("FUZZ: fromhex/hex round trip")
