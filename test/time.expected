@@ -47,6 +47,7 @@ Europe/Berlin UTC
 true true
 Europe/Berlin
 0001-01-01T00:00:00Z 9999-12-31T23:59:59Z
+9999-12-31T23:59:59+01:00 0001-01-01T05:53:28+05:53:28
 ValueError: Day must be 1 to 28 for 2026-02, not 29
 ValueError: Month must be 1 to 12, not 13
 ValueError: Year must be 1 to 9999, not 10000
@@ -67,3 +68,6 @@ ValueError: time.parse(): "0 036" doesn't match the format "%d %j"
 ValueError: in_zone() zone contains a NUL character
 ValueError: time.parse(): "x" doesn't match the format "x"
 ValueError: Unknown time zone "Test/BadAbbr" (no such file in test/zoneinfo)
+OverflowError: Time out of range (years 1 to 9999)
+OverflowError: Time out of range (years 1 to 9999)
+OverflowError: Time out of range (years 1 to 9999)

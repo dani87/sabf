@@ -80,13 +80,17 @@ print(fs.stat("test/time.sab").mtime.zone)  # Europe/Berlin
 
 # The range is years 1 to 9999
 print(time.at(1, 1, 1, zone="UTC"), time.at(9999, 12, 31, 23, 59, 59, zone="UTC"))  # 0001-01-01T00:00:00Z 9999-12-31T23:59:59Z
+# ... in the zone too (Python: OverflowError when the local date leaves it)
+print(time.unix(253402297199, zone="Europe/Berlin"), time.unix(-62135596800, zone="Asia/Kolkata"))  # 9999-12-31T23:59:59+01:00 0001-01-01T05:53:28+05:53:28
 for bad in [lambda: time.at(2026, 2, 29), lambda: time.at(2026, 13, 1), lambda: time.at(10000, 1, 1),
             lambda: time.unix(1e12), lambda: t.in_zone("Mars/Olympus"), lambda: t.in_zone("../etc/passwd"),
             lambda: time.parse("2026-11-04 09:30"[:12]), lambda: time.parse("12:00x", "%H:%M"),
             lambda: time.parse("12:00", "%H:%Q"), lambda: t.format("%Q"), lambda: t + "1h", lambda: t * 2,
             lambda: t < 5, lambda: f"{5:%H}", lambda: {t: 1}, lambda: t.replace(hour=24),
             lambda: time.parse("0 036", "%d %j"), lambda: t.in_zone("UTC\0junk"), lambda: time.parse("x", "x\0"),
-            lambda: t.in_zone("Test/BadAbbr")]:
+            lambda: t.in_zone("Test/BadAbbr"),
+            lambda: time.unix(253402300799, zone="Europe/Berlin"), lambda: time.at(1, 1, 1, zone="UTC").in_zone("America/New_York"),
+            lambda: time.unix(253402297199, zone="Europe/Berlin") + 1]:
     try:
         bad()
     except Error as e:
