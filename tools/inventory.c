@@ -13,6 +13,7 @@
 //   kind      ValueError
 //
 // Built with `make inventory`. tools/inventory.py reads the list and checks that test/ uses each entry.
+// `inventory --natives` lists each function's C function address instead, for tools/effects.py.
 
 #include <stdio.h>
 #include <string.h>
@@ -24,10 +25,12 @@ static void print_params(const ObjNative *n) {
     for (int i = 0; i < n->nparams; ++i, sep = " ") printf("%s%s", sep, n->params[i] ? n->params[i] : "-");
 }
 
+static bool natives;  // --natives: "name<TAB>address" for each function
+
 static void list_value(const char *name, Value v);
 
 static void list_namespace(const char *prefix, const ObjNamespace *ns) {
-    if (ns->count == 0) printf("namespace\t%s\tnot built\n", prefix);
+    if (ns->count == 0 && !natives) printf("namespace\t%s\tnot built\n", prefix);
     for (int i = 0; i < ns->count; ++i) {
         char name[256];
         snprintf(name, sizeof(name), "%s.%s", prefix, ns->names[i]);
@@ -38,15 +41,24 @@ static void list_namespace(const char *prefix, const ObjNamespace *ns) {
 static void list_value(const char *name, Value v) {
     if (v.type == VAL_NATIVE) {
         const ObjNative *n = AS_NATIVE(v);
-        printf("function\t%s\t", name);
-        print_params(n);
-        printf("\n");
+        if (natives) {
+            NativeFn fn = n->fn;
+            unsigned char raw[sizeof(fn)];
+            memcpy(raw, &fn, sizeof(fn));  // a function pointer can't go to %p in C99
+            printf("%s\t", name);
+            for (size_t i = sizeof(raw); i-- > 0;) printf("%02x", raw[i]);  // little-endian hosts only
+            printf("\n");
+        } else {
+            printf("function\t%s\t", name);
+            print_params(n);
+            printf("\n");
+        }
         if (n->members.type == VAL_NAMESPACE) list_namespace(name, (const ObjNamespace *)n->members.as.obj);
     } else if (v.type == VAL_NAMESPACE) {
         list_namespace(name, (const ObjNamespace *)v.as.obj);
     } else if (v.type == VAL_KIND) {
-        printf("kind\t%s\t\n", name);
-    } else {
+        if (!natives) printf("kind\t%s\t\n", name);
+    } else if (!natives) {
         printf("value\t%s\t\n", name);
     }
 }
@@ -59,10 +71,11 @@ static void list_method(void *ctx, const char *type, const char *name, const cha
     printf("\n");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    natives = argc > 1 && strcmp(argv[1], "--natives") == 0;
     SabfState *S = sabf_new();
     for (int i = 0; i < S->builtin_count; ++i) list_value(S->global_names[i], S->globals[i]);
-    each_method(list_method, NULL);
+    if (!natives) each_method(list_method, NULL);
     sabf_free(S);
     return 0;
 }
