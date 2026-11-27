@@ -23,5 +23,5 @@ make -C "$work" -j"$(nproc)" CC=clang CFLAGS="$flags -fsanitize=fuzzer-no-link" 
 objs=$(ls "$work"/build/*.o "$work"/build/mbedtls/*.o 2>/dev/null | grep -v '/build/main\.o$')
 # shellcheck disable=SC2086  # the flags and objects are split on purpose
 clang $flags -fsanitize=fuzzer -I"$work/include" -isystem "$work/third_party/mbedtls/include" \
-    -o "$out/sabf-fuzz" "$root/tools/fuzz/libfuzzer/fuzz.c" $objs -lm
+    -o "$out/sabf-fuzz" "$root/tools/fuzz/libfuzzer/fuzz.c" $objs -lm -pthread
 echo "built $out/sabf-fuzz"

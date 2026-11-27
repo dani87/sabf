@@ -136,13 +136,23 @@ tools/fuzz/libfuzzer/build.sh fuzz-out/gc -DSABF_GC_STRESS        # a second bui
 mkdir -p corpus/json
 SABF_FUZZ=tools/fuzz/libfuzzer/targets/json.sab fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/json
 SABF_FUZZ=script fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/script test/   # seeds from the tests
+python3 -I tools/fuzz/libfuzzer/seeds.py seeds        # seeds/http, seeds/dbus, seeds/tzif (from the system's zones)
+SABF_FUZZ=tzif fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/tzif seeds/tzif
 ```
 
 - `parse`: the input is a script; lexer, parser and resolver only.
 - `script`: the input is a script, run under `sabf_restrict()` with nothing allowed, a 256 MB memory limit and a
   2 s time limit; `parallel`, `journal`, `sleep`, `wait_for` and `serve` are set to nil first.
+- `tzif`: the input is a zone file, zone `Fuzz` in a `TZDIR` of the driver's own; a fresh state per input (zones
+  are cached by name) shows times in it from year 1 to 9999 and converts local times around DST changes.
 - `targets/NAME.sab`: defines `target(data)`, which gets each input as bytes: json, re, template, struct (and
-  int.from_bytes), time, ip, args, hex.
+  int.from_bytes), time, ip, args, hex, http, dbus.
+
+For the targets the driver also plays a server on a unix socket (`FUZZ_SOCKET` in the script): each connection
+gets what follows the input's first NUL byte (all of it when there is none). `http` sends a GET for the URL before
+the NUL with `unix=FUZZ_SOCKET`, so every redirect comes back to the input. `dbus` runs `systemd.unit()` or
+`systemd.units()` with `user=true` against it: the driver points `DBUS_SESSION_BUS_ADDRESS` there and allows
+reading units. These two and tzif need the seeds from `seeds.py`; random bytes rarely make a D-Bus reply.
 
 An error the script raises is an ordinary outcome. A target reports a broken property (a round trip that
 changes the value) with `sys.exit("FUZZ: ...")`, which aborts like a crash. Use `-close_fd_mask=3` to keep
