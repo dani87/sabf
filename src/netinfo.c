@@ -189,7 +189,7 @@ static int read_dump(Nl *nl, int type, int flags, const uint8_t *body, size_t bl
                         size_t cap = nl->dumpcap ? nl->dumpcap : RECV_BUFFER;
                         while (cap - nl->dumplen < mlen) cap *= 2;
                         uint8_t *p = realloc(nl->dump, cap);
-                        if (!p) return ENOMEM;
+                        if (!p) return NL_NO_MEMORY;  // not the kernel's ENOMEM (an OSError)
                         nl->dump = p;
                         nl->dumpcap = cap;
                     }
@@ -207,6 +207,7 @@ int nl_request(SabfState *S, Nl *nl, void *ctx, int type, int flags, const uint8
                OnMsg fn, int line) {
     if ((flags & NL_DUMP) == NL_DUMP) {
         int err = read_dump(nl, type, flags, body, blen, want);
+        if (err == NL_NO_MEMORY) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
         if (err) return err;
         for (size_t off = 0; off < nl->dumplen;) {  // (no fn makes a request of its own)
             const uint8_t *m = nl->dump + off;

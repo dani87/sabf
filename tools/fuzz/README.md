@@ -66,8 +66,8 @@ Each differing test is written to `DIR/seedN-TK.txt`. The report holds:
 
 The exit code is 1 if anything differed. Each run gets 10 seconds and 1 GiB of address space:
 
-- a program that runs longer on either side is reported as a timeout and skipped (rare: a loop that makes a list
-  grow exponentially);
+- a program that runs longer on either side, or in the `--other` build, is reported as a timeout and skipped
+  (rare: a loop that makes a list grow exponentially);
 - nothing is compared from the first test that ran out of memory on either side (or in the `--other` build) on,
   since the runs stop at different points and what that test leaves behind (a list that kept doubling) differs.
 

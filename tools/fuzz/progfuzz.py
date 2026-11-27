@@ -1436,9 +1436,12 @@ def compare(seed, sabf, other, out_dir, ntests, work):
         return keys[:n]
 
     diffs = [k for k in compared((st, se), (pt, pe)) if st.get(k) != pt[k]]
+    other_note = ""
     if other:
         oo, oe, _ = run_one([os.path.abspath(other)], sp)
-        if oo != so:
+        if oo is None:  # a timeout, as on either side above (a slow-paths build can take several times longer)
+            other_note = "seed %d: timeout (other)" % seed
+        elif oo != so:
             ot = split_tests(oo or "")
             diffs += ["other:" + k for k in compared((st, se), (ot, oe or "")) if ot.get(k) != st.get(k)]
     total += len(pt) - 1
@@ -1461,8 +1464,9 @@ def compare(seed, sabf, other, out_dir, ntests, work):
                 for m in re.findall(r"on line (\d+)$", "\n".join(msgs), re.M):
                     f.write("# line %s: %s\n" % (m, sab.splitlines()[int(m) - 1].strip()))
                 f.write("# .sab:\n%s\n# .py:\n%s\n" % (test_source(sab, n), test_source(py, n)))
-        return total, bad, "seed %d: %d of %d tests differ: %s" % (seed, len(diffs), len(pt) - 1, " ".join(diffs[:8]))
-    return total, bad, None
+        return total, bad, "seed %d: %d of %d tests differ: %s" % (seed, len(diffs), len(pt) - 1, " ".join(diffs[:8])) + (
+            "; " + other_note if other_note else "")
+    return total, bad, other_note or None
 
 
 def main():
