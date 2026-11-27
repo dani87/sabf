@@ -1,0 +1,46 @@
+# needs: netns
+# The confirm watcher's runtime directory must be safe from other users: every directory on the way belongs
+# to root or to the user and only its owner can write to it (or it's sticky), and the last one is the user's
+# alone. Otherwise net.confirm() and confirm= refuse it, before anything changes.
+top = env["SABF_RUNTIME_DIR"]
+script = fs.join(top, "confirm_runtime_dir.sab")
+
+def with_dir(d, code):
+    fs.write(script, code)
+    r = run("./sabf", script, env={"SABF_RUNTIME_DIR": fs.join(top, d)}, check=false)
+    return (r.out + r.err).strip().replace(top, "DIR")
+
+fs.mkdir(fs.join(top, "open"), mode=0o755)
+fs.mkdir(fs.join(top, "shared"), mode=0o777)
+fs.chmod(fs.join(top, "shared"), 0o777)
+fs.mkdir(fs.join(top, "shared/rt"), mode=0o700)
+fs.mkdir(fs.join(top, "sticky"), mode=0o777)
+fs.chmod(fs.join(top, "sticky"), 0o1777)
+fs.mkdir(fs.join(top, "sticky/rt"), mode=0o700)
+fs.symlink(fs.join(top, "sticky/rt"), fs.join(top, "link"))
+fs.write(fs.join(top, "file"), "")
+
+print(with_dir("open", "print(net.confirm())"))
+# PermissionError: net.confirm(): unsafe runtime directory DIR/open: DIR/open can be used by other users (chmod 700 it) on line 1
+print(with_dir("open", "net.link_set('lo', mtu=1400, confirm=1m)"))
+# PermissionError: net.link_set(): unsafe runtime directory DIR/open: DIR/open can be used by other users (chmod 700 it) on line 1
+print(net.link("lo")["mtu"])                            # 65536
+print(with_dir("shared/rt", "print(net.confirm())"))
+# PermissionError: net.confirm(): unsafe runtime directory DIR/shared/rt: DIR/shared can be written by other users on line 1
+print(with_dir("file", "print(net.rollback())"))
+# PermissionError: net.rollback(): unsafe runtime directory DIR/file: DIR/file isn't a directory on line 1
+print(with_dir("missing", "print(net.confirm())"))      # false
+print(with_dir("sticky/rt", "print(net.confirm())"))    # false
+print(with_dir("link", "print(net.confirm())"))         # false
+
+# A link planted where the .last file goes isn't followed
+fs.write(fs.join(top, "victim"), "untouched\n")
+print(with_dir("link", """
+print(net.link_set('lo', mtu=1400, confirm=1m))
+sock = fs.listdir(env['SABF_RUNTIME_DIR'])[0]
+fs.symlink(fs.join(env['SABF_RUNTIME_DIR'], '../../victim'), fs.join(env['SABF_RUNTIME_DIR'], sock.replace('.sock', '.last')))
+print(net.confirm())
+"""))                                                    # true\ntrue
+print(fs.read(fs.join(top, "victim")), end="")          # untouched
+print(net.link("lo")["mtu"])                            # 1400
+# needs: full (left out of MODULES=core builds)
