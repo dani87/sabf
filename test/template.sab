@@ -38,6 +38,7 @@ show(lambda: template.render("{{ {'a': {'b': 1}}['a']['b'] }} {{ '}}' }} {{ \"%}
 show(lambda: template.render("{{ 'yes' if on else 'no' }}", {"on": 1}))  # "yes"
 show(lambda: template.render("no tags at all\n"))  # "no tags at all\n"
 show(lambda: template.render(""))  # ""
+show(lambda: template.render("{{ '' }}{{ '' }}x"))  # "x" (empty output first)
 show(lambda: template.render("é{{ 'ü' }}ß"))  # "éüß"
 
 # Built-ins and json/re are there; script globals aren't
@@ -116,7 +117,7 @@ show(lambda: template.render())  # TypeError: template.render() takes 1 to 2 arg
 try:
     template.render("a\n{{ 1/0 }}")
 except Error as e:
-    print(e.line)  # 117: the call's line
+    print(e.line)  # 118: the call's line
 
 # Syntax errors, found before anything renders
 for text in ["{{ x", "{% if x %}", "{% if x %}{% else %}", "{% for x in xs %}", "{% endif %}", "{% endfor %}", "{% else %}",
