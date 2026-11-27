@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "lang.h"
 #include "lexer.h"
+#include "utils.h"
 
 #define MIN_SECS (-62135596800LL)  // 0001-01-01T00:00:00Z
 #define MAX_SECS 253402300799LL     // 9999-12-31T23:59:59Z
@@ -462,6 +463,13 @@ static Value new_time(SabfState *S, int64_t sec, int64_t nsec, Zone *zone, int32
     sec += floor_div(nsec, 1000000000);
     nsec -= floor_div(nsec, 1000000000) * 1000000000;
     if (sec < MIN_SECS || sec > MAX_SECS) sabf_raise(S, ERR_OVERFLOW, line, "Time out of range (years 1 to 9999)");
+    // The local time must be in range too, as Python's: offsets stay under 7 days (POSIX rules allow 167 hours),
+    // so only times that close to either end can leave it
+    if (!FAST(sec > MIN_SECS + 7 * 86400 && sec < MAX_SECS - 7 * 86400)) {
+        int64_t local = sec + zone_offset(zone, fixed, sec, NULL, NULL);
+        if (local < MIN_SECS || local > MAX_SECS)
+            sabf_raise(S, ERR_OVERFLOW, line, "Time out of range (years 1 to 9999)");
+    }
     ObjTime *t = (ObjTime *)alloc_obj(S, sizeof(ObjTime), VAL_TIME);
     t->sec = sec;
     t->nsec = (int32_t)nsec;
