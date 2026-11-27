@@ -411,7 +411,8 @@ static Value convert(Parser *p, const Arg *a, Value text) {
             usage_error(p, "%s: expected a number, not \"%.100s\"", who, s->chars);
         }
         if (a->type == VAL_INT && v.type == VAL_FLOAT) {
-            if (v.as.f != (double)(int64_t)v.as.f || v.as.f >= 9.2e18 || v.as.f <= -9.2e18)
+            // the range first: converting a float outside int64 (or nan) is undefined
+            if (!(v.as.f > -9.2e18 && v.as.f < 9.2e18) || v.as.f != (double)(int64_t)v.as.f)
                 usage_error(p, "%s: expected a whole number, not \"%.100s\"", who, s->chars);
             v = make_int((int64_t)v.as.f);
         } else if (a->type == VAL_FLOAT && v.type == VAL_INT) {
