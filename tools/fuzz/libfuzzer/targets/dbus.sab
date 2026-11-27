@@ -1,0 +1,12 @@
+# dbus: the input is WHAT NUL bus. The driver's server is the session bus: it sends what follows the NUL (the
+# AUTH answer, then the replies) to the connection. WHAT "units" calls systemd.units(), anything else
+# systemd.unit(). Seeds: tools/fuzz/libfuzzer/seeds.py.
+def target(data):
+    what, _, _ = data.partition(b"\0")
+    try:
+        if what == b"units":
+            systemd.units(user=true)
+        else:
+            systemd.unit("fuzz.service", user=true)
+    except Error:
+        pass

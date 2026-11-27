@@ -1,0 +1,16 @@
+# http: the input is URL NUL response. The driver's server on FUZZ_SOCKET sends the response to every
+# connection, so redirects come back to it too; without a NUL the whole input is the response.
+def target(data):
+    url, sep, _ = data.partition(b"\0")
+    if not sep:
+        url = b"http://fuzz/"
+    try:
+        r = http.get(url.decode("utf-8", "replace"), unix=FUZZ_SOCKET, timeout=1s, check=false, verify=false)
+    except Error:
+        return
+    str(r.headers)
+    len(r.text)
+    try:
+        r.json()
+    except Error:
+        pass
