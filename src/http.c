@@ -536,10 +536,14 @@ static void default_ca(Req *r, char *path) {
         "/etc/ssl/cert.pem",                                   // Alpine, others
         "/etc/pki/tls/cacert.pem",
     };
-    const char *v = env_get(r->S, "SSL_CERT_FILE");
-    if (!v || !*v) v = env_get(r->S, "SSL_CERT_DIR");
+    const char *name = "SSL_CERT_FILE", *v = env_get(r->S, name);
+    if (!v || !*v) v = env_get(r->S, name = "SSL_CERT_DIR");
     if (v && *v) {
         snprintf(path, PATH_MAX, "%.*s", (int)strcspn(v, ":"), v);
+        // One the script set itself is checked like ca=. The one it was started with and may see (--allow-env) is
+        // trusted like the system's; one it may not see is checked too, or a guess of it would be told apart.
+        const char *given = getenv(name);
+        if (!given || strcmp(given, v) != 0 || !guard_env_allowed(r->S, name)) guard_read(r->S, path, true, r->line);
         return;
     }
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
@@ -1700,9 +1704,9 @@ static Value request(Req *r, const Value *args, const Value *given, const char *
         audit_arg(S, shown, strlen(shown));
         if (r->download) audit_arg(S, r->path, strlen(r->path));
     }
+    guard_hosts(r);  // before any file is opened: a refused request touches nothing
     load_files(r);
     if (r->download) guard_write(S, r->path, true, line);
-    guard_hosts(r);
     if (change && !readonly && dry_run_skip(S)) {
         Value response = make_response(S, NULL, shown, r->download ? r->path : NULL);
         S->sp = base;
@@ -1820,6 +1824,7 @@ static int check_status(SabfState *S, Req *r, Value url, const Value *given) {
     url_arg(r, url);
     r->timeout = timeout_arg(S, r->fname, o[O_TIMEOUT], 5, r->line);
     connection_args(r, o);
+    guard_hosts(r);
     load_files(r);
     r->deadline = limit_deadline(r->S, monotonic_seconds() + r->timeout, r->line);
     started = true;

@@ -438,6 +438,15 @@ bool guard_sys_allowed(SabfState *S, const char *item) {
     return false;
 }
 
+// --allow-env=name, or --allow-env without names: whether the script was given the variable it was started with
+bool guard_env_allowed(SabfState *S, const char *name) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_ENV]) return true;
+    for (const char *p = G->items[GUARD_ENV]; p && p < G->items[GUARD_ENV] + G->items_len[GUARD_ENV]; p += strlen(p) + 1)
+        if (strcmp(p, name) == 0) return true;
+    return false;
+}
+
 void guard_sys(SabfState *S, const char *item, const char *what, int line) {
     if (guard_sys_allowed(S, item)) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s (see --allow-sys=%s)", what, item);
@@ -537,6 +546,10 @@ int sabf_allow(SabfState *S, int what, const char *item) {
     if (what == GUARD_ENV) {
         status = protected_call(S, load_env, item);
         if (status == SABF_OK && !item) G->all[what] = true;
+        if (status == SABF_OK && item && !add_item(G, what, item)) {
+            set_error(S, "Out of memory");
+            return SABF_ERROR;
+        }
         return status;
     }
     if (!item) {

@@ -27,4 +27,15 @@ check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/out"))  # OSEr
 check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/other"))  # NotAllowedError: writing the file
 check(lambda: http.download("http://127.0.0.1:1/", "test"))  # NotAllowedError for test itself: whether it is a directory stays unknown
 check(lambda: http.download("http://127.0.0.1:2/x", "/nonexistent/out"))  # NotAllowedError: the host
+check(lambda: http.get("https://127.0.0.1:2/", ca="/nonexistent/ca.pem"))  # NotAllowedError: the host, before any file
+# A CA from env["SSL_CERT_FILE"] / ["SSL_CERT_DIR"] that the script set is checked like ca=
+del env["http_proxy"]
+env["SSL_CERT_FILE"] = "test/http/ca.pem"
+check(lambda: http.get("https://127.0.0.1:1/"))  # OSError: allowed
+env["SSL_CERT_FILE"] = "/etc/passwd"
+check(lambda: http.get("https://127.0.0.1:1/"))  # NotAllowedError: reading the CA file
+check(lambda: http.check("https://127.0.0.1:1/"))  # NotAllowedError
+env["SSL_CERT_FILE"] = ""
+env["SSL_CERT_DIR"] = "/etc/ssl/certs:/nonexistent"
+check(lambda: http.get("https://127.0.0.1:1/"))  # NotAllowedError: the first directory
 # needs: full (left out of MODULES=core builds)

@@ -1,0 +1,6 @@
+0 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to read test/http/self.pem (see --allow-read)
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+0 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to read test/http/self.pem (see --allow-read)
+NotAllowedError: Not allowed to read test/http/ca.pem (see --allow-read)

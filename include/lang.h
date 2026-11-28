@@ -628,6 +628,7 @@ void guard_netcfg(SabfState *S, const char *link, int line);  // --allow-netcfg=
 void guard_systemd(SabfState *S, const char *unit, int line);  // --allow-systemd=unit (NULL: needs all)
 int  guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line);
 bool guard_sys_allowed(SabfState *S, const char *item);  // whether guard_sys would let item through
+bool guard_env_allowed(SabfState *S, const char *name);  // whether --allow-env gave the script this variable
 bool find_program(const char *name, const char *path_var, char *out);  // execvp's lookup; out: PATH_MAX
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
