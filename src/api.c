@@ -388,7 +388,7 @@ int sabf_run(SabfState *S, const char *source) {
 }
 
 int sabf_run_file(SabfState *S, const char *path) {
-    char *source = read_source(path);
+    char *source = read_source(path, false);
     if (!source) {
         int err = errno;
         ErrorKind kind = err == ENOENT ? ERR_FILE_NOT_FOUND : err == EACCES || err == EPERM ? ERR_PERMISSION

@@ -177,7 +177,8 @@ void     load_imports(SabfState *S, Program *program, const char *dir);
 void     resolve_module(SabfState *S, ObjModule *m);  // resolve.c
 void        set_main_file(SabfState *S, const char *path);       // module.c: file 0 (NULL: no path)
 const char *source_dir(SabfState *S, const char *path);          // where a file's imports are looked for
-char       *read_source(const char *path);                       // malloc'd text, or NULL with errno
+char       *read_source(const char *path, bool resolved);        // malloc'd text, or NULL with errno; resolved:
+                                                                  // path has no symlinks, and one put in fails
 void     resolve_program(SabfState *S, Program *program);
 // Templates (template.c): a tag's contents, and the names of all of a template's expressions
 Expr        *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target);

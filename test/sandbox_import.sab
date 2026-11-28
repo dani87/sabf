@@ -1,0 +1,50 @@
+# In a sandbox, a module must stay inside the directory it was found in: a symlink planted by an earlier run can't
+# make `import` read a file outside (every line that parses would be readable as an attribute). Links that stay
+# inside still work, and a link swapped in while the module is read is refused too. Without a sandbox, any link
+# works as before.
+tmp = run("mktemp", "-d").out.strip()
+box = fs.join(tmp, "box")
+fs.mkdir(fs.join(box, "sub"))
+fs.mkdir(fs.join(tmp, "lib"))
+fs.write(fs.join(tmp, "secret.env"), "TOKEN = \"real-token\"\n")
+fs.write(fs.join(box, "sub", "real.sab"), "x = \"inside\"\n")
+fs.write(fs.join(tmp, "lib", "shared.sab"), "y = \"shared\"\n")
+fs.symlink(fs.join(tmp, "secret.env"), fs.join(box, "m.sab"))
+fs.symlink("sub/real.sab", fs.join(box, "rel.sab"))
+fs.symlink(fs.join(box, "sub", "real.sab"), fs.join(box, "abs.sab"))
+fs.symlink(fs.join(tmp, "lib"), fs.join(box, "pkg"))
+scripts = {
+    "leak": "import m\nprint(m.TOKEN)\n",
+    "inside": "import rel\nimport abs\nimport sub.real as real\nimport shared\nprint(rel.x, abs.x, real.x, shared.y)\n",
+    "pkg": "import pkg.shared as shared\nprint(shared.y)\n",
+}
+for name, text in scripts.items():
+    fs.write(fs.join(box, name + ".sab"), text)
+flags = ["--sandbox", "--allow-read=" + box, "--allow-write=" + box]
+for name in ["leak", "inside", "pkg"]:
+    for sandbox in [true, false]:
+        r = run("./sabf", flags if sandbox else [], fs.join(box, name + ".sab"), env={"SABF_PATH": fs.join(tmp, "lib")}, check=false)
+        print(name, "sandbox" if sandbox else "plain", r.code, (r.out + r.err).replace(tmp, "TMP"), end="")
+
+# A sandboxed swapper alternates r.sab between a file inside and a symlink to the secret while modules are loaded
+fs.write(fs.join(box, "race.sab"), "import r\nprint(r.TOKEN)\n")
+fs.write(fs.join(box, "swap.sab"), """
+p = __P__
+for n in range(1000000):
+    try:
+        fs.rm(p, missing_ok=true)
+        if n % 2 == 0:
+            fs.write(p, "TOKEN = 'harmless'\\n", atomic=false)
+        else:
+            fs.symlink(__S__, p)
+    except Error:
+        pass
+""".replace("__P__", repr(fs.join(box, "r.sab"))).replace("__S__", repr(fs.join(tmp, "secret.env"))))
+run("sh", "-c", "./sabf \"$@\" >/dev/null 2>&1 </dev/null & echo $! >\"$0\"", fs.join(tmp, "swap.pid"), flags, fs.join(box, "swap.sab"))
+leaked = 0
+for n in range(300):
+    if "real-token" in run("./sabf", flags, fs.join(box, "race.sab"), check=false).out:
+        leaked += 1
+run("kill", fs.read(fs.join(tmp, "swap.pid")).strip())
+print("secret imported", leaked, "times")  # 0
+run("rm", "-rf", tmp)
