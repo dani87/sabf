@@ -1,5 +1,5 @@
 # flags: --allow-sys=net
-# In allow-list mode, reading the journal needs --allow-sys=journal (journal.send needs nothing).
+# In allow-list mode, reading and writing the journal need --allow-sys=journal.
 def check(f):
     try:
         print(f())
@@ -9,4 +9,6 @@ def check(f):
 check(lambda: journal.read("nginx"))  # NotAllowedError
 check(lambda: journal.follow())  # NotAllowedError
 check(lambda: journal.read(priority=9))  # ValueError: arguments are checked first
+check(lambda: journal.send("hello", fields={"SYSLOG_IDENTIFIER": "sshd"}))  # NotAllowedError
+check(lambda: journal.send("hello", fields={"X": [1, nil]}))  # TypeError: arguments first here too
 # needs: full (left out of MODULES=core builds)

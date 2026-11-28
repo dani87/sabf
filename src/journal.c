@@ -827,6 +827,7 @@ static Value journal_send(SabfState *S, int argc, Value *args, int line) {
             send_value(S, name, e->value, line);
         }
     }
+    guard_sys(S, "journal", "write to the journal", line);  // after the arguments: they're all checked by now
     struct sockaddr_un a;
     memset(&a, 0, sizeof(a));
     a.sun_family = AF_UNIX;

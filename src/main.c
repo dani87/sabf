@@ -34,7 +34,7 @@ static const char usage[] =
     "                       (/path) that http may connect to\n"
     "  --allow-fw[=TABLES]  firewall tables (name, or family:name) that fw.apply may change\n"
     "  --allow-sys[=ITEMS]  system state the script may read: net (links, addresses, routes, sockets),\n"
-    "                       systemd (units), journal (journal.read, journal.follow)\n"
+    "                       systemd (units), journal (journal.read, journal.follow, and journal.send)\n"
     "  --allow-netcfg[=LINKS] network links that may be made, deleted or changed (settings, addresses,\n"
     "                       routes, neighbors)\n"
     "  --allow-systemd[=UNITS] systemd units that may be started, stopped, enabled, ... (without a\n"
