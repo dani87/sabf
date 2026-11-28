@@ -811,6 +811,16 @@ static bool is_dir(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+// Under --allow-read the walk lists and stats only where it may read: a directory reached through ".." or a
+// symlink that leads outside is skipped, as Python skips one it can't read. Names in one it may read are listed.
+static bool glob_readable(Glob *g, const char *path) {
+    return guard_read_allowed(g->S, *path ? path : ".", true);
+}
+
+static bool glob_dir(Glob *g) {
+    return glob_readable(g, g->path.text) && is_dir(g->path.text);
+}
+
 // Matches the components from comp on, inside the directory g->path.
 static void glob_walk(Glob *g, const char *comp) {
     while (*comp == '/') comp++;
@@ -828,15 +838,17 @@ static void glob_walk(Glob *g, const char *comp) {
             name[n++] = *p;
         }
         name[n] = '\0';
+        if (last && !glob_readable(g, g->path.text)) return;  // the lstat looks inside it
         size_t old = path_push(&g->path, name);
         if (old == (size_t)-1) return;
         struct stat st;
         if (!last) glob_walk(g, rest);
-        else if (lstat(g->path.text, &st) == 0 && (!dir_only || is_dir(g->path.text))) glob_add(g, dir_only);
+        else if (lstat(g->path.text, &st) == 0 && (!dir_only || glob_dir(g))) glob_add(g, dir_only);
         path_pop(&g->path, old);
         return;
     }
-    if (!push_dir_names(g->S, g->path.len ? g->path.text : ".", true, g->line)) return;
+    if (!glob_readable(g, g->path.text) || !push_dir_names(g->S, g->path.len ? g->path.text : ".", true, g->line))
+        return;
     ObjList *names = AS_LIST(g->S->stack[g->S->sp - 1]);
     for (int i = 0; i < names->count; ++i) {
         const char *name = AS_STRING(names->items[i])->chars;
@@ -844,8 +856,8 @@ static void glob_walk(Glob *g, const char *comp) {
         size_t old = path_push(&g->path, name);
         if (old == (size_t)-1) continue;
         if (!last) {
-            if (is_dir(g->path.text)) glob_walk(g, rest);
-        } else if (!dir_only || is_dir(g->path.text)) {
+            if (glob_dir(g)) glob_walk(g, rest);
+        } else if (!dir_only || glob_dir(g)) {
             glob_add(g, dir_only);
         }
         path_pop(&g->path, old);
@@ -1481,8 +1493,10 @@ static bool follow_wait(SabfState *S, ObjFile *f, int line) {
             return true;
         }
         if (stat(path, &st) == 0 && ((uint64_t)st.st_dev != f->dev || (uint64_t)st.st_ino != f->ino)) {
-            int fd = open(path, O_RDONLY | O_CLOEXEC);
             struct stat old;
+            if (fstat(f->fd, &old) == 0 && (int64_t)old.st_size > f->off) return true;  // read the old file's rest
+            guard_read(S, path, true, line);  // the path may lead elsewhere now (a symlink), checked before open
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
             if (fd >= 0 && fstat(f->fd, &old) == 0 && (int64_t)old.st_size > f->off) {
                 close(fd);  // the old file got more first: read that
                 return true;

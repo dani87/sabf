@@ -1,0 +1,19 @@
+# fs.follow checks read permission again when it reopens a rotated path: a symlink put there can't lead it
+# outside the allow list. The child runs with read and write allowed only in its own directory.
+tmp = run("mktemp", "-d").out.strip()
+allowed = fs.join(tmp, "allowed")
+fs.mkdir(allowed)
+fs.write(fs.join(tmp, "secret"), "TOP-SECRET\n")
+fs.write(fs.join(allowed, "log"), "first\n")
+script = fs.join(tmp, "follow.sab")
+fs.write(script, """
+log = ALLOWED + "/log"
+for line in fs.follow(log, from_start=true, timeout=5s):
+    print("got:", line)
+    fs.rm(log)
+    fs.symlink(SECRET, log)
+""".replace("ALLOWED", repr(allowed)).replace("SECRET", repr(fs.join(tmp, "secret"))))
+r = run("./sabf", "--allow-read=" + allowed, "--allow-write=" + allowed, script, check=false)
+print(r.code, r.out, end="")       # 1 got: first
+print(r.err.replace(tmp, "TMP"), end="")  # NotAllowedError: Not allowed to read TMP/allowed/log (see --allow-read) on line 3
+run("rm", "-rf", tmp)

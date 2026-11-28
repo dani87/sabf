@@ -161,6 +161,11 @@ void guard_write(SabfState *S, const char *path, bool follow, int line) {
     check_path(S, GUARD_WRITE, path, follow, line);
 }
 
+// Whether guard_read lets path through, for walks that skip what they may not read (fs.glob)
+bool guard_read_allowed(SabfState *S, const char *path, bool follow) {
+    return path_allowed(S, GUARD_READ, path, follow);
+}
+
 // For a look at a path before the change's record is open (http.download's "is it a directory?"), so the look
 // itself can't tell a script what exists where it may not write; the change then calls guard_write
 bool guard_write_allowed(SabfState *S, const char *path, bool follow) {
