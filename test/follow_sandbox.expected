@@ -1,0 +1,2 @@
+1 got: first
+NotAllowedError: Not allowed to read TMP/allowed/log (see --allow-read) on line 3

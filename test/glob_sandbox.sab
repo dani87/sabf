@@ -1,0 +1,8 @@
+# flags: --allow-read=test/zoneinfo
+# Under --allow-read, fs.glob lists and looks only inside directories it may read; one outside the allow list
+# (reached through "..", or a symlink) is skipped, as Python's glob skips one it can't read.
+print(fs.glob("test/zoneinfo/*/../../*"))                   # []: test/ isn't listed
+print(fs.glob("test/zoneinfo/*/../../glob_sandbox.sab"))    # []: nor looked into, so nothing tells whether it exists
+print(len(fs.glob("test/zoneinfo/*/../*/")))                # 25: test/zoneinfo itself may be read (5 x 5)
+print(fs.glob("test/zoneinfo/Test/*"))                      # ["test/zoneinfo/Test/BadAbbr", "test/zoneinfo/Test/NoAbbr"]
+fs.glob("test/*")  # NotAllowedError: the directory before the first wildcard still raises

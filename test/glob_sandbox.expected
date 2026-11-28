@@ -1,0 +1,7 @@
+[]
+[]
+25
+["test/zoneinfo/Test/BadAbbr", "test/zoneinfo/Test/NoAbbr"]
+[stderr]
+NotAllowedError: Not allowed to read test/ (see --allow-read) on line 8
+[exit 1]
