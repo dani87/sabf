@@ -5,7 +5,7 @@
 // (--dry-run) and the audit log (--audit). run() and every function that changes files go through
 // here; see the comment above audit_begin() in lang.h for the order of the calls.
 
-#define _XOPEN_SOURCE 700  // readlink, clock_gettime
+#define _GNU_SOURCE  // O_PATH, syscall (openat2)
 
 #include <ctype.h>
 #include <errno.h>
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include "lang.h"
@@ -135,10 +136,10 @@ bool find_program(const char *name, const char *path_var, char *out) {
 
 // ---- permissions ----
 
-static bool path_allowed(SabfState *S, int kind, const char *path, bool follow) {
+// real: the resolved path (PATH_MAX), filled when restricted for kind and resolvable
+static bool allowed_real(SabfState *S, int kind, const char *path, bool follow, char *real) {
     Guard *G = &S->guard;
     if (!G->restricted || G->all[kind]) return true;
-    char real[PATH_MAX];
     if (resolve(path, follow, real)) {
         for (const char *item = G->items[kind]; item && item < G->items[kind] + G->items_len[kind];
              item += strlen(item) + 1)
@@ -147,10 +148,18 @@ static bool path_allowed(SabfState *S, int kind, const char *path, bool follow) 
     return false;
 }
 
-static void check_path(SabfState *S, int kind, const char *path, bool follow, int line) {
-    if (path_allowed(S, kind, path, follow)) return;
+static bool path_allowed(SabfState *S, int kind, const char *path, bool follow) {
+    char real[PATH_MAX];
+    return allowed_real(S, kind, path, follow, real);
+}
+
+static void SABF_NORETURN refuse_path(SabfState *S, int kind, const char *path, int line) {
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s %.300s (see --allow-%s)", kind_names[kind], path,
                kind_names[kind]);
+}
+
+static void check_path(SabfState *S, int kind, const char *path, bool follow, int line) {
+    if (!path_allowed(S, kind, path, follow)) refuse_path(S, kind, path, line);
 }
 
 void guard_read(SabfState *S, const char *path, bool follow, int line) {
@@ -170,6 +179,87 @@ bool guard_read_allowed(SabfState *S, const char *path, bool follow) {
 // itself can't tell a script what exists where it may not write; the change then calls guard_write
 bool guard_write_allowed(SabfState *S, const char *path, bool follow) {
     return path_allowed(S, GUARD_WRITE, path, follow);
+}
+
+// ---- file calls in a restricted run (S-8) ----
+//
+// A check and the call after it are two steps, and a symlink put in between (by a parallel() worker, say)
+// would lead the call somewhere else. So path_at() resolves and checks the path, then opens its parent with
+// no symlink allowed on the way: the resolved path has none, so one found there was put in since the check.
+// The caller acts on the last part with the *at() calls without following it (p->nofollow, p->at_flags).
+
+// The kernel's struct open_how and RESOLVE_NO_SYMLINKS (linux/openat2.h): spelled out here, as rtnl.h does for
+// netlink, because builds without kernel headers (Alpine's build-base) must work too
+struct guard_open_how {
+    uint64_t flags, mode, resolve;
+};
+#define GUARD_RESOLVE_NO_SYMLINKS 0x04
+
+static int open_no_symlinks(const char *path, int flags) {
+    struct guard_open_how how = {(uint64_t)(flags | O_CLOEXEC), 0, GUARD_RESOLVE_NO_SYMLINKS};
+    return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
+}
+
+// held: a PathAt already open, closed before a refusal raises
+static int path_open(SabfState *S, PathAt *held, int kind, const char *path, bool follow, PathAt *p, int line) {
+    p->dir = AT_FDCWD;
+    p->name = path;
+    p->path = path;
+    p->kind = kind;
+    p->line = line;
+    p->nofollow = 0;
+    p->at_flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
+    p->restricted = S->guard.restricted && !S->guard.all[kind];
+    if (!p->restricted) return 0;
+    if (!allowed_real(S, kind, path, follow, p->real)) goto refused;
+    char *slash = strrchr(p->real, '/');  // the path is absolute
+    const char *dir = p->real;
+    if (!slash[1]) {
+        p->name = ".";  // "/" itself
+    } else {
+        p->name = slash + 1;
+        *slash = '\0';
+        if (slash == p->real) dir = "/";
+    }
+    p->nofollow = O_NOFOLLOW;
+    p->at_flags = AT_SYMLINK_NOFOLLOW;
+    p->dir = open_no_symlinks(dir, O_PATH | O_DIRECTORY);
+    if (p->dir >= 0) return 0;
+    if (errno != ELOOP) return errno;
+refused:
+    if (held) path_done(held);
+    refuse_path(S, kind, path, line);
+}
+
+int path_at(SabfState *S, int kind, const char *path, bool follow, PathAt *p, int line) {
+    return path_open(S, NULL, kind, path, follow, p, line);
+}
+
+int path_at_also(SabfState *S, PathAt *held, int kind, const char *path, bool follow, PathAt *p, int line) {
+    return path_open(S, held, kind, path, follow, p, line);
+}
+
+void path_done(PathAt *p) {
+    if (p->dir >= 0) close(p->dir);
+    p->dir = AT_FDCWD;
+}
+
+void path_fail(SabfState *S, PathAt *p, int err) {
+    path_done(p);
+    // a symlink where the check saw none, or a last part that turned into one: changed since the check
+    if (p->restricted && (err == ELOOP || err == EOPNOTSUPP)) refuse_path(S, p->kind, p->path, p->line);
+    os_error(S, p->line, err, "%s", p->path);
+}
+
+// fchmodat() on p. Not following a symlink: fchmodat2 (Linux 6.6), else libc's way through /proc
+int path_chmod(PathAt *p, unsigned mode) {
+#ifdef SYS_fchmodat2
+    if (p->at_flags) {
+        long rc = syscall(SYS_fchmodat2, p->dir, p->name, (mode_t)mode, p->at_flags);
+        if (rc == 0 || errno != ENOSYS) return (int)rc;
+    }
+#endif
+    return fchmodat(p->dir, p->name, (mode_t)mode, p->at_flags);
 }
 
 int guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line) {
@@ -361,6 +451,12 @@ static void clear_env(SabfState *S, const void *unused) {
 
 int sabf_restrict(SabfState *S) {
     if (S->guard.restricted) return SABF_OK;
+    int probe = open_no_symlinks("/", O_PATH | O_DIRECTORY);  // path_at() needs it: refuse rather than leak
+    if (probe < 0) {
+        set_error(S, "--sandbox and --allow-* need openat2() (Linux 5.6 or later): %s", strerror(errno));
+        return SABF_ERROR;
+    }
+    close(probe);
     int status = protected_call(S, clear_env, NULL);
     if (status == SABF_OK) S->guard.restricted = true;
     return status;

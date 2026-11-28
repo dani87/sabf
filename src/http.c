@@ -601,10 +601,18 @@ static mbedtls_x509_crt *ca_chain(Req *r) {
 
 // A PEM file's text, NUL-terminated (Mbed TLS wants the NUL counted), into a malloc'd buffer
 static unsigned char *read_pem(Req *r, const char *what, const char *path, size_t *len) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) os_error(r->S, r->line, errno, "%s(): can't read the %s %s", r->fname, what, path);
+    PathAt p;  // checked (load_files) and opened as one: a symlink put in since can't lead elsewhere
+    int err = path_at(r->S, GUARD_READ, path, true, &p, r->line);
+    int fd = err ? -1 : openat(p.dir, p.name, O_RDONLY | O_CLOEXEC | p.nofollow);
+    if (fd < 0) {
+        if (!err) err = errno;
+        if (p.restricted && err == ELOOP) path_fail(r->S, &p, err);  // NotAllowedError
+        path_done(&p);
+        os_error(r->S, r->line, err, "%s(): can't read the %s %s", r->fname, what, path);
+    }
+    path_done(&p);
     struct stat st;
-    int err = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : 0;
+    err = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : 0;
     if (err) {
         close(fd);
         os_error(r->S, r->line, err, "%s(): can't read the %s %s", r->fname, what, path);
@@ -1716,6 +1724,7 @@ static Req *new_req(SabfState *S, const char *fname, int line) {
     r->fname = fname;
     r->fd = -1;
     r->file.fd = -1;
+    r->file.dir = AT_FDCWD;
     r->mode = -1;
     r->same_origin = true;
     r->reason = "";

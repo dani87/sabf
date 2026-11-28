@@ -1,0 +1,44 @@
+# A sandboxed script can't win a race between the permission check and the call: one parallel() worker swaps
+# a file in the allowed directory for a symlink to a file outside, while the other reads or writes it. Each
+# call acts on exactly the path it checked, so the reader never sees the secret and the victim stays as it
+# was. The child runs with read and write allowed only in its own directory.
+tmp = run("mktemp", "-d").out.strip()
+allowed = fs.join(tmp, "allowed")
+fs.mkdir(allowed)
+fs.write(fs.join(tmp, "secret"), "TOP-SECRET\n")
+fs.write(fs.join(tmp, "victim"), "untouched\n")
+script = fs.join(tmp, "race.sab")
+fs.write(script, """
+def job(i):
+    x = __A__ + "/x"
+    if i == 0 or i == 2:
+        for n in range(3000):
+            try:
+                fs.rm(x)
+            except Error:
+                pass
+            try:
+                if i == 0 and n % 2 == 1:
+                    fs.write(x, "plain\\n", atomic=false)
+                else:
+                    fs.symlink(__S__ if i == 0 else __V__, x)
+            except Error:
+                pass
+        return 0
+    got = 0
+    for n in range(3000):
+        try:
+            if i == 1 and "TOP-SECRET" in fs.read(x):
+                got += 1
+            if i == 3:
+                fs.write(x, "OVERWRITTEN\\n", atomic=n % 2 == 0)
+        except Error:
+            pass
+    return got
+print("secret read", parallel(job, [0, 1], workers=2)[1], "times")
+parallel(job, [2, 3], workers=2)
+""".replace("__A__", repr(allowed)).replace("__S__", repr(fs.join(tmp, "secret"))).replace("__V__", repr(fs.join(tmp, "victim"))))
+r = run("./sabf", "--allow-read=" + allowed, "--allow-write=" + allowed, script, check=false)
+print(r.code, r.out + r.err, end="")         # 0 secret read 0 times
+print(fs.read(fs.join(tmp, "victim")), end="")  # untouched
+run("rm", "-rf", tmp)
