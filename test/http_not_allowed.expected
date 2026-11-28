@@ -16,3 +16,8 @@ OSError: http.download(): can't connect to 127.0.0.1 port 1: Connection refused
 NotAllowedError: Not allowed to write /nonexistent/other (see --allow-write)
 NotAllowedError: Not allowed to write test (see --allow-write)
 NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)
+NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)
+OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+NotAllowedError: Not allowed to read /etc/passwd (see --allow-read)
+NotAllowedError: Not allowed to read /etc/passwd (see --allow-read)
+NotAllowedError: Not allowed to read /etc/ssl/certs (see --allow-read)

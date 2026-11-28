@@ -1,0 +1,28 @@
+# In a sandbox, the SSL_CERT_FILE a script is started with (passed in with --allow-env) is trusted like the
+# system's CA certificates and needs no --allow-read; the same variable set by the script to another file does.
+# Without --allow-env, setting it to the hidden value is checked too, so a guess can't be told apart.
+tmp = run("mktemp", "-d").out.strip()
+script = fs.join(tmp, "ca.sab")
+fs.write(script, """
+def get():
+    try:
+        http.get("https://127.0.0.1:1/")
+    except Error as e:
+        print(e.kind.name + ":", e)
+get()
+env["SSL_CERT_FILE"] = "test/http/self.pem"
+get()
+env["SSL_CERT_FILE"] = "test/http/ca.pem"
+get()
+""")
+for allow in [["--allow-env=SSL_CERT_FILE"], ["--allow-env=HOME"]]:
+    r = run("./sabf", "--allow-net=127.0.0.1:1", allow, script, env={"SSL_CERT_FILE": "test/http/ca.pem"}, check=false)
+    print(r.code, r.out + r.err, end="")
+# 0 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+# NotAllowedError: Not allowed to read test/http/self.pem (see --allow-read)
+# OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused
+# 0 OSError: http.get(): can't connect to 127.0.0.1 port 1: Connection refused    (the distribution's bundle)
+# NotAllowedError: Not allowed to read test/http/self.pem (see --allow-read)
+# NotAllowedError: Not allowed to read test/http/ca.pem (see --allow-read)
+run("rm", "-rf", tmp)
+# needs: full
