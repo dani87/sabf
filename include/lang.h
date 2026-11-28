@@ -586,6 +586,25 @@ Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line);
 // sabf_rethrow().
 void guard_read(SabfState *S, const char *path, bool follow, int line);
 void guard_write(SabfState *S, const char *path, bool follow, int line);
+// A file to act on with the *at() calls (S-8). In a restricted run path_at() resolves path, checks it for kind
+// (GUARD_READ / GUARD_WRITE; NotAllowedError) and opens its parent O_PATH with no symlinks on the way, so a
+// symlink put in after the check can't lead the call elsewhere: use dir and name, with nofollow in open
+// flags and at_flags in fstatat() / fchownat() / fchmodat(). Unrestricted: dir is AT_FDCWD, name the path,
+// at_flags AT_SYMLINK_NOFOLLOW only when !follow. Returns 0, or the errno of a parent that can't be opened
+// (dir then needs no path_done). path_fail() closes it and raises: NotAllowedError for a symlink found
+// where there was none (ELOOP), else an OSError naming path.
+typedef struct {
+    int         dir, nofollow, at_flags, kind, line;
+    bool        restricted;
+    const char *name, *path;
+    char        real[4096];
+} PathAt;
+int  path_at(SabfState *S, int kind, const char *path, bool follow, PathAt *p, int line);
+// path_at() for a second path while held is open: a refusal closes held before it raises
+int  path_at_also(SabfState *S, PathAt *held, int kind, const char *path, bool follow, PathAt *p, int line);
+void path_done(PathAt *p);
+void SABF_NORETURN path_fail(SabfState *S, PathAt *p, int err);
+int  path_chmod(PathAt *p, unsigned mode);  // fchmodat() with p's flags: 0, or -1 with errno
 bool guard_read_allowed(SabfState *S, const char *path, bool follow);   // whether guard_read lets it through
 bool guard_write_allowed(SabfState *S, const char *path, bool follow);  // whether guard_write lets it through
 // Checks run() may start argv0, found with the child's PATH and cwd. Returns 0 when commands aren't
@@ -707,10 +726,12 @@ void SABF_NORETURN os_error(SabfState *S, int line, int err, const char *fmt, ..
 // An atomic write in progress (fs.c): fs_atomic_open, writes to fd, then fs_atomic_commit or fs_atomic_abort
 typedef struct {
     int      fd;            // -1: none open
+    int      dir;           // what target and tmp are relative to: AT_FDCWD, or (restricted) their directory
+    size_t   name_at;       // where the names relative to dir start in target and tmp (0 with AT_FDCWD)
     bool     exists;        // the target was there: its owner is kept (as root)
     unsigned mode, uid, gid;
     bool     chown;         // set uid and gid even when not root ((unsigned)-1: leave that one)
-    char     target[4096];  // the path, or where its symlink points
+    char     target[4096];  // the path, or where its symlink points (resolved when restricted)
     char     tmp[4096 + 32];
 } FsAtomic;
 void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int line);  // mode -1: keep

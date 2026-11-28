@@ -1,0 +1,47 @@
+# Every fs call works the same in a sandbox, where each one acts on the path it checked (resolved, through a
+# directory opened with no symlinks on the way). The child may read and write only inside its own directory.
+tmp = run("mktemp", "-d").out.strip()
+box = fs.join(tmp, "box")
+fs.mkdir(box)
+fs.write(fs.join(tmp, "outside"), "outside\n")
+script = fs.join(tmp, "files.sab")
+fs.write(script, """
+B = __B__
+def text(path):
+    return fs.read(path).strip()
+fs.mkdir(B + "/a/b/c")                      # parents outside the allow list exist already: skipped
+fs.write(B + "/a/f", "one\\n")
+fs.write(B + "/a/g", "two\\n", atomic=false)
+print(text(B + "/a/f"), fs.lines(B + "/a/g"), fs.exists(B + "/a"), fs.isfile(B + "/a/f"), fs.isdir(B + "/a"))
+print(fs.listdir(B + "/a"), [fs.basename(p) for p in fs.glob(B + "/a/*")])
+fs.copy(B + "/a/f", B + "/a/f2")
+fs.copy(B + "/a", B + "/copy", true)
+print(fs.listdir(B + "/copy"), text(B + "/copy/f2"))
+fs.symlink("f", B + "/a/link")
+print(fs.readlink(B + "/a/link"), text(B + "/a/link"), fs.stat(B + "/a/link").islink, fs.stat(B + "/a/link").size)
+fs.chmod(B + "/a/link", 0o600)              # follows the link
+print(oct(fs.stat(B + "/a/f").mode))
+fs.chown(B + "/a/f")
+fs.move(B + "/a/g", B + "/a/link")          # replaces the link, not the file it points to
+print(text(B + "/a/f"), text(B + "/a/link"), fs.stat(B + "/a/link").islink)
+fs.move(B + "/a/f2", B + "/copy")           # into a directory
+print(sorted(fs.listdir(B + "/copy")))
+fs.update(B + "/a/f", "new\\n", backup=true)
+print(text(B + "/a/f"), text(fs.glob(B + "/a/f.*.bak")[0]))
+log = fs.open(B + "/log", "a")
+log.write("x\\n")
+log.close()
+for line in fs.open(B + "/log"):
+    print("log:", line)
+fs.rm(B + "/copy", true)
+fs.rm(B + "/a/link")
+print(fs.exists(B + "/copy"), fs.exists(B + "/a/link"), len(fs.listdir(B + "/a")))
+fs.symlink(__O__, B + "/out")               # a link may point anywhere; using it is checked
+print(fs.readlink(B + "/out") == __O__)
+fs.read(B + "/out")
+""".replace("__B__", repr(box)).replace("__O__", repr(fs.join(tmp, "outside"))))
+r = run("./sabf", "--allow-read=" + box, "--allow-write=" + box, script, check=false)
+print(r.code, r.out, end="")
+print(r.err.replace(tmp, "TMP"), end="")
+print(fs.read(fs.join(tmp, "outside")), end="")  # outside
+run("rm", "-rf", tmp)

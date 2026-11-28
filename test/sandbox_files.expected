@@ -1,0 +1,13 @@
+1 one ["two"] true true true
+["b", "f", "g"] ["b", "f", "g"]
+["b", "f", "f2", "g"] one
+f one true 4
+0o600
+one two false
+["b", "f", "f2", "g"]
+new one
+log: x
+false false 3
+true
+NotAllowedError: Not allowed to read TMP/box/out (see --allow-read) on line 34
+outside

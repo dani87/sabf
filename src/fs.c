@@ -124,6 +124,40 @@ static const char *base_name(const char *path) {
     return slash ? slash + 1 : path;
 }
 
+// ---- calls on paths ----
+// Every call on a path goes through path_at() (lang.h), so a restricted run acts on exactly what it checked.
+
+// stat(), or lstat() without follow: 0 or errno
+static int at_stat(SabfState *S, int kind, const char *path, bool follow, struct stat *st, int line) {
+    PathAt p;
+    int err = path_at(S, kind, path, follow, &p, line);
+    if (err) return err;
+    err = fstatat(p.dir, p.name, st, p.at_flags) == 0 ? 0 : errno;
+    path_done(&p);
+    return err;
+}
+
+// open() following a symlink, with O_CLOEXEC: the fd, or -1 with errno set. If every descriptor is in use it
+// collects first: files left open (after a break) close when they're garbage.
+static int at_open(SabfState *S, int kind, const char *path, int flags, mode_t mode, int line) {
+    PathAt p;
+    int err = path_at(S, kind, path, true, &p, line);
+    if (err) {
+        errno = err;
+        return -1;
+    }
+    int fd = openat(p.dir, p.name, flags | p.nofollow | O_CLOEXEC, mode);
+    if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
+        sabf_collect(S);
+        fd = openat(p.dir, p.name, flags | p.nofollow | O_CLOEXEC, mode);
+    }
+    err = errno;
+    if (fd < 0 && p.restricted && err == ELOOP) path_fail(S, &p, err);  // a symlink put in since the check
+    path_done(&p);
+    errno = err;
+    return fd;
+}
+
 // ---- reading ----
 
 // Reads a whole file into a bytes buffer pushed onto the stack; *used is how much is filled.
@@ -136,7 +170,7 @@ ObjString *fs_read_file(SabfState *S, const char *path, size_t *used, int line) 
 
 // The file's bytes, without a permission check; pushes the buffer
 static ObjString *read_whole(SabfState *S, const char *path, size_t *used, int line) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);
     if (fd < 0) os_error(S, line, errno, "%s", path);
     struct stat st;
     size_t cap = 4096;
@@ -272,17 +306,36 @@ static mode_t current_umask(void) {
 // old file or the new one and never half of one. A symlink is followed: its target is replaced, not the
 // link. An existing file keeps its mode, and its owner when running as root. Raises on failure; afterwards
 // the caller writes to a->fd, then calls fs_atomic_commit() or fs_atomic_abort().
+// Restricted, target is the resolved path and the calls are relative to its directory (opened with no symlinks:
+// path_at), not following the last part.
+static void SABF_NORETURN atomic_fail(SabfState *S, FsAtomic *a, bool refused, int err, const char *path, int line) {
+    fs_atomic_abort(a);
+    if (refused) guard_write(S, path, true, line);  // raises: the path changed since it was checked
+    os_error(S, line, err, "%s", path);
+}
+
 void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int line) {
     a->fd = -1;
+    a->dir = AT_FDCWD;
+    a->name_at = 0;
     struct stat st;
-    if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, path, true, &p, line);
+    if (err) os_error(S, line, err, "%s", path);
+    if (p.restricted) {
+        a->dir = p.dir;  // a owns it now
+        int n = snprintf(a->target, sizeof(a->target), "%s/%s", p.real, p.name);  // p.real: the directory ("" for /)
+        if (n < 0 || (size_t)n >= sizeof(a->target)) atomic_fail(S, a, false, ENAMETOOLONG, path, line);
+        a->name_at = (size_t)n - strlen(p.name);
+    } else if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
         if (!realpath(path, a->target)) os_error(S, line, errno, "%s", path);
     } else if (snprintf(a->target, sizeof(a->target), "%s", path) >= (int)sizeof(a->target)) {
         os_error(S, line, ENAMETOOLONG, "%s", path);
     }
-    a->exists = stat(a->target, &st) == 0;
-    if (!a->exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
-    if (a->exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
+    a->exists = fstatat(a->dir, a->target + a->name_at, &st, p.at_flags) == 0;
+    if (!a->exists && errno != ENOENT) atomic_fail(S, a, false, errno, path, line);
+    if (a->exists && S_ISLNK(st.st_mode)) atomic_fail(S, a, true, ELOOP, path, line);  // restricted: put in since
+    if (a->exists && S_ISDIR(st.st_mode)) atomic_fail(S, a, false, EISDIR, path, line);
     a->mode = mode >= 0 ? (unsigned)mode : a->exists ? (unsigned)(st.st_mode & 07777) : 0666 & ~(unsigned)current_umask();
     a->uid = a->exists ? (unsigned)st.st_uid : 0;
     a->gid = a->exists ? (unsigned)st.st_gid : 0;
@@ -290,10 +343,18 @@ void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int l
 
     const char *base = base_name(a->target);
     int n = snprintf(a->tmp, sizeof(a->tmp), "%.*s.%s.sabf-XXXXXX", (int)(base - a->target), a->target, base);
-    if (n < 0 || (size_t)n >= sizeof(a->tmp)) os_error(S, line, ENAMETOOLONG, "%s", path);
-    a->fd = mkstemp(a->tmp);
-    if (a->fd < 0) os_error(S, line, errno, "%s", path);
-    fcntl(a->fd, F_SETFD, FD_CLOEXEC);
+    if (n < 0 || (size_t)n >= sizeof(a->tmp)) atomic_fail(S, a, false, ENAMETOOLONG, path, line);
+    // mkstemp() has no *at() form: the same, with O_EXCL making a guessed name harmless
+    static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t r = (uint64_t)ts.tv_nsec * 0x9e3779b97f4a7c15u ^ (uint64_t)ts.tv_sec ^ ((uint64_t)getpid() << 32);
+    for (int tries = 0; a->fd < 0; ++tries) {
+        r = r * 6364136223846793005u + 1442695040888963407u + (uint64_t)(uintptr_t)a;
+        for (int i = 0; i < 6; ++i) a->tmp[n - 6 + i] = digits[(r >> (8 * i + 3)) % 62];
+        a->fd = openat(a->dir, a->tmp + a->name_at, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (a->fd < 0 && (errno != EEXIST || tries == 100)) atomic_fail(S, a, false, errno, path, line);
+    }
 }
 
 // 0, or the errno of a failed write
@@ -303,10 +364,13 @@ int fs_atomic_write(FsAtomic *a, const char *data, size_t len) {
 
 // Closes and removes the temporary file, if one is open
 void fs_atomic_abort(FsAtomic *a) {
-    if (a->fd < 0) return;
-    close(a->fd);
-    unlink(a->tmp);
-    a->fd = -1;
+    if (a->fd >= 0) {
+        close(a->fd);
+        unlinkat(a->dir, a->tmp + a->name_at, 0);
+        a->fd = -1;
+    }
+    if (a->dir >= 0) close(a->dir);
+    a->dir = AT_FDCWD;
 }
 
 // Puts the temporary file in place of the target (path is what errors name)
@@ -318,20 +382,28 @@ void fs_atomic_commit(SabfState *S, FsAtomic *a, const char *path, int line) {
     if (!err && fsync(a->fd) != 0) err = errno;
     if (close(a->fd) != 0 && !err) err = errno;
     a->fd = -1;
-    if (!err && rename(a->tmp, a->target) != 0) err = errno;
+    if (!err && renameat(a->dir, a->tmp + a->name_at, a->dir, a->target + a->name_at) != 0) err = errno;
     if (err) {
-        unlink(a->tmp);
+        unlinkat(a->dir, a->tmp + a->name_at, 0);
+        fs_atomic_abort(a);
         os_error(S, line, err, "%s", path);
     }
     // Make the rename itself durable. Failing here can't undo the write, so it's best-effort.
-    const char *base = base_name(a->target);
-    char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%.*s", base == a->target ? 1 : (int)(base - a->target), base == a->target ? "." : a->target);
-    int dfd = open(dir, O_RDONLY | O_CLOEXEC);
+    int dfd;
+    if (a->dir >= 0) {
+        dfd = openat(a->dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } else {
+        const char *base = base_name(a->target);
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%.*s", base == a->target ? 1 : (int)(base - a->target),
+                 base == a->target ? "." : a->target);
+        dfd = open(dir, O_RDONLY | O_CLOEXEC);
+    }
     if (dfd >= 0) {
         fsync(dfd);
         close(dfd);
     }
+    fs_atomic_abort(a);  // closes the directory
 }
 
 void fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line) {
@@ -346,8 +418,8 @@ void fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, 
 }
 
 static void write_plain(SabfState *S, const char *path, ObjString *data, int mode, bool append, int line) {
-    int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC);
-    int fd = open(path, flags, mode >= 0 ? (mode_t)mode : 0666);
+    int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+    int fd = at_open(S, GUARD_WRITE, path, flags, mode >= 0 ? (mode_t)mode : 0666, line);
     if (fd < 0) os_error(S, line, errno, "%s", path);
     int err = write_all(fd, data->chars, data->len);
     if (!err && mode >= 0 && fchmod(fd, (mode_t)mode) != 0) err = errno;
@@ -386,7 +458,7 @@ static Value fs_append(SabfState *S, int argc, Value *args, int line) {
 
 // ---- fs.update and fs.diff ----
 
-static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mode, int line);
+static void copy_file(SabfState *S, int src_kind, const char *src, const char *dst, mode_t mode, int line);
 static unsigned owner_id(SabfState *S, const char *fname, Value v, int i, int line);
 
 // The diff fs.update shows under --dry-run, to stderr
@@ -407,7 +479,8 @@ static void show_diff(SabfState *S, const char *path, bool exists, const char *o
 
 // Keeps the old file as <target>.<local time>.bak (.1.bak, .2.bak, ... if taken): a hard link, so the
 // rename that follows leaves it the old content, or a copy where links aren't possible.
-static void make_backup(SabfState *S, const char *target, int line) {
+static void make_backup(SabfState *S, FsAtomic *a, int line) {
+    const char *target = a->target;
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -418,14 +491,16 @@ static void make_backup(SabfState *S, const char *target, int line) {
                   : snprintf(path, sizeof(path), "%s.%s.bak", target, stamp);
         if (n < 0 || (size_t)n >= sizeof(path)) os_error(S, line, ENAMETOOLONG, "%s", target);
         guard_write(S, path, false, line);
-        if (link(target, path) == 0) return;
+        // in the target's directory: a->dir when restricted, and then the backup's name starts at name_at too
+        if (linkat(a->dir, target + a->name_at, a->dir, path + a->name_at, 0) == 0) return;
         if (errno == EEXIST) continue;
         struct stat st;
         if (errno != EPERM && errno != EXDEV && errno != EMLINK && errno != ENOTSUP && errno != EOPNOTSUPP)
             os_error(S, line, errno, "%s", path);
-        if (lstat(path, &st) == 0) continue;
-        if (stat(target, &st) != 0) os_error(S, line, errno, "%s", target);
-        copy_file(S, target, path, st.st_mode, line);
+        if (fstatat(a->dir, path + a->name_at, &st, AT_SYMLINK_NOFOLLOW) == 0) continue;
+        int err = at_stat(S, GUARD_READ, target, true, &st, line);
+        if (err) os_error(S, line, err, "%s", target);
+        copy_file(S, GUARD_READ, target, path, st.st_mode, line);
         return;
     }
 }
@@ -497,8 +572,9 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     guard_write(S, path, true, line);
     guard_read(S, path, true, line);  // it reads the old content, shows it in a diff and links it as a backup
     struct stat st;
-    bool exists = stat(path, &st) == 0;
-    if (!exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
+    int serr = at_stat(S, GUARD_WRITE, path, true, &st, line);
+    bool exists = serr == 0;
+    if (!exists && serr != ENOENT) os_error(S, line, serr, "%s", path);
     if (exists && S_ISDIR(st.st_mode)) os_error(S, line, EISDIR, "%s", path);
     size_t oldlen = 0;
     const char *old = "";
@@ -527,8 +603,12 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     }
 
     if (!content) {  // only the mode or owner
-        if (chmod_ && chmod(path, (mode_t)mode) != 0) os_error(S, line, errno, "%s", path);
-        if (chown_ && chown(path, (uid_t)uid, (gid_t)gid) != 0) os_error(S, line, errno, "%s", path);
+        PathAt p;
+        int err = path_at(S, GUARD_WRITE, path, true, &p, line);
+        if (!err && chmod_ && path_chmod(&p, (unsigned)mode) != 0) err = errno;
+        if (!err && chown_ && fchownat(p.dir, p.name, (uid_t)uid, (gid_t)gid, p.at_flags) != 0) err = errno;
+        if (err) path_fail(S, &p, err);
+        path_done(&p);
         audit_end(S, AUDIT_NO_CODE);
         S->sp = base;
         return make_bool(true);
@@ -536,6 +616,7 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     FsAtomic *a = malloc(sizeof(FsAtomic));  // freed (and the temporary file removed) on any error
     if (!a) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
     a->fd = -1;
+    a->dir = AT_FDCWD;
     jmp_buf on_error, *outer = S->error_jmp;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
@@ -578,7 +659,7 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
         S->sp = top;
         update_record(S, args[0], changes, line);
     }
-    if (backup && a->exists) make_backup(S, a->target, line);
+    if (backup && a->exists) make_backup(S, a, line);
     fs_atomic_commit(S, a, path, line);
     S->error_jmp = outer;
     free(a);
@@ -615,7 +696,7 @@ static Value fs_exists(SabfState *S, int argc, Value *args, int line) {
     struct stat st;
     const char *path = fs_path_arg(S, "fs.exists", args[0], line);
     guard_read(S, path, true, line);
-    return make_bool(stat(path, &st) == 0);
+    return make_bool(at_stat(S, GUARD_READ, path, true, &st, line) == 0);
 }
 
 static Value fs_isfile(SabfState *S, int argc, Value *args, int line) {
@@ -623,7 +704,7 @@ static Value fs_isfile(SabfState *S, int argc, Value *args, int line) {
     struct stat st;
     const char *path = fs_path_arg(S, "fs.isfile", args[0], line);
     guard_read(S, path, true, line);
-    return make_bool(stat(path, &st) == 0 && S_ISREG(st.st_mode));
+    return make_bool(at_stat(S, GUARD_READ, path, true, &st, line) == 0 && S_ISREG(st.st_mode));
 }
 
 static Value fs_isdir(SabfState *S, int argc, Value *args, int line) {
@@ -631,7 +712,7 @@ static Value fs_isdir(SabfState *S, int argc, Value *args, int line) {
     struct stat st;
     const char *path = fs_path_arg(S, "fs.isdir", args[0], line);
     guard_read(S, path, true, line);
-    return make_bool(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+    return make_bool(at_stat(S, GUARD_READ, path, true, &st, line) == 0 && S_ISDIR(st.st_mode));
 }
 
 // ---- listing ----
@@ -656,12 +737,15 @@ static void push_names(SabfState *S, int count) {
 }
 
 // Pushes the sorted names in a directory, without . and .. If it can't be read, raises, or
-// with quiet returns false and pushes nothing.
-static bool push_dir_names(SabfState *S, const char *path, bool quiet, int line) {
-    DIR *dir = opendir(path);
+// with quiet returns false and pushes nothing. kind: the permission the listing is part of (fs.rm's is writing).
+static bool push_dir_names(SabfState *S, int kind, const char *path, bool quiet, int line) {
+    int fd = at_open(S, kind, path, O_RDONLY | O_DIRECTORY, 0, line);
+    DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
     if (!dir) {
+        int err = errno;
+        if (fd >= 0) close(fd);
         if (quiet) return false;
-        os_error(S, line, errno, "%s", path);
+        os_error(S, line, err, "%s", path);
     }
     scratch_reset(S);
     int count = 0;
@@ -688,7 +772,7 @@ static Value fs_listdir(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.listdir", argc, 0, 1, line);
     const char *path = argc == 1 ? fs_path_arg(S, "fs.listdir", args[0], line) : ".";
     guard_read(S, path, true, line);
-    push_dir_names(S, path, false, line);
+    push_dir_names(S, GUARD_READ, path, false, line);
     Value result = S->stack[S->sp - 1];
     pop(S, 1);
     return result;
@@ -806,9 +890,9 @@ static void glob_add(Glob *g, bool dir_only) {
     path_pop(&g->path, old);
 }
 
-static bool is_dir(const char *path) {
+static bool is_dir(SabfState *S, const char *path, int line) {
     struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return at_stat(S, GUARD_READ, path, true, &st, line) == 0 && S_ISDIR(st.st_mode);
 }
 
 // Under --allow-read the walk lists and stats only where it may read: a directory reached through ".." or a
@@ -818,7 +902,7 @@ static bool glob_readable(Glob *g, const char *path) {
 }
 
 static bool glob_dir(Glob *g) {
-    return glob_readable(g, g->path.text) && is_dir(g->path.text);
+    return glob_readable(g, g->path.text) && is_dir(g->S, g->path.text, g->line);
 }
 
 // Matches the components from comp on, inside the directory g->path.
@@ -843,11 +927,13 @@ static void glob_walk(Glob *g, const char *comp) {
         if (old == (size_t)-1) return;
         struct stat st;
         if (!last) glob_walk(g, rest);
-        else if (lstat(g->path.text, &st) == 0 && (!dir_only || glob_dir(g))) glob_add(g, dir_only);
+        else if (at_stat(g->S, GUARD_READ, g->path.text, false, &st, g->line) == 0 && (!dir_only || glob_dir(g)))
+            glob_add(g, dir_only);
         path_pop(&g->path, old);
         return;
     }
-    if (!glob_readable(g, g->path.text) || !push_dir_names(g->S, g->path.len ? g->path.text : ".", true, g->line))
+    if (!glob_readable(g, g->path.text) ||
+        !push_dir_names(g->S, GUARD_READ, g->path.len ? g->path.text : ".", true, g->line))
         return;
     ObjList *names = AS_LIST(g->S->stack[g->S->sp - 1]);
     for (int i = 0; i < names->count; ++i) {
@@ -910,11 +996,20 @@ static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
         if (i < p.len && p.text[i] != '/') continue;
         char saved = p.text[i];
         p.text[i] = '\0';
-        if (mkdir(p.text, mode) != 0) {
-            int err = errno;
+        // restricted: a parent outside the allow list isn't made (it has to be there already)
+        if (!guard_write_allowed(S, p.text, false)) {
+            p.text[i] = saved;
+            continue;
+        }
+        PathAt at;
+        int err = path_at(S, GUARD_WRITE, p.text, false, &at, line);
+        if (!err && mkdirat(at.dir, at.name, mode) != 0) err = errno;
+        path_done(&at);
+        if (err) {
             struct stat st;
-            if (err != EEXIST && !(err == EACCES && stat(p.text, &st) == 0)) os_error(S, line, err, "%s", p.text);
-            if (stat(p.text, &st) != 0) os_error(S, line, errno, "%s", p.text);
+            if (err != EEXIST && !(err == EACCES && at_stat(S, GUARD_WRITE, p.text, true, &st, line) == 0))
+                os_error(S, line, err, "%s", p.text);
+            if ((err = at_stat(S, GUARD_WRITE, p.text, true, &st, line)) != 0) os_error(S, line, err, "%s", p.text);
             if (!S_ISDIR(st.st_mode)) os_error(S, line, i == p.len ? EEXIST : ENOTDIR, "%s", p.text);
         }
         p.text[i] = saved;
@@ -923,23 +1018,38 @@ static Value fs_mkdir(SabfState *S, int argc, Value *args, int line) {
 }
 
 // Copies one regular file, with its permission bits. dst naming src itself (another name, a symlink, a hard link)
-// is an error, as in cp and shutil: opening it with O_TRUNC would empty both.
-static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mode, int line) {
-    int in = open(src, O_RDONLY | O_CLOEXEC);
-    if (in < 0) os_error(S, line, errno, "%s", src);
-    struct stat from, to;
-    if (fstat(in, &from) == 0 && stat(dst, &to) == 0 && from.st_dev == to.st_dev && from.st_ino == to.st_ino) {
+// is an error, as in cp and shutil: opening it with O_TRUNC would empty both. src_kind: the permission reading
+// src is part of (fs.move's is writing).
+static void copy_file(SabfState *S, int src_kind, const char *src, const char *dst, mode_t mode, int line) {
+    PathAt from, to;  // a refusal of dst closes from's directory
+    int err = path_at(S, src_kind, src, true, &from, line);
+    int to_err = err ? 0 : path_at_also(S, &from, GUARD_WRITE, dst, true, &to, line);
+    int in = err ? -1 : openat(from.dir, from.name, O_RDONLY | O_CLOEXEC | from.nofollow);
+    if (in < 0) {
+        if (!err) err = errno;
+        if (!to_err) path_done(&to);
+        path_fail(S, &from, err);  // src first, as before
+    }
+    path_done(&from);
+    if (to_err) {
         close(in);
+        os_error(S, line, to_err, "%s", dst);
+    }
+    struct stat in_st, out_st;
+    if (fstat(in, &in_st) == 0 && fstatat(to.dir, to.name, &out_st, to.at_flags) == 0 &&
+        in_st.st_dev == out_st.st_dev && in_st.st_ino == out_st.st_ino) {
+        close(in);
+        path_done(&to);
         sabf_raise(S, ERR_OS, line, "%s and %s are the same file", src, dst);
     }
-    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int out = openat(to.dir, to.name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | to.nofollow, 0600);
     if (out < 0) {
-        int err = errno;
+        err = errno;
         close(in);
-        os_error(S, line, err, "%s", dst);
+        path_fail(S, &to, err);
     }
+    path_done(&to);
     char buf[COPY_CHUNK];
-    int err = 0;
     const char *culprit = dst;
     for (;;) {
         ssize_t n = read(in, buf, sizeof(buf));
@@ -960,31 +1070,53 @@ static void copy_file(SabfState *S, const char *src, const char *dst, mode_t mod
 
 // Makes dst a symlink with src's target. Kept out of copy_tree, so its PATH_MAX buffer isn't in every level's
 // frame: a tree can be PATH_MAX / 2 levels deep.
-static SABF_NOINLINE void copy_link(SabfState *S, const char *src, const char *dst, int line) {
+static SABF_NOINLINE void copy_link(SabfState *S, int src_kind, const char *src, const char *dst, int line) {
     char target[PATH_MAX];
-    ssize_t n = readlink(src, target, sizeof(target) - 1);
-    if (n < 0) os_error(S, line, errno, "%s", src);
+    PathAt p;
+    int err = path_at(S, src_kind, src, false, &p, line);
+    ssize_t n = err ? -1 : readlinkat(p.dir, p.name, target, sizeof(target) - 1);
+    if (n < 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
     target[n] = '\0';
-    if (symlink(target, dst) != 0) os_error(S, line, errno, "%s", dst);
+    err = path_at(S, GUARD_WRITE, dst, false, &p, line);
+    if (err || symlinkat(target, p.dir, p.name) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
+}
+
+// Makes the directory path (mode 0700), or raises
+static SABF_NOINLINE void make_dir(SabfState *S, const char *path, int line) {
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, path, false, &p, line);
+    if (err || mkdirat(p.dir, p.name, 0700) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
+}
+
+// chmod(), following a symlink, or raises
+static SABF_NOINLINE void change_mode(SabfState *S, const char *path, mode_t mode, int line) {
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, path, true, &p, line);
+    if (err || path_chmod(&p, mode) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
 }
 
 // Copies a directory tree. Symlinks are copied as links; other special files are an error.
-static void copy_tree(SabfState *S, Path *src, Path *dst, mode_t mode, int line) {
-    if (mkdir(dst->text, 0700) != 0) os_error(S, line, errno, "%s", dst->text);
-    push_dir_names(S, src->text, false, line);
+static void copy_tree(SabfState *S, int src_kind, Path *src, Path *dst, mode_t mode, int line) {
+    make_dir(S, dst->text, line);
+    push_dir_names(S, src_kind, src->text, false, line);
     ObjList *names = AS_LIST(S->stack[S->sp - 1]);
     for (int i = 0; i < names->count; ++i) {
         const char *name = AS_STRING(names->items[i])->chars;
         size_t s_old = path_push(src, name), d_old = path_push(dst, name);
         if (s_old == (size_t)-1 || d_old == (size_t)-1) os_error(S, line, ENAMETOOLONG, "%s", src->text);
         struct stat st;
-        if (lstat(src->text, &st) != 0) os_error(S, line, errno, "%s", src->text);
+        int err = at_stat(S, src_kind, src->text, false, &st, line);
+        if (err) os_error(S, line, err, "%s", src->text);
         if (S_ISDIR(st.st_mode)) {
-            copy_tree(S, src, dst, st.st_mode, line);
+            copy_tree(S, src_kind, src, dst, st.st_mode, line);
         } else if (S_ISLNK(st.st_mode)) {
-            copy_link(S, src->text, dst->text, line);
+            copy_link(S, src_kind, src->text, dst->text, line);
         } else if (S_ISREG(st.st_mode)) {
-            copy_file(S, src->text, dst->text, st.st_mode, line);
+            copy_file(S, src_kind, src->text, dst->text, st.st_mode, line);
         } else {
             sabf_raise(S, ERR_OS, line, "%s: can't copy a special file (device, socket or pipe)", src->text);
         }
@@ -992,14 +1124,14 @@ static void copy_tree(SabfState *S, Path *src, Path *dst, mode_t mode, int line)
         path_pop(dst, d_old);
     }
     pop(S, 1);
-    if (chmod(dst->text, mode & 07777) != 0) os_error(S, line, errno, "%s", dst->text);
+    change_mode(S, dst->text, mode & 07777, line);
 }
 
 // Where copy and move put src: inside dst when dst is a directory, as cp and mv do.
 static void destination(SabfState *S, Path *out, const char *src, const char *dst, int line) {
     struct stat st;
     if (!path_set(out, dst)) os_error(S, line, ENAMETOOLONG, "%s", dst);
-    if (stat(dst, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (at_stat(S, GUARD_WRITE, dst, true, &st, line) == 0 && S_ISDIR(st.st_mode)) {
         char name[PATH_MAX];
         snprintf(name, sizeof(name), "%s", base_name(src));
         size_t n = strlen(name);
@@ -1024,18 +1156,19 @@ static bool inside_itself(const char *src, const char *to) {
 }
 
 // Copies src to the path `to` itself (copy and move have already put it inside a directory when dst is one).
-static void copy_to(SabfState *S, const char *src, Path *to, bool recursive, int line) {
+static void copy_to(SabfState *S, int src_kind, const char *src, Path *to, bool recursive, int line) {
     struct stat st;
-    if (stat(src, &st) != 0) os_error(S, line, errno, "%s", src);
+    int err = at_stat(S, src_kind, src, true, &st, line);
+    if (err) os_error(S, line, err, "%s", src);
     if (!S_ISDIR(st.st_mode)) {
-        copy_file(S, src, to->text, st.st_mode, line);
+        copy_file(S, src_kind, src, to->text, st.st_mode, line);
         return;
     }
     if (!recursive) sabf_raise(S, ERR_IS_A_DIRECTORY, line, "%s is a directory; use recursive=true to copy it", src);
     if (inside_itself(src, to->text)) sabf_raise(S, ERR_OS, line, "Can't copy the directory %s into itself (%s)", src, to->text);
     Path from;
     if (!path_set(&from, src)) os_error(S, line, ENAMETOOLONG, "%s", src);
-    copy_tree(S, &from, to, st.st_mode, line);
+    copy_tree(S, src_kind, &from, to, st.st_mode, line);
 }
 
 static const char *const copy_params[] = {NULL, NULL, "recursive"};
@@ -1050,24 +1183,33 @@ static Value fs_copy(SabfState *S, int argc, Value *args, int line) {
     if (dry_run_skip(S)) return make_nil();
     Path to;
     destination(S, &to, src, dst, line);
-    copy_to(S, src, &to, argc > 2 && is_truthy(args[2]), line);
+    copy_to(S, GUARD_READ, src, &to, argc > 2 && is_truthy(args[2]), line);
     return change_done(S);
 }
 
+// unlink(), or rmdir() with dir; never follows a symlink. Raises.
+static SABF_NOINLINE void remove_one(SabfState *S, const char *path, bool dir, int line) {
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, path, false, &p, line);
+    if (err || unlinkat(p.dir, p.name, dir ? AT_REMOVEDIR : 0) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
+}
+
 static void remove_tree(SabfState *S, Path *p, int line) {
-    push_dir_names(S, p->text, false, line);
+    push_dir_names(S, GUARD_WRITE, p->text, false, line);
     ObjList *names = AS_LIST(S->stack[S->sp - 1]);
     for (int i = 0; i < names->count; ++i) {
         size_t old = path_push(p, AS_STRING(names->items[i])->chars);
         if (old == (size_t)-1) os_error(S, line, ENAMETOOLONG, "%s", p->text);
         struct stat st;
-        if (lstat(p->text, &st) != 0) os_error(S, line, errno, "%s", p->text);
+        int err = at_stat(S, GUARD_WRITE, p->text, false, &st, line);
+        if (err) os_error(S, line, err, "%s", p->text);
         if (S_ISDIR(st.st_mode)) remove_tree(S, p, line);
-        else if (unlink(p->text) != 0) os_error(S, line, errno, "%s", p->text);
+        else remove_one(S, p->text, false, line);
         path_pop(p, old);
     }
     pop(S, 1);
-    if (rmdir(p->text) != 0) os_error(S, line, errno, "%s", p->text);
+    remove_one(S, p->text, true, line);
 }
 
 // Removes a file, a symlink (never what it points to) or, with recursive, a directory tree. The path is looked at
@@ -1085,14 +1227,15 @@ static void remove_any(SabfState *S, const char *path, bool recursive, bool miss
     if (realpath(path, real) && strcmp(real, "/") == 0) sabf_raise(S, ERR_VALUE, line, "Refusing to remove /");
 
     struct stat st;
-    if (lstat(trimmed, &st) != 0) {
-        if (errno == ENOENT && missing_ok) return;
-        os_error(S, line, errno, "%s", path);
+    int err = at_stat(S, GUARD_WRITE, trimmed, false, &st, line);
+    if (err) {
+        if (err == ENOENT && missing_ok) return;
+        os_error(S, line, err, "%s", path);
     }
     if (len < strlen(path) && !S_ISDIR(st.st_mode)) os_error(S, line, ENOTDIR, "%s", path);
     path = trimmed;
     if (!S_ISDIR(st.st_mode)) {
-        if (unlink(path) != 0) os_error(S, line, errno, "%s", path);
+        remove_one(S, path, false, line);
         return;
     }
     if (!recursive) sabf_raise(S, ERR_IS_A_DIRECTORY, line, "%s is a directory; use recursive=true to remove it", path);
@@ -1124,12 +1267,20 @@ static Value fs_move(SabfState *S, int argc, Value *args, int line) {
     if (dry_run_skip(S)) return make_nil();
     Path to;
     destination(S, &to, src, dst, line);
-    if (rename(src, to.text) == 0) return change_done(S);
-    if (errno != EXDEV) os_error(S, line, errno, "Can't move %s to %s", src, to.text);
+    PathAt from, into;  // rename() follows neither: a symlink at dst is replaced, not what it points to
+    int err = path_at(S, GUARD_WRITE, src, false, &from, line);
+    if (!err && (err = path_at_also(S, &from, GUARD_WRITE, to.text, false, &into, line)) != 0) path_done(&from);
+    if (!err) {
+        err = renameat(from.dir, from.name, into.dir, into.name) == 0 ? 0 : errno;
+        path_done(&from);
+        path_done(&into);
+    }
+    if (err == 0) return change_done(S);
+    if (err != EXDEV) os_error(S, line, err, "Can't move %s to %s", src, to.text);
     struct stat st;
-    if (lstat(src, &st) != 0) os_error(S, line, errno, "%s", src);
-    if (S_ISLNK(st.st_mode)) copy_link(S, src, to.text, line);
-    else copy_to(S, src, &to, true, line);
+    if ((err = at_stat(S, GUARD_WRITE, src, false, &st, line)) != 0) os_error(S, line, err, "%s", src);
+    if (S_ISLNK(st.st_mode)) copy_link(S, GUARD_WRITE, src, to.text, line);
+    else copy_to(S, GUARD_WRITE, src, &to, true, line);
     remove_any(S, src, true, false, line);
     return change_done(S);
 }
@@ -1140,17 +1291,22 @@ static Value fs_symlink(SabfState *S, int argc, Value *args, int line) {
     begin_change(S, "fs.symlink", args, argc, line);
     guard_write(S, link, false, line);
     if (dry_run_skip(S)) return make_nil();
-    if (symlink(target, link) != 0) os_error(S, line, errno, "%s", link);
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, link, false, &p, line);
+    if (err || symlinkat(target, p.dir, p.name) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
     return change_done(S);
 }
 
 static Value fs_readlink(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fs.readlink", argc, 1, 1, line);
     const char *path = fs_path_arg(S, "fs.readlink", args[0], line);
-    guard_read(S, path, false, line);
     char target[PATH_MAX];
-    ssize_t n = readlink(path, target, sizeof(target));
-    if (n < 0) os_error(S, line, errno, "%s", path);
+    PathAt p;
+    int err = path_at(S, GUARD_READ, path, false, &p, line);
+    ssize_t n = err ? -1 : readlinkat(p.dir, p.name, target, sizeof(target));
+    if (n < 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
     return make_string(S, target, (size_t)n);
 }
 
@@ -1163,8 +1319,9 @@ static Value fs_stat(SabfState *S, int argc, Value *args, int line) {
     const char *path = fs_path_arg(S, "fs.stat", args[0], line);
     guard_read(S, path, true, line);
     struct stat st, lst;
-    if (lstat(path, &lst) != 0) os_error(S, line, errno, "%s", path);
-    if (stat(path, &st) != 0) st = lst;  // a dangling symlink describes itself
+    int err = at_stat(S, GUARD_READ, path, false, &lst, line);
+    if (err) os_error(S, line, err, "%s", path);
+    if (at_stat(S, GUARD_READ, path, true, &st, line) != 0) st = lst;  // a dangling symlink describes itself
     static const char *const names[] = {"size", "mode", "mtime", "uid", "gid", "isfile", "isdir", "islink"};
     Value mtime = time_from_unix(S, (int64_t)st.st_mtim.tv_sec, st.st_mtim.tv_nsec, line);
     push(S, mtime);
@@ -1193,7 +1350,7 @@ static Value fs_chmod(SabfState *S, int argc, Value *args, int line) {
     begin_change(S, "fs.chmod", args, argc, line);
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();
-    if (chmod(path, mode) != 0) os_error(S, line, errno, "%s", path);
+    change_mode(S, path, mode, line);
     return change_done(S);
 }
 
@@ -1245,7 +1402,10 @@ static Value fs_chown(SabfState *S, int argc, Value *args, int line) {
     begin_change(S, "fs.chown", args, argc, line);
     guard_write(S, path, true, line);
     if (dry_run_skip(S)) return make_nil();
-    if (chown(path, uid, gid) != 0) os_error(S, line, errno, "%s", path);
+    PathAt p;
+    int err = path_at(S, GUARD_WRITE, path, true, &p, line);
+    if (err || fchownat(p.dir, p.name, uid, gid, p.at_flags) != 0) path_fail(S, &p, err ? err : errno);
+    path_done(&p);
     return change_done(S);
 }
 
@@ -1327,17 +1487,6 @@ static void close_fd(ObjFile *f) {
     f->fd = -1;
 }
 
-// open(), but if every descriptor is in use, collects first: files left open (after a break) close
-// when they're garbage
-static int open_file(SabfState *S, const char *path, int flags) {
-    int fd = open(path, flags, 0666);
-    if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
-        sabf_collect(S);
-        fd = open(path, flags, 0666);
-    }
-    return fd;
-}
-
 static ObjFile *new_file(SabfState *S, Value path, bool binary, bool append) {
     ObjFile *f = (ObjFile *)alloc_obj(S, sizeof(ObjFile), VAL_FILE);
     f->path = path;
@@ -1386,14 +1535,13 @@ static Value fs_open(SabfState *S, int argc, Value *args, int line) {
             pop(S, 1);
             return v;
         }
-        f->fd = open_file(S, path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
+        f->fd = at_open(S, GUARD_WRITE, path, O_WRONLY | O_CREAT | O_APPEND, 0666, line);
         if (f->fd < 0) os_error(S, line, errno, "%s", path);
         audit_end(S, AUDIT_NO_CODE);
     } else {
-        guard_read(S, path, true, line);
         f->buf = sabf_realloc(S, NULL, 0, FILE_BUFFER);
         f->cap = FILE_BUFFER;
-        f->fd = open_file(S, path, O_RDONLY | O_CLOEXEC);
+        f->fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);
         if (f->fd < 0) os_error(S, line, errno, "%s", path);
         struct stat st;
         if (fstat(f->fd, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -1424,10 +1572,9 @@ static Value fs_follow(SabfState *S, int argc, Value *args, int line) {
     ObjFile *f = new_file(S, args[0], false, false);
     Value v = object_value(&f->obj, VAL_FILE);
     push(S, v);
-    guard_read(S, path, true, line);
     f->buf = sabf_realloc(S, NULL, 0, FILE_BUFFER);
     f->cap = FILE_BUFFER;
-    f->fd = open_file(S, path, O_RDONLY | O_CLOEXEC);
+    f->fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);
     if (f->fd < 0) os_error(S, line, errno, "%s", path);
     struct stat st;
     if (fstat(f->fd, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -1492,11 +1639,12 @@ static bool follow_wait(SabfState *S, ObjFile *f, int line) {
             }
             return true;
         }
-        if (stat(path, &st) == 0 && ((uint64_t)st.st_dev != f->dev || (uint64_t)st.st_ino != f->ino)) {
+        // the path may lead elsewhere now (a symlink): at_stat() and at_open() check it again
+        if (at_stat(S, GUARD_READ, path, true, &st, line) == 0 &&
+            ((uint64_t)st.st_dev != f->dev || (uint64_t)st.st_ino != f->ino)) {
             struct stat old;
             if (fstat(f->fd, &old) == 0 && (int64_t)old.st_size > f->off) return true;  // read the old file's rest
-            guard_read(S, path, true, line);  // the path may lead elsewhere now (a symlink), checked before open
-            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            int fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);
             if (fd >= 0 && fstat(f->fd, &old) == 0 && (int64_t)old.st_size > f->off) {
                 close(fd);  // the old file got more first: read that
                 return true;
