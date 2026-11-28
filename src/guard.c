@@ -200,19 +200,10 @@ static int open_no_symlinks(const char *path, int flags) {
     return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
 }
 
-// held: a PathAt already open, closed before a refusal raises
-static int path_open(SabfState *S, PathAt *held, int kind, const char *path, bool follow, PathAt *p, int line) {
-    p->dir = AT_FDCWD;
-    p->name = path;
-    p->path = path;
-    p->kind = kind;
-    p->line = line;
-    p->nofollow = 0;
-    p->at_flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
-    p->restricted = S->guard.restricted && !S->guard.all[kind];
-    if (!p->restricted) return 0;
-    if (!allowed_real(S, kind, path, follow, p->real)) goto refused;
-    char *slash = strrchr(p->real, '/');  // the path is absolute
+// Splits p->real (resolved, so absolute) into its directory, opened with no symlinks on the way, and p->name.
+// 0, or the errno (ELOOP: a symlink, put in since the path was resolved).
+static int open_parent(PathAt *p) {
+    char *slash = strrchr(p->real, '/');
     const char *dir = p->real;
     if (!slash[1]) {
         p->name = ".";  // "/" itself
@@ -224,9 +215,24 @@ static int path_open(SabfState *S, PathAt *held, int kind, const char *path, boo
     p->nofollow = O_NOFOLLOW;
     p->at_flags = AT_SYMLINK_NOFOLLOW;
     p->dir = open_no_symlinks(dir, O_PATH | O_DIRECTORY);
-    if (p->dir >= 0) return 0;
-    if (errno != ELOOP) return errno;
-refused:
+    return p->dir >= 0 ? 0 : errno;
+}
+
+// held: a PathAt already open, closed before a refusal raises
+static int path_open(SabfState *S, PathAt *held, int kind, const char *path, bool follow, PathAt *p, int line) {
+    p->dir = AT_FDCWD;
+    p->name = path;
+    p->path = path;
+    p->kind = kind;
+    p->line = line;
+    p->nofollow = 0;
+    p->at_flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
+    p->restricted = S->guard.restricted && !S->guard.all[kind];
+    if (!p->restricted) return 0;
+    if (allowed_real(S, kind, path, follow, p->real)) {
+        int err = open_parent(p);
+        if (err != ELOOP) return err;
+    }
     if (held) path_done(held);
     refuse_path(S, kind, path, line);
 }
@@ -302,16 +308,20 @@ static bool net_allowed(SabfState *S, const char *host, int port) {
 }
 
 // A unix socket: --allow-net=/path, the socket or a directory it's in (both resolved)
-static bool unix_allowed(SabfState *S, const char *path) {
+static bool unix_allowed_real(SabfState *S, const char *path, char *real) {
     Guard *G = &S->guard;
     if (!G->restricted || G->all[GUARD_NET]) return true;
-    char real[PATH_MAX];
     if (resolve(path, true, real)) {
         for (const char *item = G->items[GUARD_NET]; item && item < G->items[GUARD_NET] + G->items_len[GUARD_NET];
              item += strlen(item) + 1)
             if (item[0] == '/' && inside(real, item)) return true;
     }
     return false;
+}
+
+static bool unix_allowed(SabfState *S, const char *path) {
+    char real[PATH_MAX];
+    return unix_allowed_real(S, path, real);
 }
 
 void guard_net(SabfState *S, const char *host, int port, int line) {
@@ -331,6 +341,60 @@ void guard_listen(SabfState *S, const char *host, int port, const char *path, in
     if (path ? unix_allowed(S, path) : net_allowed(S, host, port)) return;
     if (path) sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to listen on %.300s (see --allow-net)", path);
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to listen on %.300s:%d (see --allow-net)", host, port);
+}
+
+// ---- unix sockets in a restricted run (S-8) ----
+//
+// connect() and bind() take a path and have no *at() form, so what was checked is reached through /proc/self/fd:
+// the socket's directory (bind, and the calls on the socket file), or an O_PATH fd of the socket itself (connect;
+// a symlink there is refused, not followed).
+
+static void SABF_NORETURN refuse_unix(SabfState *S, PathAt *p, const char *what, const char *why) {
+    path_done(p);
+    sabf_raise(S, ERR_NOT_ALLOWED, p->line, "Not allowed to %s %.300s (see --allow-net)%s", what, p->path, why);
+}
+
+int unix_at(SabfState *S, const char *path, const char *what, PathAt *p, int line) {
+    p->dir = AT_FDCWD;
+    p->name = path;
+    p->path = path;
+    p->kind = GUARD_NET;
+    p->line = line;
+    p->nofollow = 0;
+    p->at_flags = 0;
+    p->restricted = S->guard.restricted && !S->guard.all[GUARD_NET];
+    if (!p->restricted) return 0;
+    if (!unix_allowed_real(S, path, p->real)) refuse_unix(S, p, what, "");
+    int err = open_parent(p);
+    if (err == ELOOP) refuse_unix(S, p, what, "");
+    return err;
+}
+
+int unix_addr(SabfState *S, PathAt *p, bool connect, const char *what, char *addr, size_t size, int *fd) {
+    *fd = -1;
+    int n;
+    if (!p->restricted) {
+        n = snprintf(addr, size, "%s", p->path);
+    } else {
+        if (access("/proc/self/fd", F_OK) != 0) refuse_unix(S, p, what, ": unix sockets in a sandbox need /proc");
+        if (connect) {
+            int sock = openat(p->dir, p->name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+            if (sock < 0) return errno;
+            struct stat st;
+            if (fstat(sock, &st) == 0 && S_ISLNK(st.st_mode)) {
+                close(sock);
+                refuse_unix(S, p, what, "");  // a symlink, put in since the check
+            }
+            *fd = sock;
+            n = snprintf(addr, size, "/proc/self/fd/%d", sock);
+        } else {
+            n = snprintf(addr, size, "/proc/self/fd/%d/%s", p->dir, p->name);
+        }
+    }
+    if (n >= 0 && (size_t)n < size) return 0;
+    if (*fd >= 0) close(*fd);
+    *fd = -1;
+    return ENAMETOOLONG;
 }
 
 void guard_fw(SabfState *S, const char *family, const char *name, int line) {

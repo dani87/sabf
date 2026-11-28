@@ -605,6 +605,13 @@ int  path_at_also(SabfState *S, PathAt *held, int kind, const char *path, bool f
 void path_done(PathAt *p);
 void SABF_NORETURN path_fail(SabfState *S, PathAt *p, int err);
 int  path_chmod(PathAt *p, unsigned mode);  // fchmodat() with p's flags: 0, or -1 with errno
+// A unix socket path (http unix=, serve listen=), checked for --allow-net as path_at() checks a file (what: "connect
+// to" or "listen on", for the refusal). unix_addr() then gives the path for sockaddr_un: the path itself when
+// unrestricted; in a sandbox "/proc/self/fd/N/name" through p->dir (bind; keep p open until bound) or, to connect,
+// "/proc/self/fd/M" of an O_PATH fd of the socket (*fd: close it once connected; -1 if none). Both return 0 or an
+// errno, and raise NotAllowedError for a symlink put in since the check and, in a sandbox, without /proc.
+int  unix_at(SabfState *S, const char *path, const char *what, PathAt *p, int line);
+int  unix_addr(SabfState *S, PathAt *p, bool connect, const char *what, char *addr, size_t size, int *fd);
 bool guard_read_allowed(SabfState *S, const char *path, bool follow);   // whether guard_read lets it through
 bool guard_write_allowed(SabfState *S, const char *path, bool follow);  // whether guard_write lets it through
 // Checks run() may start argv0, found with the child's PATH and cwd. Returns 0 when commands aren't

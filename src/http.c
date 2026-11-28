@@ -102,6 +102,7 @@ typedef struct {
     int         proxy_mode;
     bool        via_proxy;      // this hop goes through r->proxy
     const char *unix_path;      // unix= (rooted), or NULL
+    int         unix_fd;        // in a sandbox, while connecting: the checked socket (unix_addr), or -1
     bool        idle;           // timeout= is the longest wait for anything, not the total (http.download)
     Url         url, proxy, next;
     // the client certificate
@@ -236,6 +237,8 @@ static void close_conn(Req *r) {
     }
     if (r->fd >= 0) close(r->fd);
     r->fd = -1;
+    if (r->unix_fd >= 0) close(r->unix_fd);
+    r->unix_fd = -1;
     r->rx.len = r->rx_pos = 0;
     r->io_errno = r->send_errno = 0;  // the next connection (a redirect's) starts clean
 }
@@ -753,11 +756,18 @@ static void connect_unix(Req *r) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, r->unix_path, strlen(r->unix_path));  // its length was checked
+    // checked again and connected as one (S-8): in a sandbox a symlink put in since can't lead elsewhere
+    PathAt p;
+    int err = unix_at(r->S, r->unix_path, "connect to", &p, r->line);
+    if (!err) err = unix_addr(r->S, &p, true, "connect to", addr.sun_path, sizeof(addr.sun_path), &r->unix_fd);
+    path_done(&p);
+    if (err)
+        fail(r, err == ENOENT ? ERR_FILE_NOT_FOUND : err == EACCES || err == EPERM ? ERR_PERMISSION : ERR_OS,
+             "can't connect to %s: %s", r->unix_path, strerror(err));
     r->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (r->fd < 0) fail(r, ERR_OS, "%s", strerror(errno));
     while (connect(r->fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        int err = errno;
+        err = errno;
         if (err == EINTR) continue;
         if (err == EAGAIN) {  // the server's backlog is full
             if (monotonic_seconds() >= r->deadline) timed_out(r);
@@ -1723,6 +1733,7 @@ static Req *new_req(SabfState *S, const char *fname, int line) {
     r->line = line;
     r->fname = fname;
     r->fd = -1;
+    r->unix_fd = -1;
     r->file.fd = -1;
     r->file.dir = AT_FDCWD;
     r->mode = -1;

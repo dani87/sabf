@@ -66,8 +66,10 @@ static void free_serve(SabfState *S, Serve *sv) {
     }
     for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
     struct stat st;
-    if (sv->unix_path[0] && lstat(sv->unix_path, &st) == 0 && st.st_dev == sv->unix_dev && st.st_ino == sv->unix_ino)
-        unlink(sv->unix_path);  // ours, not one a later server made
+    if (sv->unix_path[0] && fstatat(sv->unix_dir, sv->unix_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+        st.st_dev == sv->unix_dev && st.st_ino == sv->unix_ino)
+        unlinkat(sv->unix_dir, sv->unix_name, 0);  // ours, not one a later server made
+    if (sv->unix_dir >= 0) close(sv->unix_dir);
     if (sv->sfd >= 0) {
         // Once stopping, later SIGTERMs are taken too, so serve.auth() returns; otherwise a signal that came
         // meanwhile stays pending and acts once unblocked, as it would have
@@ -91,7 +93,16 @@ static void add_listener(SabfState *S, Serve *sv, int fd, const char *what, int 
     sv->listen[sv->nlisten++] = fd;
 }
 
-// "/path": a unix socket; a stale one (nobody accepts) is replaced, a live one is an error
+// Closes fd (if >= 0) and p's directory, then raises "<name>(): <before><path><after>"
+static void SABF_NORETURN listen_fail(SabfState *S, Serve *sv, PathAt *p, int fd, int err, const char *before,
+                                      const char *after, int line) {
+    if (fd >= 0) close(fd);
+    path_done(p);
+    os_error(S, line, err, "%s(): %s%s%s", sv->name, before, p->path, after);
+}
+
+// "/path": a unix socket; a stale one (nobody accepts) is replaced, a live one is an error. Every call on the path
+// goes through p (S-8): in a sandbox its checked directory, so a symlink put in since can't lead them elsewhere.
 static void listen_unix(SabfState *S, Serve *sv, const char *path, Value mode, int line) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -101,41 +112,51 @@ static void listen_unix(SabfState *S, Serve *sv, const char *path, Value mode, i
                    sizeof(addr.sun_path) - 1);
     if (sv->unix_path[0]) sabf_raise(S, ERR_VALUE, line, "%s(): only one unix socket can be given", sv->name);
     guard_listen(S, NULL, 0, path, line);
-    memcpy(addr.sun_path, path, strlen(path));
+    PathAt p;
+    int none, err = unix_at(S, path, "listen on", &p, line);
+    if (!err) err = unix_addr(S, &p, false, "listen on", addr.sun_path, sizeof(addr.sun_path), &none);
+    if (err) listen_fail(S, sv, &p, -1, err, "can't listen on ", "", line);
 
     struct stat st;
-    if (lstat(path, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode)) os_error(S, line, EEXIST, "%s(): %s isn't a socket", sv->name, path);
+    if (fstatat(p.dir, p.name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISSOCK(st.st_mode)) listen_fail(S, sv, &p, -1, EEXIST, "", " isn't a socket", line);
+        struct sockaddr_un old;
+        memset(&old, 0, sizeof(old));
+        old.sun_family = AF_UNIX;
+        int held;  // in a sandbox, the old socket itself
+        if ((err = unix_addr(S, &p, true, "listen on", old.sun_path, sizeof(old.sun_path), &held)) != 0)
+            listen_fail(S, sv, &p, -1, err, "", "", line);
         int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (probe < 0) os_error(S, line, errno, "%s(): %s", sv->name, path);
-        bool live = connect(probe, (struct sockaddr *)&addr, sizeof(addr)) == 0;
-        int err = errno;
-        close(probe);
-        if (live) os_error(S, line, EADDRINUSE, "%s(): another server is listening on %s", sv->name, path);
-        if (err != ECONNREFUSED) os_error(S, line, err, "%s(): %s", sv->name, path);
-        if (unlink(path) != 0 && errno != ENOENT) os_error(S, line, errno, "%s(): can't remove the old %s", sv->name, path);
+        bool live = probe >= 0 && connect(probe, (struct sockaddr *)&old, sizeof(old)) == 0;
+        err = errno;
+        if (probe >= 0) close(probe);
+        if (held >= 0) close(held);
+        if (live) listen_fail(S, sv, &p, -1, EADDRINUSE, "another server is listening on ", "", line);
+        if (err != ECONNREFUSED) listen_fail(S, sv, &p, -1, err, "", "", line);
+        if (unlinkat(p.dir, p.name, 0) != 0 && errno != ENOENT)
+            listen_fail(S, sv, &p, -1, errno, "can't remove the old ", "", line);
     }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) os_error(S, line, errno, "%s(): %s", sv->name, path);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        int err = errno;
-        close(fd);
-        os_error(S, line, err, "%s(): can't listen on %s", sv->name, path);
-    }
-    if (lstat(path, &st) == 0) {
-        memcpy(sv->unix_path, path, strlen(path) + 1);
-        sv->unix_dev = st.st_dev;
-        sv->unix_ino = st.st_ino;
-    }
-    if (int_like(mode) && chmod(path, (mode_t)mode.as.i) != 0) {
-        int err = errno;
-        close(fd);
-        os_error(S, line, err, "%s(): can't set the mode of %s", sv->name, path);
+    if (fd < 0) listen_fail(S, sv, &p, -1, errno, "", "", line);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) listen_fail(S, sv, &p, fd, errno, "can't listen on ", "", line);
+    if (int_like(mode) && path_chmod(&p, (unsigned)mode.as.i) != 0) {
+        err = errno;
+        unlinkat(p.dir, p.name, 0);  // ours: made just now
+        listen_fail(S, sv, &p, fd, err, "can't set the mode of ", "", line);
     }
     if (listen(fd, SOMAXCONN) != 0) {
-        int err = errno;
-        close(fd);
-        os_error(S, line, err, "%s(): can't listen on %s", sv->name, path);
+        err = errno;
+        unlinkat(p.dir, p.name, 0);
+        listen_fail(S, sv, &p, fd, err, "can't listen on ", "", line);
+    }
+    if (fstatat(p.dir, p.name, &st, AT_SYMLINK_NOFOLLOW) == 0) {  // removed at the end, through the same directory
+        memcpy(sv->unix_path, path, strlen(path) + 1);
+        snprintf(sv->unix_name, sizeof(sv->unix_name), "%s", p.name);  // shorter than addr.sun_path
+        sv->unix_dev = st.st_dev;
+        sv->unix_ino = st.st_ino;
+        sv->unix_dir = p.dir;
+    } else {
+        path_done(&p);
     }
     add_listener(S, sv, fd, path, line);
 }
@@ -1188,6 +1209,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
     sv->fds = fds;
     sv->revents = revents;
     sv->sfd = -1;
+    sv->unix_dir = AT_FDCWD;
     sv->name = fname;
     sv->spoe = spoe;
 

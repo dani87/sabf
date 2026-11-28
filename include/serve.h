@@ -48,6 +48,8 @@ struct Serve {
     int      listen[LISTEN_MAX];
     int      nlisten;
     char     unix_path[sizeof(((struct sockaddr_un *)0)->sun_path)];  // our socket file, removed at the end
+    char     unix_name[sizeof(((struct sockaddr_un *)0)->sun_path)];  // the same, relative to unix_dir
+    int      unix_dir;  // AT_FDCWD, or in a sandbox the socket's checked directory (unix_at), held to the end
     dev_t    unix_dev;
     ino_t    unix_ino;
     Conn    *conns;
