@@ -195,7 +195,7 @@ struct guard_open_how {
 };
 #define GUARD_RESOLVE_NO_SYMLINKS 0x04
 
-static int open_no_symlinks(const char *path, int flags) {
+int open_no_symlinks(const char *path, int flags) {
     struct guard_open_how how = {(uint64_t)(flags | O_CLOEXEC), 0, GUARD_RESOLVE_NO_SYMLINKS};
     return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
 }

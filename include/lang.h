@@ -605,6 +605,7 @@ int  path_at_also(SabfState *S, PathAt *held, int kind, const char *path, bool f
 void path_done(PathAt *p);
 void SABF_NORETURN path_fail(SabfState *S, PathAt *p, int err);
 int  path_chmod(PathAt *p, unsigned mode);  // fchmodat() with p's flags: 0, or -1 with errno
+int  open_no_symlinks(const char *path, int flags);  // openat2() refusing any symlink (ELOOP): for a resolved path
 // A unix socket path (http unix=, serve listen=), checked for --allow-net as path_at() checks a file (what: "connect
 // to" or "listen on", for the refusal). unix_addr() then gives the path for sockaddr_un: the path itself when
 // unrestricted; in a sandbox "/proc/self/fd/N/name" through p->dir (bind; keep p open until bound) or, to connect,

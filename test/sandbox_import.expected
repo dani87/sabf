@@ -1,0 +1,7 @@
+leak sandbox 1 ImportError: Can't load module 'm' from TMP/box/m.sab: in a sandbox a module can't lead outside the directory it was found in (TMP/box) on line 1
+leak plain 0 real-token
+inside sandbox 0 inside inside inside shared
+inside plain 0 inside inside inside shared
+pkg sandbox 1 ImportError: Can't load module 'pkg.shared' from TMP/box/pkg/shared.sab: in a sandbox a module can't lead outside the directory it was found in (TMP/box) on line 1
+pkg plain 0 shared
+secret imported 0 times

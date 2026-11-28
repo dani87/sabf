@@ -70,8 +70,8 @@ const char *source_dir(SabfState *S, const char *path) {
 }
 
 // The text of a file, malloc'd and NUL-terminated, or NULL with errno set
-char *read_source(const char *path) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+char *read_source(const char *path, bool resolved) {
+    int fd = resolved ? open_no_symlinks(path, O_RDONLY) : open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
     struct stat st;
     int err = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : !S_ISREG(st.st_mode) ? EINVAL : 0;
@@ -139,6 +139,19 @@ static const char *next_dir(const char **list, size_t *len) {
     return p;
 }
 
+// In a sandbox, whether real (resolved) lies inside the directory dir (dlen bytes) once that is resolved too: a
+// module found there can't be a symlink planted to lead to a file outside it (S-10)
+static bool stays_in(const char *dir, size_t dlen, const char *real) {
+    char d[PATH_MAX], rdir[PATH_MAX];
+    if (dlen >= sizeof(d)) return false;
+    memcpy(d, dir, dlen);
+    d[dlen] = '\0';
+    if (!realpath(d, rdir)) return false;
+    size_t n = strlen(rdir);
+    if (n == 1) return real[0] == '/';  // "/"
+    return strncmp(real, rdir, n) == 0 && real[n] == '/';
+}
+
 // dir/rel.sab into out if it's a file (rel.sab for the directory ".")
 static bool try_dir(const char *dir, size_t dlen, const char *rel, char *out, size_t size) {
     int n = dlen == 1 && dir[0] == '.' ? snprintf(out, size, "%s.sab", rel)
@@ -154,13 +167,17 @@ static void add_text(char *buf, size_t size, size_t *len, const char *s, size_t 
     if (w > 0) *len += (size_t)w;
 }
 
-// The path of the module `name` ("lib.nginx" is lib/nginx.sab) into found, or an ImportError
-static void find_module(SabfState *S, const char *name, const char *dir, char *found, size_t size, int line) {
+// The path of the module `name` ("lib.nginx" is lib/nginx.sab) into found, and the directory it was found in
+// (*where, *wlen bytes), or an ImportError
+static void find_module(SabfState *S, const char *name, const char *dir, char *found, size_t size,
+                        const char **where, size_t *wlen, int line) {
     char rel[256];
     snprintf(rel, sizeof(rel), "%s", name);
     for (char *p = rel; *p; ++p)
         if (*p == '.') *p = '/';
-    if (dir && try_dir(dir, strlen(dir), rel, found, size)) return;
+    *where = dir;
+    *wlen = dir ? strlen(dir) : 0;
+    if (dir && try_dir(dir, *wlen, rel, found, size)) return;
     const char *lists[2] = {S->sabf_path, S->embed_path};
     char searched[400];
     size_t slen = 0;
@@ -169,7 +186,11 @@ static void find_module(SabfState *S, const char *name, const char *dir, char *f
         const char *list = lists[k], *d;
         size_t dlen;
         while ((d = next_dir(&list, &dlen))) {
-            if (try_dir(d, dlen, rel, found, size)) return;
+            if (try_dir(d, dlen, rel, found, size)) {
+                *where = d;
+                *wlen = dlen;
+                return;
+            }
             add_text(searched, sizeof(searched), &slen, d, dlen);
         }
     }
@@ -214,9 +235,14 @@ static void SABF_NORETURN cycle_error(SabfState *S, ObjModule *m, const Chain *c
 // The module for `name`: one loaded before (the same real file), or a new one, not loaded yet
 static ObjModule *find_or_new(SabfState *S, const char *name, const char *dir, const Chain *chain, int line) {
     char found[PATH_MAX], real[PATH_MAX];
-    find_module(S, name, dir, found, sizeof(found), line);
+    const char *where;
+    size_t wlen;
+    find_module(S, name, dir, found, sizeof(found), &where, &wlen, line);
     if (!realpath(found, real))
         sabf_raise(S, ERR_IMPORT, line, "Can't load module '%s' from %.300s: %s", name, found, strerror(errno));
+    if (S->guard.restricted && !stays_in(where, wlen, real))
+        sabf_raise(S, ERR_IMPORT, line, "Can't load module '%s' from %.300s: in a sandbox a module can't lead outside "
+                   "the directory it was found in (%.*s)", name, found, (int)(wlen > 300 ? 300 : wlen), where);
     for (int i = 0; i < S->module_count; ++i) {
         ObjModule *m = S->modules[i];
         if (strcmp(m->real, real) != 0) continue;
@@ -268,7 +294,7 @@ static ObjModule *load_module(SabfState *S, const char *name, const char *dir, c
     ObjModule *m = find_or_new(S, name, dir, chain, line);
     if (m->program) return m;  // loaded before
 
-    char *volatile source = read_source(m->path);
+    char *volatile source = read_source(S->guard.restricted ? m->real : m->path, S->guard.restricted);
     if (!source && errno == ENOMEM) sabf_raise(S, ERR_MEMORY, line, "Out of memory");  // as sabf_run_file()
     if (!source)
         sabf_raise(S, ERR_IMPORT, line, "Can't read module '%s' from %.300s: %s", name, m->path, strerror(errno));
