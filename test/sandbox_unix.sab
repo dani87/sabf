@@ -1,0 +1,54 @@
+# Unix sockets in a sandbox act on the path that was checked (through /proc/self/fd): http's unix= connects to
+# the socket it checked, and a symlink swapped in by a parallel() worker can't lead it to a socket outside the
+# allow list. serve.auth listens, sets the mode and removes its socket through the checked directory. The
+# children may use only their own directory B; test/http/server.py listens in B (inside) and next to it (outside).
+base = run("mktemp", "-d").out.strip()
+box = fs.join(base, "box")
+fs.mkdir(box)
+for dir in [base, box]:
+    run("sh", "-c", "python3 test/http/server.py \"$0\" >/dev/null 2>&1 &", dir)
+    wait_for(lambda: fs.exists(fs.join(dir, "ports")), timeout=20s, interval=0.05, what="the test server")
+flags = ["--allow-net=" + box, "--allow-read=" + box, "--allow-write=" + box]
+
+client = fs.join(box, "client.sab")
+fs.write(client, """
+B = __B__
+print(http.get("http://localhost/echo", unix=B + "/http.sock").json()["path"])
+def job(i):
+    s = B + "/s"
+    if i == 0:
+        for n in range(2000):
+            try:
+                fs.rm(s, missing_ok=true)
+                fs.symlink("../http.sock", s)
+            except Error:
+                pass
+        return 0
+    reached = 0
+    for n in range(2000):
+        try:
+            http.get("http://localhost/echo", unix=s, timeout=1)
+            reached += 1
+        except Error:
+            pass
+    return reached
+print("outside socket reached", parallel(job, [0, 1], workers=2)[1], "times")
+fs.symlink("../http.sock", B + "/link")
+http.get("http://localhost/echo", unix=B + "/link")
+""".replace("__B__", repr(box)))
+r = run("./sabf", flags, client, check=false)
+print(r.code, r.out + r.err.replace(base, "TMP"), end="")
+
+server = fs.join(box, "server.sab")
+sock = fs.join(box, "auth.sock")
+fs.write(server, "serve.auth(lambda r: true, listen=" + repr(sock) + ", mode=0o600)\n")
+run("sh", "-c", "./sabf \"$@\" >\"$0.log\" 2>&1 </dev/null & echo $! >\"$0\"", fs.join(base, "server.pid"), flags, server)
+wait_for(lambda: fs.exists(sock), timeout=10s, interval=0.05, what="the sandboxed server")
+print(http.get("http://localhost/", unix=sock).status, oct(fs.stat(sock).mode))  # 200 0o600
+run("kill", "-TERM", fs.read(fs.join(base, "server.pid")).strip())
+wait_for(lambda: not fs.exists(sock), timeout=10s, interval=0.05, what="the socket to go")
+print("socket removed", repr(fs.read(fs.join(base, "server.pid.log"))))  # socket removed ""
+for dir in [base, box]:
+    run("kill", fs.read(fs.join(dir, "pid")).strip())
+run("rm", "-rf", base)
+# needs: full

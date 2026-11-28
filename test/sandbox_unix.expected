@@ -1,0 +1,5 @@
+1 /echo
+outside socket reached 0 times
+NotAllowedError: Not allowed to connect to TMP/box/link (see --allow-net) on line 24
+200 0o600
+socket removed ""
