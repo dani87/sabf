@@ -25,5 +25,6 @@ check(lambda: http.check("http://127.0.0.1:1/", unix="/nonexistent/sockets/../ot
 check(lambda: http.get("https://127.0.0.1:1/", ca="test/http/ca.pem", cert="test/http/client.pem"))  # NotAllowedError: reading the certificate
 check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/out"))  # OSError: allowed, nothing listens
 check(lambda: http.download("http://127.0.0.1:1/x", "/nonexistent/other"))  # NotAllowedError: writing the file
+check(lambda: http.download("http://127.0.0.1:1/", "test"))  # NotAllowedError for test itself: whether it is a directory stays unknown
 check(lambda: http.download("http://127.0.0.1:2/x", "/nonexistent/out"))  # NotAllowedError: the host
 # needs: full (left out of MODULES=core builds)

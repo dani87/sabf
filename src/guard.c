@@ -135,15 +135,20 @@ bool find_program(const char *name, const char *path_var, char *out) {
 
 // ---- permissions ----
 
-static void check_path(SabfState *S, int kind, const char *path, bool follow, int line) {
+static bool path_allowed(SabfState *S, int kind, const char *path, bool follow) {
     Guard *G = &S->guard;
-    if (!G->restricted || G->all[kind]) return;
+    if (!G->restricted || G->all[kind]) return true;
     char real[PATH_MAX];
     if (resolve(path, follow, real)) {
         for (const char *item = G->items[kind]; item && item < G->items[kind] + G->items_len[kind];
              item += strlen(item) + 1)
-            if (inside(real, item)) return;
+            if (inside(real, item)) return true;
     }
+    return false;
+}
+
+static void check_path(SabfState *S, int kind, const char *path, bool follow, int line) {
+    if (path_allowed(S, kind, path, follow)) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s %.300s (see --allow-%s)", kind_names[kind], path,
                kind_names[kind]);
 }
@@ -154,6 +159,12 @@ void guard_read(SabfState *S, const char *path, bool follow, int line) {
 
 void guard_write(SabfState *S, const char *path, bool follow, int line) {
     check_path(S, GUARD_WRITE, path, follow, line);
+}
+
+// For a look at a path before the change's record is open (http.download's "is it a directory?"), so the look
+// itself can't tell a script what exists where it may not write; the change then calls guard_write
+bool guard_write_allowed(SabfState *S, const char *path, bool follow) {
+    return path_allowed(S, GUARD_WRITE, path, follow);
 }
 
 int guard_run(SabfState *S, const char *argv0, const char *path_var, const char *cwd, char *exec_path, int line) {

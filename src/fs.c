@@ -495,6 +495,7 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     size_t clen = 0;
     update_record(S, args[0], changes, line);
     guard_write(S, path, true, line);
+    guard_read(S, path, true, line);  // it reads the old content, shows it in a diff and links it as a backup
     struct stat st;
     bool exists = stat(path, &st) == 0;
     if (!exists && errno != ENOENT) os_error(S, line, errno, "%s", path);
