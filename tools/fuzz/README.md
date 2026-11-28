@@ -140,6 +140,18 @@ python3 -I tools/fuzz/libfuzzer/seeds.py seeds        # seeds/http, seeds/dbus, 
 SABF_FUZZ=tzif fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/tzif seeds/tzif
 ```
 
+`run.sh SECONDS BIN CORPUS OUT [TARGET...]` runs every target (or those named) for SECONDS each, as many at once as
+there are CPUs, with the seeds, and exits 1 if one failed; OUT gets each target's log and the inputs that failed:
+
+```sh
+tools/fuzz/libfuzzer/run.sh 60 fuzz-out/libfuzzer/sabf-fuzz fuzz-out/corpus fuzz-out/logs
+```
+
+CI (`.github/workflows/fuzz.yml`) runs it for 60 s per target on every pull request, and every Monday for 10 minutes
+per target plus 5 on the GC-stress build, keeping the corpus in the Actions cache. A failed run uploads the logs and
+inputs as the `fuzz-failures` artifact. To reproduce one, run `sabf-fuzz INPUT` with `SABF_FUZZ` set as for its target
+(`parse`, `script`, `tzif` or `tools/fuzz/libfuzzer/targets/NAME.sab`).
+
 - `parse`: the input is a script; lexer, parser and resolver only.
 - `script`: the input is a script, run under `sabf_restrict()` with nothing allowed, a 256 MB memory limit and a
   2 s time limit; `parallel`, `journal`, `sleep`, `wait_for` and `serve` are set to nil first.

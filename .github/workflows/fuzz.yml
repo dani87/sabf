@@ -1,0 +1,72 @@
+name: Fuzz
+
+# libFuzzer with ASan and UBSan (tools/fuzz/libfuzzer): every target for 60 s on pull requests; every Monday
+# 10 min each, then 5 min each on the GC-stress build, growing a corpus kept in the Actions cache. One job runs the
+# targets side by side (run.sh), which costs far fewer runner minutes than one job per target. A crash fails the
+# job and uploads the logs and the inputs that failed.
+on:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target (the GC-stress pass gets half)
+        default: "600"
+
+# A new push to a pull request cancels that PR's run still in progress
+concurrency:
+  group: fuzz-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ github.event_name == 'pull_request' && 'smoke' || 'long' }})
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    env:
+      SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '600' }}
+      LONG: ${{ github.event_name != 'pull_request' }}
+    steps:
+      # git so that checkout clones (keeping the scripts' exec bits) instead of downloading a tarball
+      - name: Install clang and libFuzzer
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -yqq clang libclang-rt-dev make python3 tzdata git
+      - uses: actions/checkout@v4
+      - name: Build
+        run: tools/fuzz/libfuzzer/build.sh fuzz-out/bin
+      - name: Build with GC stress
+        if: env.LONG == 'true'
+        run: tools/fuzz/libfuzzer/build.sh fuzz-out/gc -DSABF_GC_STRESS
+      # The weekly runs' corpus; pull requests start from it but don't save theirs
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz-out/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz
+        run: tools/fuzz/libfuzzer/run.sh "$SECONDS_EACH" fuzz-out/bin/sabf-fuzz fuzz-out/corpus fuzz-out/logs
+      - name: Fuzz with GC stress
+        if: env.LONG == 'true' && (success() || failure())
+        run: tools/fuzz/libfuzzer/run.sh "$((SECONDS_EACH / 2))" fuzz-out/gc/sabf-fuzz fuzz-out/corpus fuzz-out/logs-gc
+      - uses: actions/cache/save@v4
+        if: env.LONG == 'true' && (success() || failure())
+        with:
+          path: fuzz-out/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: |
+            fuzz-out/logs*/*.log
+            fuzz-out/logs*/*-crash-*
+            fuzz-out/logs*/*-timeout-*
+            fuzz-out/logs*/*-oom-*
+            fuzz-out/logs*/*-leak-*
+          retention-days: 14
