@@ -1,5 +1,5 @@
 # flags: --allow-read=test --allow-run=true
-# fs.update needs write permission (reading the old content to compare is part of it), and validate= needs run.
+# fs.update needs write permission (and read: see fs_update_needs_read.sab), and validate= needs run.
 try:
     fs.update("test/fs_update_sandbox.sab", "x", validate=["true", "{}"])
 except NotAllowedError as e:

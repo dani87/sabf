@@ -586,6 +586,7 @@ Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line);
 // sabf_rethrow().
 void guard_read(SabfState *S, const char *path, bool follow, int line);
 void guard_write(SabfState *S, const char *path, bool follow, int line);
+bool guard_write_allowed(SabfState *S, const char *path, bool follow);  // whether guard_write lets it through
 // Checks run() may start argv0, found with the child's PATH and cwd. Returns 0 when commands aren't
 // restricted, -1 when it can't be found, and 1 when it's allowed, with exec_path (PATH_MAX bytes) set
 // to the program, which the child then runs (so changing PATH can't swap it for another).

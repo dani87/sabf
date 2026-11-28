@@ -1,0 +1,4 @@
+# flags: --allow-write=test
+# fs.update reads the old content (to compare, to show a diff, to keep a backup), so it needs read permission too,
+# checked before it looks at the file: the error doesn't tell whether the path exists.
+fs.update("test/no-such-dir/x", "x")  # NotAllowedError: Not allowed to read test/no-such-dir/x (see --allow-read) on line 4

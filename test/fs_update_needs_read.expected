@@ -1,0 +1,3 @@
+[stderr]
+NotAllowedError: Not allowed to read test/no-such-dir/x (see --allow-read) on line 4
+[exit 1]

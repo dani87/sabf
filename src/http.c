@@ -1546,8 +1546,8 @@ static void load_files(Req *r) {
 static void download_path(Req *r, Value v) {
     SabfState *S = r->S;
     const char *path = fs_path_arg(S, r->fname, v, r->line);
-    struct stat st;
-    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    struct stat st;  // looked at only where it may write, so it can't tell what exists elsewhere
+    if (!guard_write_allowed(S, path, true) || stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
         r->path = path;
         return;
     }

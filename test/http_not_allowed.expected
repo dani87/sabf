@@ -14,4 +14,5 @@ NotAllowedError: Not allowed to connect to /nonexistent/sockets/../other.sock (s
 NotAllowedError: Not allowed to read test/http/client.pem (see --allow-read)
 OSError: http.download(): can't connect to 127.0.0.1 port 1: Connection refused
 NotAllowedError: Not allowed to write /nonexistent/other (see --allow-write)
+NotAllowedError: Not allowed to write test (see --allow-write)
 NotAllowedError: Not allowed to connect to 127.0.0.1:2 (see --allow-net)
