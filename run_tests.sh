@@ -10,7 +10,8 @@
 # only runs with SABF_TEST_SYSTEMD=1, as root in a throwaway container that runs systemd:
 #   podman run -d --name sd --systemd=always -v "$PWD":/src:ro,Z <image with systemd and a compiler>
 #   podman exec sd sh -c 'cp -r /src /w && cd /w && make && SABF_TEST_SYSTEMD=1 ./run_tests.sh'
-# A test with "# needs: python3" (test servers) is skipped where there's no python3.
+# A test with "# needs: python3" (test servers) is skipped where there's no python3. A test with "# needs: root"
+# runs as root (through sudo -n when not root already), and is skipped where neither works.
 # Tests of fw, net's netlink functions, systemd, journal, http and serve have "# needs: full": a `make
 # MODULES=core` build leaves those out. Tests with "# needs: core" run only in such a build.
 #
@@ -43,6 +44,10 @@ if command -v nft >/dev/null; then
     netns="sudo -n --preserve-env=TZ,TZDIR,ASAN_OPTIONS,UBSAN_OPTIONS env SABF_RUNTIME_DIR=$rootdir unshare -n"
   fi
 fi
+asroot=""
+if [ "$(id -u)" = 0 ]; then asroot=" "
+elif sudo -n true 2>/dev/null; then asroot="sudo -n --preserve-env=TZ,TZDIR,SABF_RUNTIME_DIR,ASAN_OPTIONS,UBSAN_OPTIONS"
+fi
 [ "$1" = "--update" ] && update=1
 
 run_case() {
@@ -50,6 +55,7 @@ run_case() {
   errfile=$(mktemp)
   flags=$(sed -n '1s/^# flags: //p' "$1")
   grep -q '^# needs: netns' "$1" && wrap=$netns
+  grep -q '^# needs: root' "$1" && wrap=$asroot
   # shellcheck disable=SC2086  # the flags and wrapper are split on purpose
   $wrap ./sabf $flags "$1" 2>"$errfile"
   status=$?
@@ -70,6 +76,7 @@ skip_reason() {
   if [ -z "$netns" ] && grep -q '^# needs: netns' "$1"; then echo "needs a network namespace and nft"
   elif [ "$SABF_TEST_SYSTEMD" != 1 ] && grep -q '^# needs: systemd' "$1"; then echo "needs SABF_TEST_SYSTEMD=1"
   elif ! command -v python3 >/dev/null && grep -q '^# needs: python3' "$1"; then echo "needs python3"
+  elif [ -z "$asroot" ] && grep -q '^# needs: root' "$1"; then echo "needs root or sudo -n"
   elif [ -n "$core" ] && grep -q '^# needs: full' "$1"; then echo "not in a MODULES=core build"
   elif [ -z "$core" ] && grep -q '^# needs: core' "$1"; then echo "only in a MODULES=core build"
   fi

@@ -1,0 +1,20 @@
+PermissionError: BASE/tmp/link: Permission denied
+  original
+PermissionError: BASE/tmp/link: Permission denied
+  original
+true
+written
+  new
+PermissionError: BASE/tmp/hop: Permission denied
+  original
+written
+  new
+written
+  new
+PermissionError: BASE/tmp/pre: Permission denied
+PermissionError: BASE/tmp/pre: Permission denied
+PermissionError: BASE/tmp/pre: Permission denied
+theirs 65534
+new 65534
+new
+[]
