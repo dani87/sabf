@@ -14,6 +14,7 @@ def hook(r):
     if p.startswith("/info"):
         return {"body": repr([r.method, r.uri, r.path, r.query, r.host, r.proto, r.client, r.body, r.headers.get("cookie")])}
     if p == "/mask": return {"body": run("grep", "SigBlk", "/proc/self/status").out.strip()}  # commands get the old signal mask
+    if p == "/fds": return {"body": run("sh", "-c", "ls /proc/$$/fd | xargs; :").out.strip()}  # and none of its sockets
     if p == "/allow": return true
     if p == "/deny": return false
     if p == "/status": return 401
@@ -50,6 +51,6 @@ def hook(r):
             n = i
 
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
-print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 37 requests; the socket was removed: true
+print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 38 requests; the socket was removed: true
 print(fs.read(out), end="")
 # needs: full (left out of MODULES=core builds)

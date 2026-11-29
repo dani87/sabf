@@ -22,6 +22,7 @@ show(http.head("http://auth/dict", unix=sock, check=false))
 
 # answers: true, false, a status, a dict
 get("/mask")
+get("/fds")       # only 0 1 2: no listening socket, connection or signalfd
 get("/allow")
 get("/deny")
 get("/status")
