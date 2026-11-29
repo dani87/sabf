@@ -1,0 +1,14 @@
+plain: 0 1 2
+plain again: 0 1 2
+input: 0 1 2
+open files: 0 1 2
+in fs.follow: 0 1 2
+parallel: ["0 1 2", "0 1 2"]
+stream: 0 1 2
+audit: 0 1 2
+true
+<&-: 0 1 2
+<&- >&-: 0 1 2
+>&- 2>&-: 0 1 2
+<&- >&- 2>&-: 0 1 2
+9</dev/null: 0 1 2

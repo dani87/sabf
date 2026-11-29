@@ -1,0 +1,45 @@
+# A command gets only fds 0, 1 and 2, whatever sabf has open while starting it, and whatever sabf was started with:
+# the child closes everything past 2 (as Python's close_fds), and what sabf opens is close-on-exec anyway (the
+# /dev/null run() gives as stdin was left open once). The child lists its own /proc/self/fd.
+# serve.auth()'s sockets are checked in test/serve.sab (/fds).
+lsfd = "ls /proc/$$/fd | xargs; :"
+def fds(label):
+    print(label + ":", run("sh", "-c", lsfd).out.strip())
+
+fds("plain")                    # plain: 0 1 2
+fds("plain again")              # plain again: 0 1 2
+print("input:", run("sh", "-c", lsfd, input="data").out.strip())  # input: 0 1 2
+tmp = run("mktemp", "-d").out.strip()
+log = fs.join(tmp, "log")
+fs.write(log, "x\n")
+r = fs.open(log)
+a = fs.open(fs.join(tmp, "app"), "a")
+fds("open files")               # open files: 0 1 2
+r.close()
+a.close()
+
+f = fs.follow(log, timeout=10)  # ends at the first line; the timeout is only a backstop
+run("sh", "-c", "(sleep 0.1; echo y >> \"$0\") >/dev/null 2>&1 &", log)
+for line in f:
+    fds("in fs.follow")         # in fs.follow: 0 1 2
+    break
+f.close()
+
+print("parallel:", parallel(lambda i: run("sh", "-c", lsfd).out.strip(), [1, 2]))  # parallel: ["0 1 2", "0 1 2"]
+run("sh", "-c", "printf 'stream: '; " + lsfd, stream=true)  # stream: 0 1 2
+
+# the audit log: a second sabf, writing one
+inner = fs.join(tmp, "inner.sab")
+fs.write(inner, "print(run(\"sh\", \"-c\", sys.args[0]).out.strip())\nfs.write(sys.args[1], \"x\")\n")
+print("audit:", run("./sabf", "--audit=" + fs.join(tmp, "audit.log"), inner, lsfd, fs.join(tmp, "w")).out.strip())  # audit: 0 1 2
+print(len(fs.lines(fs.join(tmp, "audit.log"))) >= 1)  # true: it was written
+
+# started without stdin and stdout, sabf's own pipes get fds 0 and 1: the command still has all three, and its
+# output is still captured (a pipe dup2'd onto itself kept close-on-exec before). Started with fd 9 open, the
+# command doesn't get it.
+closed = fs.join(tmp, "closed.sab")
+fs.write(closed, "fs.write(sys.args[1], run(\"sh\", \"-c\", sys.args[0]).out)\n")
+for c in ["<&-", "<&- >&-", ">&- 2>&-", "<&- >&- 2>&-", "9</dev/null"]:
+    run("sh", "-c", "./sabf \"$0\" \"$1\" \"$2\" " + c, closed, lsfd, fs.join(tmp, "res"))
+    print(c + ":", fs.read(fs.join(tmp, "res")).strip())  # 0 1 2 each time
+run("rm", "-r", tmp)
