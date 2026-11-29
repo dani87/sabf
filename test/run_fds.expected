@@ -4,7 +4,10 @@ input: 0 1 2
 open files: 0 1 2
 in fs.follow: 0 1 2
 parallel: ["0 1 2", "0 1 2"]
-stream: 0 1 2
+stream:
+0
+1
+2
 audit: 0 1 2
 true
 <&-: 0 1 2

@@ -1,14 +1,17 @@
 # A command gets only fds 0, 1 and 2, whatever sabf has open while starting it, and whatever sabf was started with:
 # the child closes everything past 2 (as Python's close_fds), and what sabf opens is close-on-exec anyway (the
-# /dev/null run() gives as stdin was left open once). The child lists its own /proc/self/fd.
+# /dev/null run() gives as stdin was left open once). sh lists its own fds: `ls` runs in a child (`; :` keeps sh
+# from exec'ing it), and with no pipe, which sh would hold open as fd 3 for a moment while starting a pipeline.
 # serve.auth()'s sockets are checked in test/serve.sab (/fds).
-lsfd = "ls /proc/$$/fd | xargs; :"
+lsfd = "ls /proc/$$/fd; :"
+def joined(text):
+    return " ".join(text.split())
 def fds(label):
-    print(label + ":", run("sh", "-c", lsfd).out.strip())
+    print(label + ":", joined(run("sh", "-c", lsfd).out))
 
 fds("plain")                    # plain: 0 1 2
 fds("plain again")              # plain again: 0 1 2
-print("input:", run("sh", "-c", lsfd, input="data").out.strip())  # input: 0 1 2
+print("input:", joined(run("sh", "-c", lsfd, input="data").out))  # input: 0 1 2
 tmp = run("mktemp", "-d").out.strip()
 log = fs.join(tmp, "log")
 fs.write(log, "x\n")
@@ -25,13 +28,14 @@ for line in f:
     break
 f.close()
 
-print("parallel:", parallel(lambda i: run("sh", "-c", lsfd).out.strip(), [1, 2]))  # parallel: ["0 1 2", "0 1 2"]
-run("sh", "-c", "printf 'stream: '; " + lsfd, stream=true)  # stream: 0 1 2
+print("parallel:", parallel(lambda i: joined(run("sh", "-c", lsfd).out), [1, 2]))  # parallel: ["0 1 2", "0 1 2"]
+print("stream:")
+run("sh", "-c", lsfd, stream=true)  # 0, 1 and 2, a line each (no `> file`: busybox sh keeps the old fd 1 as fd 10)
 
 # the audit log: a second sabf, writing one
 inner = fs.join(tmp, "inner.sab")
-fs.write(inner, "print(run(\"sh\", \"-c\", sys.args[0]).out.strip())\nfs.write(sys.args[1], \"x\")\n")
-print("audit:", run("./sabf", "--audit=" + fs.join(tmp, "audit.log"), inner, lsfd, fs.join(tmp, "w")).out.strip())  # audit: 0 1 2
+fs.write(inner, "print(run(\"sh\", \"-c\", sys.args[0]).out)\nfs.write(sys.args[1], \"x\")\n")
+print("audit:", joined(run("./sabf", "--audit=" + fs.join(tmp, "audit.log"), inner, lsfd, fs.join(tmp, "w")).out))  # audit: 0 1 2
 print(len(fs.lines(fs.join(tmp, "audit.log"))) >= 1)  # true: it was written
 
 # started without stdin and stdout, sabf's own pipes get fds 0 and 1: the command still has all three, and its
@@ -41,5 +45,5 @@ closed = fs.join(tmp, "closed.sab")
 fs.write(closed, "fs.write(sys.args[1], run(\"sh\", \"-c\", sys.args[0]).out)\n")
 for c in ["<&-", "<&- >&-", ">&- 2>&-", "<&- >&- 2>&-", "9</dev/null"]:
     run("sh", "-c", "./sabf \"$0\" \"$1\" \"$2\" " + c, closed, lsfd, fs.join(tmp, "res"))
-    print(c + ":", fs.read(fs.join(tmp, "res")).strip())  # 0 1 2 each time
+    print(c + ":", joined(fs.read(fs.join(tmp, "res"))))  # 0 1 2 each time
 run("rm", "-r", tmp)

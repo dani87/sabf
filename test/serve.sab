@@ -14,7 +14,7 @@ def hook(r):
     if p.startswith("/info"):
         return {"body": repr([r.method, r.uri, r.path, r.query, r.host, r.proto, r.client, r.body, r.headers.get("cookie")])}
     if p == "/mask": return {"body": run("grep", "SigBlk", "/proc/self/status").out.strip()}  # commands get the old signal mask
-    if p == "/fds": return {"body": run("sh", "-c", "ls /proc/$$/fd | xargs; :").out.strip()}  # and none of its sockets
+    if p == "/fds": return {"body": " ".join(run("sh", "-c", "ls /proc/$$/fd; :").out.split())}  # and none of its sockets
     if p == "/allow": return true
     if p == "/deny": return false
     if p == "/status": return 401
