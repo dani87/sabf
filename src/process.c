@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -383,6 +384,16 @@ static int child_main(void *arg) {
     if ((in >= 0 && dup2(in, 0) < 0) || (!sp->stream && (dup2(sp->out, 1) < 0 || dup2(sp->err, 2) < 0))) goto fail;
     // dup2() onto itself keeps close-on-exec: a pipe of ours that got 1 or 2 because we were started without them
     for (int fd = 0; fd < 3; ++fd) fcntl(fd, F_SETFD, 0);
+    // and nothing past 2: ours are close-on-exec anyway, and ones we were started with aren't passed on (as Python's
+    // close_fds). Without close_range (Linux 5.8 and older), fds past 65535 stay open.
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+    {
+        long max = sysconf(_SC_OPEN_MAX);
+        if (max < 0 || max > 65536) max = 65536;
+        for (int fd = 3; fd < max; ++fd) close(fd);
+    }
     stage = STAGE_CWD;
     if (sp->cwd && chdir(sp->cwd) != 0) goto fail;
     stage = STAGE_EXEC;

@@ -1,5 +1,6 @@
-# A command gets only fds 0, 1 and 2, whatever sabf has open while starting it: everything sabf opens is
-# close-on-exec (the /dev/null run() gives as stdin was left open once). The child lists its own /proc/self/fd.
+# A command gets only fds 0, 1 and 2, whatever sabf has open while starting it, and whatever sabf was started with:
+# the child closes everything past 2 (as Python's close_fds), and what sabf opens is close-on-exec anyway (the
+# /dev/null run() gives as stdin was left open once). The child lists its own /proc/self/fd.
 # serve.auth()'s sockets are checked in test/serve.sab (/fds).
 lsfd = "ls /proc/$$/fd | xargs; :"
 def fds(label):
@@ -34,10 +35,11 @@ print("audit:", run("./sabf", "--audit=" + fs.join(tmp, "audit.log"), inner, lsf
 print(len(fs.lines(fs.join(tmp, "audit.log"))) >= 1)  # true: it was written
 
 # started without stdin and stdout, sabf's own pipes get fds 0 and 1: the command still has all three, and its
-# output is still captured (a pipe dup2'd onto itself kept close-on-exec before)
+# output is still captured (a pipe dup2'd onto itself kept close-on-exec before). Started with fd 9 open, the
+# command doesn't get it.
 closed = fs.join(tmp, "closed.sab")
 fs.write(closed, "fs.write(sys.args[1], run(\"sh\", \"-c\", sys.args[0]).out)\n")
-for c in ["<&-", "<&- >&-", ">&- 2>&-", "<&- >&- 2>&-"]:
+for c in ["<&-", "<&- >&-", ">&- 2>&-", "<&- >&- 2>&-", "9</dev/null"]:
     run("sh", "-c", "./sabf \"$0\" \"$1\" \"$2\" " + c, closed, lsfd, fs.join(tmp, "res"))
     print(c + ":", fs.read(fs.join(tmp, "res")).strip())  # 0 1 2 each time
 run("rm", "-r", tmp)
