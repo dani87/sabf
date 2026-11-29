@@ -304,14 +304,52 @@ static mode_t current_umask(void) {
 
 // An atomic write: a temporary file next to the target, renamed over it at the end, so readers see the
 // old file or the new one and never half of one. A symlink is followed: its target is replaced, not the
-// link. An existing file keeps its mode, and its owner when running as root. Raises on failure; afterwards
-// the caller writes to a->fd, then calls fs_atomic_commit() or fs_atomic_abort().
+// link. An existing file keeps its mode, and its owner when running as root. In a sticky directory such as
+// /tmp, another user's link or file is refused, as the kernel refuses opening it (sticky_refuses). Raises on
+// failure; afterwards the caller writes to a->fd, then calls fs_atomic_commit() or fs_atomic_abort().
 // Restricted, target is the resolved path and the calls are relative to its directory (opened with no symlinks:
 // path_at), not following the last part.
 static void SABF_NORETURN atomic_fail(SabfState *S, FsAtomic *a, bool refused, int err, const char *path, int line) {
     fs_atomic_abort(a);
     if (refused) guard_write(S, path, true, line);  // raises: the path changed since it was checked
     os_error(S, line, err, "%s", path);
+}
+
+// The kernel's fs.protected_symlinks and fs.protected_regular rules, which a link followed or a file replaced in user
+// space would get around: in a world-writable sticky directory (/tmp), don't follow a link or replace a file that
+// belongs to neither us nor the directory's owner. Applied whatever the sysctls say.
+static bool sticky_refuses(const struct stat *dir, uid_t owner) {
+    return (dir->st_mode & (S_ISVTX | S_IWOTH)) == (S_ISVTX | S_IWOTH) && owner != geteuid() && owner != dir->st_uid;
+}
+
+// stat() of the directory path is in: 0 or errno
+static int parent_stat(const char *path, struct stat *st) {
+    const char *base = base_name(path);
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%.*s", base == path ? 1 : (int)(base - path), base == path ? "." : path);
+    return stat(dir, st) == 0 ? 0 : errno;
+}
+
+// Follows the symlink at out (st: its lstat) to what it finally points at, in place, one link at a time as the kernel
+// does, refusing (EACCES) a link sticky_refuses(). The parts before the last one are left to the kernel. 0 or errno
+// (ENOENT for a dangling link).
+static int follow_links(char out[PATH_MAX], struct stat *st) {
+    char link[PATH_MAX];
+    for (int hops = 0; S_ISLNK(st->st_mode); ++hops) {
+        struct stat dir;
+        int err = parent_stat(out, &dir);
+        if (err) return err;
+        if (sticky_refuses(&dir, st->st_uid)) return EACCES;
+        if (hops == 40) return ELOOP;
+        ssize_t n = readlink(out, link, sizeof(link) - 1);
+        if (n < 0) return errno;
+        link[n] = '\0';
+        size_t at = link[0] == '/' ? 0 : (size_t)(base_name(out) - out);  // a relative link is from its directory
+        if (at + (size_t)n >= PATH_MAX) return ENAMETOOLONG;
+        memcpy(out + at, link, (size_t)n + 1);
+        if (lstat(out, st) != 0) return errno;
+    }
+    return 0;
 }
 
 void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int line) {
@@ -327,15 +365,21 @@ void fs_atomic_open(SabfState *S, const char *path, int mode, FsAtomic *a, int l
         int n = snprintf(a->target, sizeof(a->target), "%s/%s", p.real, p.name);  // p.real: the directory ("" for /)
         if (n < 0 || (size_t)n >= sizeof(a->target)) atomic_fail(S, a, false, ENAMETOOLONG, path, line);
         a->name_at = (size_t)n - strlen(p.name);
-    } else if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
-        if (!realpath(path, a->target)) os_error(S, line, errno, "%s", path);
     } else if (snprintf(a->target, sizeof(a->target), "%s", path) >= (int)sizeof(a->target)) {
         os_error(S, line, ENAMETOOLONG, "%s", path);
+    } else if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+        if ((err = follow_links(a->target, &st)) != 0) os_error(S, line, err, "%s", path);
     }
     a->exists = fstatat(a->dir, a->target + a->name_at, &st, p.at_flags) == 0;
     if (!a->exists && errno != ENOENT) atomic_fail(S, a, false, errno, path, line);
     if (a->exists && S_ISLNK(st.st_mode)) atomic_fail(S, a, true, ELOOP, path, line);  // restricted: put in since
     if (a->exists && S_ISDIR(st.st_mode)) atomic_fail(S, a, false, EISDIR, path, line);
+    if (a->exists) {  // the rename keeps its owner, who could then read what we write
+        struct stat dir;
+        err = p.restricted ? (fstat(a->dir, &dir) == 0 ? 0 : errno) : parent_stat(a->target, &dir);
+        if (!err && sticky_refuses(&dir, st.st_uid)) err = EACCES;
+        if (err) atomic_fail(S, a, false, err, path, line);
+    }
     a->mode = mode >= 0 ? (unsigned)mode : a->exists ? (unsigned)(st.st_mode & 07777) : 0666 & ~(unsigned)current_umask();
     a->uid = a->exists ? (unsigned)st.st_uid : 0;
     a->gid = a->exists ? (unsigned)st.st_gid : 0;

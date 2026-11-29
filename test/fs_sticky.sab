@@ -1,0 +1,78 @@
+# needs: root
+# In a world-writable sticky directory such as /tmp, an atomic write (fs.write, fs.update, http.download) doesn't
+# follow a link or replace a file that belongs to neither the writer nor the directory's owner, as the kernel's
+# fs.protected_symlinks and fs.protected_regular refuse opening them. Otherwise another user could point
+# /tmp/report at /etc/shadow for root to overwrite, or create /tmp/report first to read what root writes, since
+# replacing a file keeps its owner. Runs as root; "another user" is nobody (uid 65534), set with chown -h.
+base = run("mktemp", "-d").out.strip()
+run("chmod", "755", base)
+sticky = fs.join(base, "tmp")
+fs.mkdir(sticky)
+run("chmod", "1777", sticky)
+victim = fs.join(base, "victim")
+
+def nobodys(path):
+    run("chown", "-h", "65534:65534", path)
+
+def attempt(f, path):
+    fs.write(victim, "original\n", mode=0o600)
+    try:
+        f(path)
+        print("written")
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(base, "BASE"))
+    print(" ", fs.read(victim).strip())
+
+w = lambda p: fs.write(p, "new\n")
+upd = lambda p: fs.update(p, "new\n")
+
+link = fs.join(sticky, "link")
+fs.symlink(victim, link)
+nobodys(link)
+attempt(w, link)                # PermissionError: BASE/tmp/link: Permission denied
+attempt(upd, link)              # the same; original both times
+print(fs.readlink(link) == victim)  # true: the link is left alone
+
+own = fs.join(sticky, "own")
+fs.symlink(victim, own)         # root's own link: followed
+attempt(w, own)                 # written / new
+
+hop = fs.join(sticky, "hop")    # root's link to nobody's link: each link on the way is checked
+fs.symlink("link", hop)
+attempt(w, hop)                 # PermissionError
+
+plain = fs.join(base, "plain")  # nobody's link in a directory that isn't world-writable: followed
+fs.mkdir(plain)
+nobodys(plain)
+fs.symlink(victim, fs.join(plain, "link"))
+nobodys(fs.join(plain, "link"))
+attempt(w, fs.join(plain, "link"))  # written / new
+
+theirs = fs.join(base, "theirs")  # a sticky directory nobody owns: their links in it are followed
+fs.mkdir(theirs)
+run("chmod", "1777", theirs)
+nobodys(theirs)
+fs.symlink(victim, fs.join(theirs, "link"))
+nobodys(fs.join(theirs, "link"))
+attempt(w, fs.join(theirs, "link"))  # written / new
+
+# A file nobody made first is neither replaced nor given what root writes
+pre = fs.join(sticky, "pre")
+fs.write(pre, "theirs\n", mode=0o644)
+nobodys(pre)
+for f in [w, upd, lambda p: fs.write(p, "new\n", mode=0o600)]:
+    try:
+        f(pre)
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(base, "BASE"))
+print(fs.read(pre).strip(), fs.stat(pre).uid)  # theirs 65534
+fs.write(fs.join(theirs, "pre"), "theirs\n")  # in nobody's own directory a file of theirs is replaced
+nobodys(fs.join(theirs, "pre"))
+fs.write(fs.join(theirs, "pre"), "new\n")
+print(fs.read(fs.join(theirs, "pre")).strip(), fs.stat(fs.join(theirs, "pre")).uid)  # new 65534
+mine = fs.join(sticky, "mine")  # root's own file: replaced
+fs.write(mine, "old\n")
+fs.write(mine, "new\n")
+print(fs.read(mine).strip())    # new
+print(sorted([n for n in fs.listdir(sticky) if ".sabf-" in n]))  # []: no temporary file left behind
+run("rm", "-r", base)
