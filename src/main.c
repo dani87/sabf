@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "sabf.h"
 
 size_t error_text_length(const SabfState *S);  // internal (api.c): sabf_error()'s length, which counts NUL characters
@@ -93,6 +94,13 @@ int main(int argc, char **argv) {
     static const char *const allow[] = {"--allow-run", "--allow-read", "--allow-write", "--allow-env",
                                          "--allow-net", "--allow-fw", "--allow-sys", "--allow-netcfg",
                                          "--allow-systemd"};
+    // Setuid or setgid, whoever may run sabf could run any script as its owner, with env (SABF_PATH,
+    // SABF_RUNTIME_DIR, ...) trusted. A file capability (setcap) is a narrower grant and keeps the user's own ids.
+    if (getuid() != geteuid() || getgid() != getegid()) {
+        fprintf(stderr, "sabf: refusing to run setuid or setgid: it would run any script with its owner's "
+                        "privileges (use sudo, or setcap for a narrow grant)\n");
+        return 1;
+    }
     SabfState *S = sabf_new();
     if (!S) {
         fprintf(stderr, "Out of memory\n");
