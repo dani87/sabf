@@ -14,18 +14,22 @@ concurrency:
 permissions:
   contents: read
 
+# Where it runs: every job on the self-hosted `sabf-x64` pool, one x86-64 machine (Ubuntu 26.04, as GitHub's
+# ubuntu-latest) launched when a job waits and terminated when idle; the pool is defined outside this repository. It
+# has a runner slot for each job a pull request starts at once, these six and fuzz.yml's one, so they all run
+# together: a job added here needs a slot in the pool.
+# The jobs share the machine, so a test must not write a fixed path outside its checkout (use mktemp, build/ or
+# SABF_RUNTIME_DIR). nft, clang and `file` come with the pool.
 jobs:
   build-test:
     name: Build & test (${{ matrix.cc }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sabf-x64]
     strategy:
       fail-fast: false
       matrix:
         cc: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
-      - name: Install nft (the fw tests compare against it in a network namespace)
-        run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
       # Every built-in function, method, constant and error kind must be used by some test
@@ -38,7 +42,7 @@ jobs:
 
   sanitizers:
     name: Sanitizers (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sabf-x64]
     strategy:
       fail-fast: false
       matrix:
@@ -53,14 +57,12 @@ jobs:
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
-      - name: Install nft (the fw tests compare against it in a network namespace)
-        run: sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
   static-musl:
     name: Static binary (Alpine/musl)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sabf-x64]
     container: alpine:3.20
     steps:
       - name: Install toolchain
@@ -80,7 +82,7 @@ jobs:
 
   core:
     name: Core build (MODULES=core, Alpine/musl)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sabf-x64]
     container: alpine:3.20
     steps:
       - name: Install toolchain

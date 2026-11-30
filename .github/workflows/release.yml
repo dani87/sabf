@@ -2,6 +2,9 @@ name: Release
 
 # Pushing a tag like v0.4.0 (or v0.4.0-rc1 for a pre-release) builds static binaries for x86_64 and
 # aarch64, runs the tests with each, and publishes them with SHA256SUMS as a GitHub release.
+#
+# On the self-hosted pools (ci.yml says where they come from): each binary is built natively on a machine of its
+# own architecture, x86_64 on `sabf-x64` and aarch64 on `sabf-arm64`, which is up only for a tag.
 
 on:
   push:
@@ -13,16 +16,15 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
     strategy:
       fail-fast: true
       matrix:
         include:
           - arch: x86_64
-            platform: linux/amd64
-          # Built and tested under QEMU, which works for private repositories too
+            runner: sabf-x64
           - arch: aarch64
-            platform: linux/arm64
+            runner: sabf-arm64
     steps:
       - name: Check the tag
         run: |
@@ -31,13 +33,11 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-        if: matrix.arch != 'x86_64'
-        with:
-          platforms: arm64
+      # The machine's own architecture, so the image is Alpine's native one and nothing is emulated
       - name: Build & test on Alpine/musl
         run: |
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD":/src -w /src \
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          docker run --rm -v "$PWD":/src -w /src \
             -e VERSION="${GITHUB_REF_NAME#v}" alpine:3.20 sh -euc '
               apk add --no-cache build-base bash file python3
               make test CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s" VERSION="$VERSION"
@@ -56,16 +56,25 @@ jobs:
   release:
     name: Publish
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, sabf-x64]
     permissions:
       contents: write       # create the release
       id-token: write       # sign the provenance attestation
       attestations: write
+    # A self-hosted slot keeps its work directory between jobs, so the release is assembled in a directory made empty
+    # here: nothing but the two binaries just built can end up in it.
+    defaults:
+      run:
+        working-directory: dist
     steps:
+      - name: Start from an empty directory
+        working-directory: .
+        run: rm -rf dist && mkdir dist
       - uses: actions/download-artifact@v4
         with:
           pattern: sabf-linux-*
           merge-multiple: true
+          path: dist
       - name: Checksums
         run: |
           chmod +x sabf-linux-*
@@ -76,7 +85,7 @@ jobs:
       - uses: actions/attest-build-provenance@v2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: sabf-linux-*
+          subject-path: dist/sabf-linux-*
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
