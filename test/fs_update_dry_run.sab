@@ -1,6 +1,6 @@
 # flags: --dry-run
 # fs.update under --dry-run: says what would change, with a diff on stderr, and changes nothing
-tmp = "/tmp/sabf-fs-update-dry-run"
+tmp = "build/sabf-fs-update-dry-run"
 run("mkdir", "-p", tmp, readonly=true)
 p = fs.join(tmp, "app.conf")
 run("sh", "-c", "printf 'a\\nb\\nc\\n' > \"$0\"", p, readonly=true)
