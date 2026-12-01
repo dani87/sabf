@@ -25,7 +25,8 @@ permissions:
 jobs:
   fuzz:
     name: Fuzz (${{ github.event_name == 'pull_request' && 'smoke' || 'long' }})
-    runs-on: ubuntu-latest
+    # The self-hosted CI pool (ci.yml says where it comes from); the targets run side by side on its cores
+    runs-on: [self-hosted, sabf-x64]
     container: ubuntu:26.04
     timeout-minutes: 150
     env:

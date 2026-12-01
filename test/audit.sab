@@ -11,7 +11,7 @@ try:
     fs.rm("/nonexistent/sabf-audit-test")      # recorded with the error
 except FileNotFoundError:
     pass
-fs.mkdir("/tmp/sabf-audit-test")
-fs.write("/tmp/sabf-audit-test/a.txt", "secret data isn't logged, only the path")
-fs.rm("/tmp/sabf-audit-test", recursive=true)
+fs.mkdir("build/sabf-audit-test")
+fs.write("build/sabf-audit-test/a.txt", "secret data isn't logged, only the path")
+fs.rm("build/sabf-audit-test", recursive=true)
 print(fs.read("README.md")[:4])               # reads aren't recorded
