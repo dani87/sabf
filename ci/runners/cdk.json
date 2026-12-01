@@ -1,0 +1,3 @@
+{
+  "app": "npm run --silent build && node dist/bin/runners.js"
+}

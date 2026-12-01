@@ -1,0 +1,25 @@
+{
+  "name": "sabf-ci-runners",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "synth": "cdk synth SabfRunners",
+    "diff": "cdk diff SabfRunners",
+    "deploy": "cdk deploy SabfRunners"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "aws-cdk": "2.1136.0",
+    "aws-cdk-lib": "2.265.0",
+    "constructs": "10.8.1",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
