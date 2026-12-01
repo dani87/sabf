@@ -1,0 +1,7 @@
+TERM: exit 143, command gone
+HUP: exit 129, command gone
+INT, then TERM: exit 143, command gone
+stream TERM: exit 143, command gone
+trapped: exit 143, command gone
+trapped
+after the command: exit 143, command gone

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/signalfd.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -180,6 +181,8 @@ typedef struct {
     int   in, out, err;      // our ends of the child's pipes, or -1
     bool  sigpipe_blocked;   // block_sigpipe() blocked SIGPIPE in this thread
     sigset_t old_mask;
+    int   sfd;               // catch_signals(): a signalfd for `caught`, blocked while the command runs, or -1
+    sigset_t caught;
 } Child;
 
 static void close_fd(int *fd) {
@@ -235,12 +238,12 @@ static void drain(Child *c, double seconds) {
     }
 }
 
-// Stops the child: SIGTERM to its process group (or only to it with stream=true), then SIGKILL if
-// anything is still running after KILL_GRACE seconds. Waits for the child itself.
-static void stop_child(Child *c) {
+// Stops the child: sig (SIGTERM, or one passed on to it) to its process group (or only to it with stream=true),
+// then SIGKILL if anything is still running after KILL_GRACE seconds. Waits for the child itself.
+static void stop_child(Child *c, int sig) {
     pid_t target = c->group ? -c->pid : c->pid;
     bool reaped = false;
-    kill(target, SIGTERM);
+    kill(target, sig);
     double give_up = now() + KILL_GRACE;
     for (;;) {
         if (!reaped) {
@@ -260,13 +263,72 @@ static void stop_child(Child *c) {
     c->pid = 0;
 }
 
-// Before raising an error: stops the child if there is one, and closes our pipe ends.
-static void abandon(Child *c) {
+// Ctrl-C, SIGTERM, SIGHUP or SIGQUIT would kill us and leave the command running: in its own process group, it
+// doesn't get the terminal's signals, nor a kill meant for us. So while it runs, those that would kill us (their
+// default action, and not blocked: serve.auth() and a program embedding us keep theirs) are blocked and read from
+// a signalfd instead (on_signal()). Call before spawn(); the child unblocks them again (Spawn.unblock).
+static void release_signals(Child *c);
+static void catch_signals(Child *c) {
+    static const int sigs[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+    sigset_t mask;
+    sigemptyset(&c->caught);
+    c->sfd = -1;
+    if (pthread_sigmask(SIG_BLOCK, NULL, &mask) != 0) return;
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); ++i) {
+        struct sigaction sa;
+        if (sigaction(sigs[i], NULL, &sa) == 0 && sa.sa_handler == SIG_DFL && !sigismember(&mask, sigs[i]))
+            sigaddset(&c->caught, sigs[i]);
+    }
+    if (sigisemptyset(&c->caught)) return;
+    pthread_sigmask(SIG_BLOCK, &c->caught, NULL);
+    c->sfd = signalfd(-1, &c->caught, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (c->sfd < 0) release_signals(c);
+}
+
+// Takes those signals back: one that comes after this has its default action again
+static void release_signals(Child *c) {
+    close_fd(&c->sfd);
+    if (!sigisemptyset(&c->caught)) pthread_sigmask(SIG_UNBLOCK, &c->caught, NULL);
+    sigemptyset(&c->caught);
+}
+
+// Before raising an error: stops the child if there is one (with sig first), and closes our pipe ends.
+static void abandon_with(Child *c, int sig) {
     close_fd(&c->in);
     restore_sigpipe(c);
-    if (c->pid > 0) stop_child(c);
+    if (c->pid > 0) stop_child(c, sig);
     close_fd(&c->out);
     close_fd(&c->err);
+    release_signals(c);
+}
+
+static void abandon(Child *c) {
+    abandon_with(c, SIGTERM);
+}
+
+// Dies of sig, which would have killed us had catch_signals() not taken it: stops the command with it first (unless
+// it has ended), as a timeout would, and records how the command ended.
+static void SABF_NORETURN die_of(SabfState *S, Child *c, int sig, int line) {
+    abandon_with(c, sig);
+    audit_end(S, -sig);
+    signal(sig, SIG_DFL);
+    raise(sig);  // the default action: we end here
+    sabf_raise(S, ERR_OS, line, "Can't end after signal %d", sig);
+}
+
+// The signals waiting on the signalfd. One from the terminal (SI_KERNEL) reached a stream=true command too, as it is
+// in our group: like a shell, we wait for the command, and die of it afterwards only if the command did (*held,
+// a bit per signal). Any other is passed on to the command (its whole group unless stream=true), and we die of it.
+static void on_signal(SabfState *S, Child *c, unsigned *held, int line) {
+    struct signalfd_siginfo si;
+    while (c->sfd >= 0 && read(c->sfd, &si, sizeof(si)) == (ssize_t)sizeof(si)) {
+        int sig = (int)si.ssi_signo;
+        if (!c->group && si.ssi_code == SI_KERNEL) {
+            *held |= 1u << sig;
+        } else {
+            die_of(S, c, sig, line);
+        }
+    }
 }
 
 // Milliseconds until the deadline (0 = none), for poll(); -1 waits forever.
@@ -330,6 +392,7 @@ typedef struct {
     char      **argv, **envp;
     pid_t       parent;        // a parallel() worker's pid (0 otherwise), so the command is killed if the worker is
     sigset_t    mask;          // our signal mask before spawn() blocked everything
+    sigset_t    unblock;       // and those of them the child unblocks (catch_signals())
     int         stage, error;  // set by the child if it fails before exec: STAGE_* and errno
 } Spawn;
 
@@ -378,6 +441,7 @@ static int child_main(void *arg) {
     if (sp->parent && (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != sp->parent)) _exit(127);
     if (!sp->stream) setpgid(0, 0);  // its own group, so a timeout can stop everything it starts
     sigprocmask(SIG_SETMASK, &sp->mask, NULL);
+    sigprocmask(SIG_UNBLOCK, &sp->unblock, NULL);
     serve_child(sp->S);  // the signal mask from before serve.auth(), and none of its sockets
     int stage = STAGE_STDIN, in = sp->in;
     if (in < 0 && !sp->stream) in = open("/dev/null", O_RDONLY | O_CLOEXEC);  // dup2 clears it on 0
@@ -616,10 +680,16 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     for (int i = 0; i < nenv; ++i, env_text += strlen(env_text) + 1) envp[i] = (char *)env_text;
     argv[nargs] = envp[nenv] = NULL;
 
+    // inside a serve hook, raises if its time is up (before the command starts, which would be left running)
+    double deadline = seconds > 0 ? now() + seconds : 0;
+    if (S->deadline != 0) deadline = limit_deadline(S, deadline, line);
+
     // From here on, nothing raises until abandon() has cleaned up.
     Child c;
     memset(&c, 0, sizeof(c));
     c.in = c.out = c.err = -1;
+    c.group = !stream;
+    catch_signals(&c);
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
     bool feed = input.type != VAL_NIL;
     bool ok = (!feed || make_pipe(in)) && (stream || (make_pipe(out) && make_pipe(err)));
@@ -628,8 +698,8 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     Spawn sp = {.S = S, .in = in[0], .out = out[1], .err = err[1], .stream = stream, .cwd = cwd_text,
                 .program = allowed > 0 ? program : NULL, .path = path_var, .argv = argv, .envp = envp,
                 .parent = S->worker ? getpid() : 0};
+    sp.unblock = c.caught;
     if (ok) c.pid = spawn(&sp);
-    c.group = !stream;
     if (c.pid > 0 && c.group) setpgid(c.pid, c.pid);  // the child does it too; whichever comes first
     int saved = errno;
     close_fd(&in[0]);
@@ -660,8 +730,6 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     }
 
     // Feed the input and collect the output, all at once so no pipe can fill up and block.
-    double deadline = seconds > 0 ? now() + seconds : 0;
-    if (S->deadline != 0) deadline = limit_deadline(S, deadline, line);  // inside a serve hook
     const char *in_data = feed ? AS_STRING(input)->chars : NULL;
     size_t in_left = feed ? AS_STRING(input)->len : 0;
     if (feed) {
@@ -669,18 +737,22 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
         fcntl(c.in, F_SETFL, fcntl(c.in, F_GETFL) | O_NONBLOCK);
         if (in_left == 0) close_fd(&c.in);
     }
+    unsigned held = 0;  // the terminal's signals that a stream=true command got too (on_signal())
     while (c.in >= 0 || c.out >= 0 || c.err >= 0) {
-        struct pollfd fds[3];
-        int n = 0, which[3];
+        struct pollfd fds[4];
+        int n = 0, which[4];
         if (c.in >= 0) { fds[n].fd = c.in; fds[n].events = POLLOUT; which[n++] = 0; }
         if (c.out >= 0) { fds[n].fd = c.out; fds[n].events = POLLIN; which[n++] = 1; }
         if (c.err >= 0) { fds[n].fd = c.err; fds[n].events = POLLIN; which[n++] = 2; }
+        if (c.sfd >= 0) { fds[n].fd = c.sfd; fds[n].events = POLLIN; which[n++] = 3; }
         int ready = poll(fds, (nfds_t)n, wait_ms(deadline));
         if (ready < 0 && errno != EINTR) break;
         if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
         for (int i = 0; ready > 0 && i < n; ++i) {
             if (!fds[i].revents) continue;
-            if (which[i] == 0) {
+            if (which[i] == 3) {
+                on_signal(S, &c, &held, line);
+            } else if (which[i] == 0) {
                 ssize_t w = write(c.in, in_data, in_left < WRITE_CHUNK ? in_left : WRITE_CHUNK);
                 if (w > 0) {
                     in_data += w;
@@ -701,24 +773,29 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     close_fd(&c.err);
     restore_sigpipe(&c);
 
-    // Wait for the child to exit (it may outlive its pipes, or have none with stream=true).
+    // Wait for the child to exit (it may outlive its pipes, or have none with stream=true), watching the signalfd.
     int status = 0;
     for (double pause = 0.001;;) {
-        pid_t r = waitpid(c.pid, &status, deadline != 0 ? WNOHANG : 0);
+        pid_t r = waitpid(c.pid, &status, deadline != 0 || c.sfd >= 0 ? WNOHANG : 0);
         if (r == c.pid) break;
         if (r < 0 && errno != EINTR) {
             int saved_errno = errno;
             c.pid = 0;  // nothing to wait for or stop
+            release_signals(&c);
             command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
                           "Can't get the exit status of \"%s\": %s", cmd, strerror(saved_errno));
         }
         if (r == 0) {
-            if (now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
-            struct timespec ts = {0, (long)(pause * 1e9)};
-            nanosleep(&ts, NULL);
+            if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
+            struct pollfd p = {c.sfd, POLLIN, 0};  // with no signalfd (-1), poll() only sleeps
+            if (poll(&p, 1, (int)(pause * 1000) + 1) > 0) on_signal(S, &c, &held, line);
             if (pause < 0.05) pause *= 2;
         }
     }
+    c.pid = 0;
+    if (WIFSIGNALED(status) && WTERMSIG(status) < 32 && (held >> WTERMSIG(status) & 1))
+        die_of(S, &c, WTERMSIG(status), line);
+    release_signals(&c);
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? -WTERMSIG(status) : -1;
     audit_end(S, code);
 

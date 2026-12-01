@@ -1,0 +1,40 @@
+# SIGTERM, SIGHUP, SIGINT or SIGQUIT sent to sabf while a command runs reach the command first (its whole process
+# group, which a kill meant for sabf alone wouldn't), then sabf dies of the same signal, rather than leaving the
+# command running. A second sabf runs inner.sab in the background; sh kills it once the command has written its pid.
+# (A background job starts with SIGINT and SIGQUIT ignored, so those are checked as staying ignored. Ctrl-C from a
+# terminal, which with stream=true reaches the command anyway, can't be sent from here.)
+tmp = run("mktemp", "-d").out.strip()
+pf = fs.join(tmp, "pid")
+inner = fs.join(tmp, "inner.sab")
+driver = """
+rm -f "$1"
+./sabf "$2" "$1" "$3" & p=$!
+while [ ! -s "$1" ]; do sleep 0.02; done
+for s in $4; do kill -$s $p; sleep 0.2; done
+wait $p; echo "exit $?"
+kill -0 "$(cat "$1")" 2>/dev/null && echo "command alive" || echo "command gone"
+"""
+
+def case(label, code, signals, mode=""):
+    fs.write(inner, code)
+    r = run("sh", "-c", driver, "driver", pf, inner, mode, signals, timeout=20)
+    print(label + ":", r.out.strip().replace("\n", ", "))
+
+captured = "run(\"sh\", \"-c\", \"echo $$ > \\\"$0\\\"; exec sleep 77\", sys.args[0], check=false)\nprint(\"not reached\")\n"
+case("TERM", captured, "TERM")         # TERM: exit 143, command gone
+case("HUP", captured, "HUP")           # HUP: exit 129, command gone
+case("INT, then TERM", captured, "INT TERM")  # INT, then TERM: exit 143, command gone (INT stays ignored)
+
+stream = "run(\"sh\", \"-c\", \"echo $$ > \\\"$0\\\"; exec sleep 77\", sys.args[0], stream=true)\nprint(\"not reached\")\n"
+case("stream TERM", stream, "TERM")    # stream TERM: exit 143, command gone
+
+# the command gets the signal (a trap that writes a file), and sabf dies of it even though the command handled it
+trap = ("run(\"sh\", \"-c\", \"trap 'echo trapped > \\\"$1\\\"; exit 3' TERM; echo $$ > \\\"$0\\\"; sleep 77 & wait\", " +
+        "sys.args[0], sys.args[1], check=false)\nprint(\"not reached\")\n")
+case("trapped", trap, "TERM", fs.join(tmp, "trap"))  # trapped: exit 143, command gone
+print(fs.read(fs.join(tmp, "trap")).strip())  # trapped
+
+# once the command has ended, the signals are sabf's own again: TERM ends sleep() at once
+after = "fs.write(sys.args[0], run(\"sh\", \"-c\", \"echo $$\").out)\nsleep(77)\n"  # the pid of a command that has ended
+case("after the command", after, "TERM")  # after the command: exit 143, command gone
+run("rm", "-r", tmp)
