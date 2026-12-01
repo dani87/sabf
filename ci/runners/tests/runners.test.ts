@@ -580,7 +580,12 @@ describe("the runner host", () => {
   });
 
   it("hands each slot's work directory back to the runner user before every job", () => {
-    expect(script).toContain("Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/sbin/sabf-runner-reclaim");
+    expect(script).toContain("Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/sbin/sabf-runner-reclaim.sh");
+    // The runner refuses a hook whose name does not end in .sh, .ps1 or .js, failing every job (runner 2.338.2).
+    for (const [, path] of script.matchAll(/^Environment=ACTIONS_RUNNER_HOOK_\w+=(.+)$/gm)) {
+      expect(path).toMatch(/\.(sh|ps1|js)$/);
+      expect(script).toContain(`cat > ${path} <<'EOF'`);
+    }
     expect(script).toContain("Environment=RUNNER_SLOT_WORK=/opt/actions-runner/%i/_work");
     expect(script).toContain('sudo -n chown -R runner:runner "$RUNNER_SLOT_WORK"');
   });

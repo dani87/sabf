@@ -126,10 +126,10 @@ export function runnerUserData(host: RunnerHost): string[] {
     ...idleScript(host),
     "EOF",
     "chmod 0755 /usr/local/sbin/sabf-runner-idle",
-    "cat > /usr/local/sbin/sabf-runner-reclaim <<'EOF'",
+    "cat > /usr/local/sbin/sabf-runner-reclaim.sh <<'EOF'",
     ...reclaimScript(),
     "EOF",
-    "chmod 0755 /usr/local/sbin/sabf-runner-reclaim",
+    "chmod 0755 /usr/local/sbin/sabf-runner-reclaim.sh",
 
     "cat > /etc/systemd/system/sabf-runner@.service <<'EOF'",
     "[Unit]",
@@ -140,8 +140,9 @@ export function runnerUserData(host: RunnerHost): string[] {
     "User=runner",
     // Each slot its own home, so concurrent jobs never write a cache another job is reading.
     `Environment=HOME=${RUNNER_ROOT}/%i/home`,
-    // The runner reads its hook from its environment, and passes the slot's work directory on to it.
-    "Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/sbin/sabf-runner-reclaim",
+    // The runner reads its hook from its environment, and passes the slot's work directory on to it. The hook's name
+    // must end in .sh (or .ps1, .js): the runner fails every job's set-up on any other.
+    "Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/sbin/sabf-runner-reclaim.sh",
     `Environment=RUNNER_SLOT_WORK=${RUNNER_ROOT}/%i/_work`,
     `WorkingDirectory=${RUNNER_ROOT}/%i`,
     `ExecStart=${RUNNER_ROOT}/%i/run.sh`,
