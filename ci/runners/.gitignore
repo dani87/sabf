@@ -1,0 +1,5 @@
+node_modules/
+dist/
+cdk.out/
+# Per-account lookups (it names the account); the CLI writes it again on synth
+cdk.context.json
