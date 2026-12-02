@@ -1,0 +1,48 @@
+# needs: netns
+# The commit-confirmed watcher (fw and net) rolls back at once when it gets SIGTERM (pkill sabf, logind ending the
+# session, systemd stopping a unit's processes, shutdown), instead of ending and leaving a change nobody confirmed.
+# SIGHUP and SIGINT it ignores. The watcher is the sabf in this network namespace in a session of its own.
+find = ("s=$(cut -d' ' -f6 /proc/$$/stat); for d in /proc/[0-9]*; do p=${d#/proc/}; " +
+        "[ \"$(cat $d/comm 2>/dev/null)\" = sabf ] && [ \"$(cut -d' ' -f6 $d/stat 2>/dev/null)\" != \"$s\" ] && " +
+        "[ \"$(readlink $d/ns/net)\" = \"$(readlink /proc/self/ns/net)\" ] && echo $p; done; :")
+
+def watcher():
+    return run("sh", "-c", find).out.strip()
+
+def send(sig):
+    run("sh", "-c", "kill -" + sig + " " + watcher())
+
+def ended():
+    for i in range(100):
+        if watcher() == "":
+            return true
+        sleep(0.05)
+    return false
+
+def check(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def tables():
+    return run("nft", "list", "tables").out.strip()
+
+# fw: a drop policy that would lock the admin out
+fw.apply([fw.table("lockout", [fw.chain("input", hook="input", policy="drop")])], confirm=60)
+send("HUP")
+send("INT")
+sleep(0.2)
+print(watcher() != "", tables())  # true table ip lockout: still waiting
+send("TERM")
+print(ended(), repr(tables()))   # true "": rolled back at once, long before the 60 s deadline
+check(fw.confirm)                # OSError: ... was rolled back on SIGTERM
+print(fw.confirm())              # false: nothing waits
+
+# net: a new link
+net.link_add("d0", "dummy", confirm=60)
+print(run("ip", "link", "show", "d0", check=false).code)  # 0: it's there
+send("TERM")
+print(ended(), run("ip", "link", "show", "d0", check=false).code)  # true 1: gone again
+check(net.confirm)               # OSError: ... was rolled back on SIGTERM
+# needs: full

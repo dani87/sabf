@@ -680,9 +680,10 @@ typedef struct {
     char        err[400];
 } Confirm;
 typedef struct {
-    // in the watcher process: put things back (deadline: the time ran out); outcome is "rolled back",
-    // "rolled back at the deadline" or "rollback failed: ..."
-    void (*rollback)(void *ctx, bool deadline, char *outcome, size_t size);
+    // in the watcher process: put things back. why is NULL when asked to, else "deadline" (the time ran out) or
+    // "SIGTERM" (the watcher was told to end); outcome is "rolled back", "rolled back at the deadline", "rolled
+    // back on SIGTERM" or "rollback failed: ..."
+    void (*rollback)(void *ctx, const char *why, char *outcome, size_t size);
     // in the watcher process: a command of the kind's own; writes the reply, may move *deadline; false if unknown
     bool (*command)(void *ctx, const char *cmd, char *reply, size_t size, double *deadline);
     const char *(*what)(void *ctx);  // what the change covers, for status

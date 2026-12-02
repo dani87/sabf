@@ -3621,9 +3621,9 @@ static bool ask_watcher(Ctx *C, Paths *P, const char *cmd, char *buf, size_t siz
     return r > 0;
 }
 
-// Rolls back in the watcher; on failure, outcome says why. A rollback at the deadline is audited
-// here, one asked for by the caller.
-static bool watcher_rollback(Ctx *C, int line, const char *tables, bool deadline, char *outcome, size_t size) {
+// Rolls back in the watcher; on failure, outcome says why. A rollback at the deadline or on SIGTERM (why) is
+// audited here, one asked for by the caller.
+static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *why, char *outcome, size_t size) {
     SabfState *S = C->S;
     jmp_buf on_error;
     S->error_jmp = &on_error;
@@ -3632,14 +3632,16 @@ static bool watcher_rollback(Ctx *C, int line, const char *tables, bool deadline
         snprintf(outcome, size, "rollback failed: %s", S->err_message);
         return false;
     }
-    if (deadline) {
+    if (why) {
         audit_begin(S, "fw.rollback", line);
-        audit_arg(S, "deadline", 8);
+        audit_arg(S, why, strlen(why));
         audit_arg(S, tables, strlen(tables));
     }
     roll_back(C);
-    if (deadline) audit_end(S, AUDIT_NO_CODE);
-    snprintf(outcome, size, deadline ? "rolled back at the deadline" : "rolled back");
+    if (why) audit_end(S, AUDIT_NO_CODE);
+    if (!why) snprintf(outcome, size, "rolled back");
+    else if (strcmp(why, "deadline") == 0) snprintf(outcome, size, "rolled back at the deadline");
+    else snprintf(outcome, size, "rolled back on %s", why);
     return true;
 }
 
@@ -3649,10 +3651,10 @@ typedef struct {
     const char *tables;
 } FwWatch;
 
-static void fw_watch_rollback(void *ctx, bool deadline, char *outcome, size_t size) {
+static void fw_watch_rollback(void *ctx, const char *why, char *outcome, size_t size) {
     FwWatch *w = ctx;
     w->C->fname = "fw.rollback";
-    watcher_rollback(w->C, w->line, w->tables, deadline, outcome, size);
+    watcher_rollback(w->C, w->line, w->tables, why, outcome, size);
 }
 
 static const char *fw_watch_what(void *ctx) {
@@ -3722,6 +3724,8 @@ static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm)
         if (confirm && strcmp(outcome, "rolled back at the deadline") == 0)
             fail(&C, ERR_TIMEOUT, "the change from line %d wasn't confirmed within %gs and was rolled back",
                  LINE_NUMBER(F->watch_line), F->watch_seconds);
+        if (confirm && strncmp(outcome, "rolled back on ", 15) == 0)  // its watcher was told to end
+            fail(&C, ERR_OS, "the change from line %d was %s", LINE_NUMBER(F->watch_line), outcome);
         return make_bool(0);  // confirmed or rolled back by someone else
     }
     audit_begin(S, fname, line);
