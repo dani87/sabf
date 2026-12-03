@@ -12,10 +12,11 @@ fs.write(script, "print(\"ran\")\n", mode=0o644)
 def as_nobody(mode):
     run("chmod", mode, copy)
     r = run("su", "-s", "/bin/sh", "nobody", "-c", copy + " " + script, check=false)
-    # only the first line: in the ASan jobs LeakSanitizer then fails in a process that isn't dumpable (setuid)
-    print(mode, r.code, (r.out + r.err).strip().split("\n")[0])
+    # only whether it failed and the first line: in the ASan jobs LeakSanitizer then fails in a process that isn't
+    # dumpable (setuid), and the exit code is then 1 or, now and then, 134 (an abort)
+    print(mode, r.code != 0, (r.out + r.err).strip().split("\n")[0])
 
-as_nobody("755")   # 755 0 ran
-as_nobody("4755")  # 4755 1 sabf: refusing to run setuid or setgid: ...
-as_nobody("2755")  # 2755 1 the same: group root, which nobody isn't in
+as_nobody("755")   # 755 false ran
+as_nobody("4755")  # 4755 true sabf: refusing to run setuid or setgid: ...
+as_nobody("2755")  # 2755 true the same: group root, which nobody isn't in
 run("rm", "-r", d)

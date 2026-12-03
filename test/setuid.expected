@@ -1,3 +1,3 @@
-755 0 ran
-4755 1 sabf: refusing to run setuid or setgid: it would run any script with its owner's privileges (use sudo, or setcap for a narrow grant)
-2755 1 sabf: refusing to run setuid or setgid: it would run any script with its owner's privileges (use sudo, or setcap for a narrow grant)
+755 false ran
+4755 true sabf: refusing to run setuid or setgid: it would run any script with its owner's privileges (use sudo, or setcap for a narrow grant)
+2755 true sabf: refusing to run setuid or setgid: it would run any script with its owner's privileges (use sudo, or setcap for a narrow grant)
