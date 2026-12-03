@@ -13,4 +13,5 @@ true
 true
 true
 true
-OSError: net.rollback(): rollback failed: can't add the route to 10.60.0.0/16 back: its nexthop object 1 is gone
+OSError: net.rollback(): rollback failed: can't add the route to 10.60.0.0/16 back: its nexthop object 1 is gone; sabf tries again for up to an hour
+OSError: net.confirm(): the change from line 75: rollback failed: can't add the route to 10.60.0.0/16 back: its nexthop object 1 is gone; kept as it is on confirm

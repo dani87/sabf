@@ -3621,15 +3621,16 @@ static bool ask_watcher(Ctx *C, Paths *P, const char *cmd, char *buf, size_t siz
     return r > 0;
 }
 
-// Rolls back in the watcher; on failure, outcome says why. A rollback at the deadline or on SIGTERM (why) is
-// audited here, one asked for by the caller.
-static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *why, char *outcome, size_t size) {
+// Rolls back in the watcher; on failure, error says why. A rollback at the deadline, on SIGTERM or tried again
+// (why) is audited here, one asked for by the caller.
+static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *why, char *error, size_t size) {
     SabfState *S = C->S;
     jmp_buf on_error;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
+        close_socket(C->F);  // it's tried again
         if (S->guard.pending) audit_failed(S);
-        snprintf(outcome, size, "rollback failed: %s", S->err_message);
+        snprintf(error, size, "%s", S->err_message);
         return false;
     }
     if (why) {
@@ -3639,9 +3640,6 @@ static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *w
     }
     roll_back(C);
     if (why) audit_end(S, AUDIT_NO_CODE);
-    if (!why) snprintf(outcome, size, "rolled back");
-    else if (strcmp(why, "deadline") == 0) snprintf(outcome, size, "rolled back at the deadline");
-    else snprintf(outcome, size, "rolled back on %s", why);
     return true;
 }
 
@@ -3651,10 +3649,10 @@ typedef struct {
     const char *tables;
 } FwWatch;
 
-static void fw_watch_rollback(void *ctx, const char *why, char *outcome, size_t size) {
+static bool fw_watch_rollback(void *ctx, const char *why, char *error, size_t size) {
     FwWatch *w = ctx;
     w->C->fname = "fw.rollback";
-    watcher_rollback(w->C, w->line, w->tables, why, outcome, size);
+    return watcher_rollback(w->C, w->line, w->tables, why, error, size);
 }
 
 static const char *fw_watch_what(void *ctx) {
@@ -3745,8 +3743,14 @@ static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm)
     }
     if (dry_run_skip(S)) return make_bool(1);
     ask_watcher(&C, &P, confirm ? "confirm\n" : "rollback\n", answer, sizeof(answer), false);
+    if (strncmp(answer, "rollback failed", 15) == 0) fail(&C, ERR_OS, "%s", answer);  // still waits: tried again
+    bool mine = pid == F->watcher;
     F->watcher = 0;
-    if (strncmp(answer, "rollback failed", 15) == 0) fail(&C, ERR_OS, "%s", answer);
+    if (status == 2 && confirm && mine && answer[0]) {  // stopped trying; its change wasn't simply confirmed
+        char outcome[ERROR_MAX + 100];
+        if (!confirm_outcome(&P, pid, outcome, sizeof(outcome))) snprintf(outcome, sizeof(outcome), "rollback failed");
+        fail(&C, ERR_OS, "the change from line %d: %s", LINE_NUMBER(F->watch_line), outcome);
+    }
     if (!answer[0] && !confirm) fail(&C, ERR_OS, "no answer from the process rolling the firewall back");
     if (!answer[0] && confirm)
         fail(&C, ERR_TIMEOUT, "the change was rolled back at its deadline before it could be confirmed");
@@ -3808,7 +3812,11 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
     char pending[600];
     double left = 0;
     int pid = 0;
-    if (confirm_status(&P, &left, &pid, pending, sizeof(pending), true) > 0)
+    int waiting = confirm_status(&P, &left, &pid, pending, sizeof(pending), true);
+    if (waiting == 2)
+        fail(&C, ERR_VALUE, "the rollback of a change to %s failed and is tried again; fw.rollback() tries now, sabf "
+             "--confirm keeps the change as it is", pending[0] ? pending : "the firewall");
+    if (waiting > 0)
         fail(&C, ERR_VALUE, "a change to %s is waiting for confirmation; fw.confirm() or fw.rollback() it first "
              "(or run sabf --confirm)", pending[0] ? pending : "the firewall");
     for (int attempt = 0;; ++attempt) {
