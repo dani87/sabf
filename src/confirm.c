@@ -13,8 +13,11 @@
 //   rollback  -> the outcome, after putting things back
 //   other     -> the kind's own commands (net: "touch ...")
 //
-// At the deadline it rolls back by itself. Either way it writes "<pid> <outcome>" to a .last file next to
-// the socket, so fw.confirm() / net.confirm() can tell a script what happened to its change.
+// At the deadline it rolls back by itself, and at once on SIGTERM (pkill, logind ending the session, systemd
+// stopping the unit's processes, shutdown): ending without a rollback would keep a change nobody confirmed. It
+// ignores SIGHUP, SIGINT and SIGQUIT, and when root keeps out of the OOM killer's way. Either way it writes
+// "<pid> <outcome>" to a .last file next to the socket, so fw.confirm() / net.confirm() can tell a script what
+// happened to its change.
 //
 // Only the watcher's own user (or root) is answered, and the runtime directory must be safe from other users
 // (a root run that kept SABF_RUNTIME_DIR through sudo -E, say), or a planted link would make root write
@@ -30,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -226,14 +230,19 @@ static void reply(int client, const char *text) {
     }
 }
 
-static void watch(Confirm *c, const WatchOps *ops, int lfd, double seconds) {
+static void watch(Confirm *c, const WatchOps *ops, int lfd, int sfd, double seconds) {
     double deadline = monotonic_seconds() + seconds;
     for (;;) {
         double left = deadline - monotonic_seconds();
         int client = -1;
+        const char *why = "deadline";
         if (left > 0) {
-            struct pollfd pf = {lfd, POLLIN, 0};
-            if (poll(&pf, 1, (int)(left * 1000) + 1) <= 0) continue;
+            struct pollfd pf[2] = {{lfd, POLLIN, 0}, {sfd, POLLIN, 0}};  // sfd -1 (no signalfd) is skipped
+            if (poll(pf, 2, (int)(left * 1000) + 1) <= 0) continue;
+            if (pf[1].revents) {
+                why = "SIGTERM";
+                goto roll_back;
+            }
             client = accept(lfd, NULL, NULL);
             if (client < 0) continue;
             struct ucred who;
@@ -275,8 +284,9 @@ static void watch(Confirm *c, const WatchOps *ops, int lfd, double seconds) {
                 continue;
             }
         }
+    roll_back:;
         char outcome[ERROR_MAX + 40];
-        ops->rollback(ops->ctx, client < 0, outcome, sizeof(outcome));
+        ops->rollback(ops->ctx, client < 0 ? why : NULL, outcome, sizeof(outcome));
         unlink(c->sock);
         write_last(c, outcome);
         if (client >= 0) {
@@ -305,11 +315,14 @@ int confirm_start(Confirm *c, double seconds, const WatchOps *ops) {
     }
     fflush(stdout);
     fflush(stderr);
+    sigset_t term, mask;  // SIGTERM is blocked from before the fork, so it can't end the watcher before its signalfd
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &term, &mask);
     pid_t child = fork();
     if (child == 0) {
-        sigset_t none;  // a detached daemon: no signals blocked (serve.auth() blocks some while it runs)
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
+        // a detached daemon: no signals blocked but SIGTERM (serve.auth() blocks some while it runs)
+        sigprocmask(SIG_SETMASK, &term, NULL);
         close(pfd[0]);
         setsid();
         pid_t w = fork();
@@ -321,6 +334,15 @@ int confirm_start(Confirm *c, double seconds, const WatchOps *ops) {
             _exit(0);
         }
         close(pfd[1]);
+        if (geteuid() == 0) {  // a fork of the whole heap looks big; best effort (refused in a user namespace)
+            int oom = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+            if (oom >= 0) {
+                if (write(oom, "-1000", 5) < 0) {
+                    // stays as it was
+                }
+                close(oom);
+            }
+        }
         signal(SIGHUP, SIG_IGN);
         signal(SIGINT, SIG_IGN);
         signal(SIGQUIT, SIG_IGN);
@@ -340,9 +362,11 @@ int confirm_start(Confirm *c, double seconds, const WatchOps *ops) {
         if (chdir("/") < 0) {
             // stays where it was
         }
-        watch(c, ops, lfd, seconds);
+        // without a signalfd SIGTERM stays blocked: the watcher then waits for its deadline
+        watch(c, ops, lfd, signalfd(-1, &term, SFD_CLOEXEC), seconds);
         _exit(0);
     }
+    pthread_sigmask(SIG_SETMASK, &mask, NULL);
     close(lfd);
     close(pfd[1]);
     int pid = -1;

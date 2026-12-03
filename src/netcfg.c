@@ -1872,12 +1872,12 @@ static void audit_what(SabfState *S, const char *what) {  // "d0 d1 *" as one ar
     }
 }
 
-static void watch_rollback(void *ctx, bool deadline, char *outcome, size_t size) {
+static void watch_rollback(void *ctx, const char *why, char *outcome, size_t size) {
     Watch *w = ctx;
     SabfState *S = w->S;
-    if (deadline) {
+    if (why) {  // at the deadline or on SIGTERM; one asked for is audited by the caller
         audit_begin(S, "net.rollback", w->line);
-        audit_arg(S, "deadline", 8);
+        audit_arg(S, why, strlen(why));
         audit_what(S, w->what);
     }
     if (!guarded(w, do_rollback, NULL)) {
@@ -1885,8 +1885,10 @@ static void watch_rollback(void *ctx, bool deadline, char *outcome, size_t size)
         snprintf(outcome, size, "rollback failed: %s", S->err_message);
         return;
     }
-    if (deadline) audit_end(S, AUDIT_NO_CODE);
-    snprintf(outcome, size, deadline ? "rolled back at the deadline" : "rolled back");
+    if (why) audit_end(S, AUDIT_NO_CODE);
+    if (!why) snprintf(outcome, size, "rolled back");
+    else if (strcmp(why, "deadline") == 0) snprintf(outcome, size, "rolled back at the deadline");
+    else snprintf(outcome, size, "rolled back on %s", why);
 }
 
 // "d0 d1 *" as "d0, d1 and routes without a link"
@@ -2299,6 +2301,9 @@ static Value confirm_or_rollback(SabfState *S, int argc, int line, bool confirm)
         if (confirm && strcmp(outcome, "rolled back at the deadline") == 0)
             sabf_raise(S, ERR_TIMEOUT, line, "%s(): the change from line %d wasn't confirmed within %gs and was rolled "
                        "back", fname, LINE_NUMBER(S->net_watch_line), S->net_watch_seconds);
+        if (confirm && strncmp(outcome, "rolled back on ", 15) == 0)  // its watcher was told to end
+            sabf_raise(S, ERR_OS, line, "%s(): the change from line %d was %s", fname, LINE_NUMBER(S->net_watch_line),
+                       outcome);
         return make_bool(0);  // confirmed or rolled back by someone else
     }
     audit_begin(S, fname, line);

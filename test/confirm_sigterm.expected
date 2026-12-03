@@ -1,0 +1,7 @@
+true table inet lockout
+true ""
+OSError: fw.confirm(): the change from line 32 was rolled back on SIGTERM
+false
+0
+true 1
+OSError: net.confirm(): the change from line 43 was rolled back on SIGTERM
