@@ -212,10 +212,33 @@ static void test_dry_run_and_audit(void) {
     unlink(path);
     CHECK(strstr(log, "\"script\":\"api.sab\",\"line\":2,\"action\":\"run\",\"args\":[\"false\"],\"dry_run\":true") != NULL);
     CHECK(strstr(log, "\"line\":3,\"action\":\"fs.write\",\"args\":[\"/nonexistent/x\"],\"dry_run\":true") != NULL);
-    CHECK(strstr(log, "\"line\":1,\"action\":\"run\",\"args\":[\"false\"],\"code\":1,") != NULL);
+    // outside a dry run: the record before the command, then its outcome (S-18)
+    CHECK(strstr(log, "\"line\":1,\"action\":\"run\",\"args\":[\"false\"],\"seq\":1}\n") != NULL);
+    CHECK(strstr(log, "\"seq\":1,\"code\":1,") != NULL);
     int lines = 0;
     for (char *p = log; *p; ++p) lines += *p == '\n';
-    CHECK(lines == 3);
+    CHECK(lines == 4);
+
+    // the log may not be where the script can write, in either order (S-20)
+    char dir[] = "/tmp/sabf-api-test-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char inside[64];
+    snprintf(inside, sizeof(inside), "%s/audit.log", dir);
+    S = sabf_new();
+    CHECK(sabf_allow(S, SABF_ALLOW_WRITE, dir) == SABF_OK);
+    CHECK(sabf_set_audit(S, inside, NULL) == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "is inside --allow-write=") != NULL);
+    CHECK(access(inside, F_OK) != 0);  // refused before it was made
+    sabf_free(S);
+    S = sabf_new();
+    CHECK(sabf_set_audit(S, inside, NULL) == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_WRITE, "/tmp") == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "is inside --allow-write=/tmp") != NULL);
+    CHECK(sabf_allow(S, SABF_ALLOW_WRITE, "test") == SABF_OK);
+    CHECK(sabf_allow(S, SABF_ALLOW_WRITE, NULL) == SABF_OK);  // anywhere: nothing to keep it from
+    sabf_free(S);
+    unlink(inside);
+    rmdir(dir);
 }
 
 // net.tcp_check against a port we listen on, and --allow-net

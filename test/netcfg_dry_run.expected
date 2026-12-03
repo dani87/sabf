@@ -15,7 +15,8 @@ false
 d0
 false
 [stderr]
-{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":5,"action":"run","args":["ip","link","add","d0","type","dummy"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":5,"action":"run","args":["ip","link","add","d0","type","dummy"],"seq":1}
+{"time":"T","pid":0,"seq":1,"code":0,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":6,"action":"net.link_set","args":["d0","up=true","mtu=1400"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":8,"action":"net.link_set","args":["d0","up=false","unchanged"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/netcfg_dry_run.sab","line":9,"action":"net.addr_add","args":["d0","10.1.0.1/24","confirm=60"],"dry_run":true,"ms":0}

@@ -3835,9 +3835,7 @@ static Value fw_apply(SabfState *S, int argc, Value *args, int line) {
         }
         for (int i = 0; i < nwant; ++i) changed |= F->tables[i].twin < 0 || !same_table(&C, i, F->tables[i].twin);
         if (!changed) {
-            audit_arg(S, "unchanged", 9);
-            if (dry_run_skip(S)) return make_bool(0);
-            audit_end(S, AUDIT_NO_CODE);
+            audit_unchanged(S);
             return make_bool(0);
         }
         if (dry_run_skip(S)) return make_bool(1);
@@ -4769,7 +4767,8 @@ static Value change_ban(SabfState *S, int argc, Value *args, int line, bool ban)
     // skipped too), can't tell: it would change something
     if (!read && dry_run_cant_read(S) && dry_run_skip(S)) return make_bool(1);
     if (!read) sabf_rethrow(S);
-    if (si < 0 && dry_run_skip(S)) {
+    if (si < 0 && S->guard.dry_run) {  // the set's fw.apply was skipped too
+        dry_run_skip(S);
         close_socket(F);
         return make_bool(1);
     }
@@ -4800,6 +4799,7 @@ static Value change_ban(SabfState *S, int argc, Value *args, int line, bool ban)
         close_socket(F);
         return make_bool(ban != there);
     }
+    audit_ahead(S);
     bool done;
     if (ban) {
         int r = send_elem(&C, si, &e, timeout, BAN_ADD, EEXIST);

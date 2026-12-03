@@ -1,0 +1,18 @@
+Can't write the audit log, so nothing was changed: No space left on device
+Can't write the audit log, so nothing was changed: No space left on device
+false
+
+{"line": 1, "action": "run", "args": ["sh", "-c", "kill -9 $PPID"], "seq": 1}
+{"line": 1, "action": "fs.update", "args": ["D/w/target.txt", "new"], "seq": 1}
+{"line": 1, "action": "run", "args": ["true", "D/w/.target.txt.sabf-X"], "seq": 2}
+{"seq": 2, "code": 0}
+{"seq": 1}
+{"line": 3, "action": "fs.update", "args": ["D/w/target.txt", "content"], "seq": 3}
+{"line": 3, "action": "run", "args": ["false", "D/w/.target.txt.sabf-X"], "seq": 4}
+{"seq": 4, "code": 1}
+{"seq": 3, "error": "CommandError: fs.update(): the new D/w/target.txt didn't pass validation: \"false {}\" failed with exit code 1"}
+ok
+
+{"line": 1, "action": "fs.update", "args": ["D/w/target.txt", "unchanged"]}
+{"line": 3, "action": "fs.write", "args": ["/etc/sabf-refused"], "error": "NotAllowedError: Not allowed to write /etc/sabf-refused (see --allow-write)"}
+{"line": 1, "action": "fs.write", "args": ["D/w/target.txt"], "dry_run": true}

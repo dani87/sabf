@@ -1,0 +1,63 @@
+# --audit writes a change's record before the change, and its outcome after it as a line of its own with the
+# same pid and seq, so nothing changes unrecorded: a record that can't be written stops the change, and a sabf
+# killed in the middle of one leaves its record behind
+d = run("mktemp", "-d").out.strip()
+log = fs.join(d, "audit.jsonl")
+w = fs.join(d, "w")  # what the scripts change; the log is outside it
+fs.mkdir(w)
+target = fs.join(w, "target.txt")
+
+def child(flags, code):  # runs code in another sabf; its stdout and stderr, paths shown as D
+    fs.write(fs.join(d, "s.sab"), code)
+    r = run(["./sabf"] + flags + [fs.join(d, "s.sab")], check=false)
+    return (r.out + r.err).replace(d, "D").strip()
+
+def records():  # the log's lines, without what changes from run to run
+    out = []
+    for line in fs.read(log).splitlines():
+        r = json.parse(line)
+        for k in ["time", "pid", "uid", "ms", "script"]:
+            if k in r: del r[k]
+        out.append(re.sub(r"\.sabf-\w+", ".sabf-X", json.text(r).replace(d, "D")))
+    fs.rm(log)
+    return out
+
+# The log can't be written (/dev/full): nothing is changed, and the error says so
+code = "try:\n    fs.write(\"" + target + "\", \"x\")\nexcept OSError as e:\n    print(e)\n"
+code += "try:\n    run(\"touch\", \"" + target + "\")\nexcept OSError as e:\n    print(e)\n"
+code += "print(fs.exists(\"" + target + "\"))\n"
+print(child(["--audit=/dev/full"], code))
+# Can't write the audit log, so nothing was changed: No space left on device
+# Can't write the audit log, so nothing was changed: No space left on device
+# false
+
+# Killed during a command (here by the command itself): the record is there, the outcome isn't
+print(child(["--audit=" + log], "run(\"sh\", \"-c\", \"kill -9 $PPID\")\n"))  # (nothing)
+for r in records(): print(r)  # {"line": 1, "action": "run", "args": ["sh", "-c", "kill -9 $PPID"], "seq": 1}
+
+# fs.update's validate= command: its record comes between the update's record and the update's outcome
+code = "fs.update(\"" + target + "\", \"ok\\n\", validate=[\"true\", \"{}\"])\n"
+code += "try:\n    fs.update(\"" + target + "\", \"bad\\n\", validate=[\"false\", \"{}\"])\nexcept CommandError:\n    pass\n"
+child(["--audit=" + log], code)
+for r in records(): print(r)
+# {"line": 1, "action": "fs.update", "args": ["D/w/target.txt", "new"], "seq": 1}
+# {"line": 1, "action": "run", "args": ["true", "D/w/.target.txt.sabf-X"], "seq": 2}
+# {"seq": 2, "code": 0}
+# {"seq": 1}
+# {"line": 3, "action": "fs.update", "args": ["D/w/target.txt", "content"], "seq": 3}
+# {"line": 3, "action": "run", "args": ["false", "D/w/.target.txt.sabf-X"], "seq": 4}
+# {"seq": 4, "code": 1}
+# {"seq": 3, "error": "CommandError: fs.update(): the new D/w/target.txt didn't pass validation: \"false {}\" failed with exit code 1"}
+print(fs.read(target))  # ok
+
+# Unchanged, refused, or a dry run: one line, nothing written ahead
+code = "fs.update(\"" + target + "\", \"ok\\n\")\ntry:\n    fs.write(\"/etc/sabf-refused\", \"x\")\n"
+code += "except NotAllowedError:\n    pass\n"
+child(["--audit=" + log, "--allow-write=" + w, "--allow-read=" + w], code)
+for r in records(): print(r)
+# {"line": 1, "action": "fs.update", "args": ["D/w/target.txt", "unchanged"]}
+# {"line": 3, "action": "fs.write", "args": ["/etc/sabf-refused"], "error": "NotAllowedError: Not allowed to write /etc/sabf-refused (see --allow-write)"}
+child(["--audit=" + log, "--dry-run"], "fs.write(\"" + target + "\", \"x\")\n")
+for r in records(): print(r)  # {"line": 1, "action": "fs.write", "args": ["D/w/target.txt"], "dry_run": true}
+
+fs.rm(d, recursive=true)

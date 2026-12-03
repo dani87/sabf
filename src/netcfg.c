@@ -2023,9 +2023,7 @@ static Value body_change(SabfState *S, Nl *nl, void *ctx, int line) {
                    c->link, c->link, when);
     }
     if (c->nmsgs == 0) {
-        audit_arg(S, "unchanged", 9);
-        if (dry_run_skip(S)) return make_bool(0);
-        audit_end(S, AUDIT_NO_CODE);
+        audit_unchanged(S);
         return make_bool(0);
     }
     if (dry_run_skip(S)) return make_bool(1);

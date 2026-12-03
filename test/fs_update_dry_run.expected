@@ -9,8 +9,10 @@ b
 c
 false
 [stderr]
-{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":4,"action":"run","args":["mkdir","-p","build/sabf-fs-update-dry-run"],"code":0,"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":6,"action":"run","args":["sh","-c","printf 'a\\nb\\nc\\n' > \"$0\"","build/sabf-fs-update-dry-run/app.conf"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":4,"action":"run","args":["mkdir","-p","build/sabf-fs-update-dry-run"],"seq":1}
+{"time":"T","pid":0,"seq":1,"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":6,"action":"run","args":["sh","-c","printf 'a\\nb\\nc\\n' > \"$0\"","build/sabf-fs-update-dry-run/app.conf"],"seq":2}
+{"time":"T","pid":0,"seq":2,"code":0,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":7,"action":"fs.update","args":["build/sabf-fs-update-dry-run/app.conf","content"],"dry_run":true,"ms":0}
 --- build/sabf-fs-update-dry-run/app.conf
 +++ build/sabf-fs-update-dry-run/app.conf (new)
@@ -36,4 +38,5 @@ Binary files build/sabf-fs-update-dry-run/app.conf and build/sabf-fs-update-dry-
 -b
 -c
 +z
-{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":15,"action":"run","args":["rm","-r","build/sabf-fs-update-dry-run"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/fs_update_dry_run.sab","line":15,"action":"run","args":["rm","-r","build/sabf-fs-update-dry-run"],"seq":3}
+{"time":"T","pid":0,"seq":3,"code":0,"ms":0}

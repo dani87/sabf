@@ -6,7 +6,8 @@ true
 fs.write() data must be a string or bytes, not int
 [stderr]
 {"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":5,"action":"run","args":["rm","-rf","/tmp/sabf-dry-run-test"],"dry_run":true,"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":9,"action":"run","args":["echo","hello"],"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":9,"action":"run","args":["echo","hello"],"seq":1}
+{"time":"T","pid":0,"seq":1,"code":0,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":13,"action":"fs.write","args":["/tmp/sabf-dry-run-test/a.txt"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":14,"action":"fs.append","args":["/tmp/sabf-dry-run-test/a.txt"],"dry_run":true,"ms":0}
 {"time":"T","pid":0,"uid":0,"script":"test/dry_run.sab","line":15,"action":"fs.mkdir","args":["/tmp/sabf-dry-run-test/sub",448],"dry_run":true,"ms":0}
