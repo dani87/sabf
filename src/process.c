@@ -377,7 +377,8 @@ static void last_line(const char *s, size_t len, char *out, size_t size) {
 
 enum { STAGE_NONE = -1, STAGE_STDIN, STAGE_CWD, STAGE_EXEC };
 
-#define CHILD_STACK  65536           // the child's own stack until exec (it uses a few KB)
+#define CHILD_STACK  65536           // the child's own stack until exec (at most 4.6 KB in the tests, 7.2 under ASan)
+#define STACK_GUARD  4096            // a page under it with no access, so an overflow faults instead of writing on
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // when the child's environment has no PATH, as musl's execvp
 
 // A command to start. The child shares our memory until it execs or exits (spawn()), so it writes nothing but
@@ -479,15 +480,23 @@ fail:
 static pid_t spawn(Spawn *sp) {
     sp->stage = STAGE_NONE;
     sp->error = 0;
-    void *stack = mmap(NULL, CHILD_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+    // the stack shares our address space, so it gets a guard page: without one an overflow would write into
+    // whatever mapping lies below, our heap for one
+    char *stack = mmap(NULL, STACK_GUARD + CHILD_STACK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stack == MAP_FAILED) return -1;
+    if (mprotect(stack + STACK_GUARD, CHILD_STACK, PROT_READ | PROT_WRITE) != 0) {
+        int err = errno;
+        munmap(stack, STACK_GUARD + CHILD_STACK);
+        errno = err;
+        return -1;
+    }
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &sp->mask);
-    pid_t pid = clone(child_main, (char *)stack + CHILD_STACK, CLONE_VM | CLONE_VFORK | SIGCHLD, sp);
+    pid_t pid = clone(child_main, stack + STACK_GUARD + CHILD_STACK, CLONE_VM | CLONE_VFORK | SIGCHLD, sp);
     int saved = errno;
     pthread_sigmask(SIG_SETMASK, &sp->mask, NULL);
-    munmap(stack, CHILD_STACK);
+    munmap(stack, STACK_GUARD + CHILD_STACK);
     errno = saved;
     return pid;
 }
