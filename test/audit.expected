@@ -1,9 +1,16 @@
 # SA
 [stderr]
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":4,"action":"run","args":["true"],"code":0,"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":5,"action":"run","args":["sh","-c","exit 3"],"code":3,"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":7,"action":"run","args":["false"],"code":1,"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":11,"action":"fs.rm","args":["/nonexistent/sabf-audit-test"],"error":"FileNotFoundError: /nonexistent/sabf-audit-test: No such file or directory","ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":14,"action":"fs.mkdir","args":["build/sabf-audit-test"],"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":15,"action":"fs.write","args":["build/sabf-audit-test/a.txt"],"ms":0}
-{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":16,"action":"fs.rm","args":["build/sabf-audit-test",true],"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":4,"action":"run","args":["true"],"seq":1}
+{"time":"T","pid":0,"seq":1,"code":0,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":5,"action":"run","args":["sh","-c","exit 3"],"seq":2}
+{"time":"T","pid":0,"seq":2,"code":3,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":7,"action":"run","args":["false"],"seq":3}
+{"time":"T","pid":0,"seq":3,"code":1,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":11,"action":"fs.rm","args":["/nonexistent/sabf-audit-test"],"seq":4}
+{"time":"T","pid":0,"seq":4,"error":"FileNotFoundError: /nonexistent/sabf-audit-test: No such file or directory","ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":14,"action":"fs.mkdir","args":["build/sabf-audit-test"],"seq":5}
+{"time":"T","pid":0,"seq":5,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":15,"action":"fs.write","args":["build/sabf-audit-test/a.txt"],"seq":6}
+{"time":"T","pid":0,"seq":6,"ms":0}
+{"time":"T","pid":0,"uid":0,"script":"test/audit.sab","line":16,"action":"fs.rm","args":["build/sabf-audit-test",true],"seq":7}
+{"time":"T","pid":0,"seq":7,"ms":0}

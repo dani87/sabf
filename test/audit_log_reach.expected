@@ -1,0 +1,9 @@
+1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D, where the script could change it
+1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs, where the script could change it
+1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs/audit.jsonl, where the script could change it
+false
+1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs, where the script could change it
+0 ran
+0 ran
+0 ran
+0 ran

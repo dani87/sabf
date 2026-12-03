@@ -1,0 +1,33 @@
+# A log that isn't a regular file (here a pipe: run() reads the other sabf's stderr) gets records of at most
+# PIPE_BUF (4096) bytes, which one write() puts there whole even when parallel() workers write at once; arguments
+# are cut shorter to fit. Control characters, DEL and C1 controls are escaped;
+# bytes that aren't UTF-8 are U+FFFD.
+d = run("mktemp", "-d").out.strip()
+script = fs.join(d, "s.sab")
+code = "big = [\"\\x01\" * 1024] * 8\n"
+code += "def work(i):\n    for k in range(50):\n        run([\"true\", str(i)] + big)\n    return i\n"
+code += "parallel(work, range(8), workers=8)\n"
+code += "run(\"true\", \"a\\nb\\x1b[31m\\x7f\\u009b\\u00e9\", b\"\\x9b\\xff\")\n"
+fs.write(script, code)
+r = run(["./sabf", "--audit=-", script])
+lines = r.err.splitlines()
+bad = 0
+longest = 0
+for line in lines:
+    longest = max(longest, len(line.encode()) + 1)
+    try:
+        json.parse(line)
+    except ValueError:
+        bad += 1
+print(len(lines), bad, longest <= 4096)  # 802 0 true
+first = json.parse(lines[0])
+print(len(first["args"]), first["args"][-1], len(first["args"][2]), first["args"][2].endswith("..."))  # 10 ... 68 true: 7 fit, then "..."
+print(lines[-2][lines[-2].find("\"args\""):])  # "args":["true","a\nb\u001b[31m\u007f\u009bé","\ufffd\ufffd"],"seq":1}  (workers count their own)
+
+# In a regular file the same arguments are kept up to 1024 bytes each
+log = fs.join(d, "audit.jsonl")
+fs.write(script, "run([\"true\"] + [\"\\x01\" * 1024] * 8)\n")
+run(["./sabf", "--audit=" + log, script])
+first = json.parse(fs.read(log).splitlines()[0])
+print(len(first["args"]), len(first["args"][1]))  # 9 1024
+fs.rm(d, recursive=true)

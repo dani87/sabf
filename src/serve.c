@@ -1193,6 +1193,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
         audit_arg(S, AS_STRING(item)->chars, AS_STRING(item)->len);
     }
     if (count == 0) audit_arg(S, "systemd", 7);
+    audit_ahead(S);  // never skipped in a dry run: listening is the point
 
     Serve *sv = calloc(1, sizeof(Serve));
     Conn *conns = calloc(CONN_MAX, sizeof(Conn));

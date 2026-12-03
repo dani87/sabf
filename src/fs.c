@@ -574,12 +574,6 @@ static Value validate_command(SabfState *S, Value cmd, const char *tmp) {
     return S->stack[base];  // left on the stack
 }
 
-static void update_record(SabfState *S, Value path, const char *changes, int line) {
-    audit_begin(S, "fs.update", line);
-    audit_arg_value(S, path);
-    for (const char *c = changes; *c; c += strlen(c) + 1) audit_arg(S, c, strlen(c));
-}
-
 static const char *const update_params[] = {NULL, NULL, "mode", "owner", "group", "validate", "backup"};
 
 // fs.update(path, data, mode=nil, owner=nil, group=nil, validate=nil, backup=false): writes data atomically
@@ -610,9 +604,8 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     }
 
     int base = S->sp;
-    char changes[64] = "";  // NUL-separated, for the audit record
-    size_t clen = 0;
-    update_record(S, args[0], changes, line);
+    audit_begin(S, "fs.update", line);
+    audit_arg_value(S, args[0]);
     guard_write(S, path, true, line);
     guard_read(S, path, true, line);  // it reads the old content, shows it in a diff and links it as a backup
     struct stat st;
@@ -629,11 +622,7 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     const char *names[3] = {content ? (exists ? "content" : "new") : NULL, chmod_ ? "mode" : NULL,
                             chown_ ? "owner" : NULL};
     for (int i = 0; i < 3; ++i)
-        if (names[i]) {
-            memcpy(changes + clen, names[i], strlen(names[i]) + 1);
-            clen += strlen(names[i]) + 1;
-            audit_arg(S, names[i], strlen(names[i]));
-        }
+        if (names[i]) audit_arg(S, names[i], strlen(names[i]));
     if (!content && !chmod_ && !chown_) {
         audit_arg(S, "unchanged", 9);
         audit_end(S, AUDIT_NO_CODE);
@@ -683,10 +672,12 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
         if (fsync(a->fd) != 0) os_error(S, line, errno, "%s", path);
         int top = S->sp;
         Value cmd = validate_command(S, validate, a->tmp);
+        AuditHeld held = audit_hold(S);  // the command's record comes between this one and its outcome
         jmp_buf on_fail;
         S->error_jmp = &on_fail;
         if (setjmp(on_fail) != 0) {  // say which file failed; the command names only the temporary one
             S->error_jmp = &on_error;
+            audit_resume(S, held);
             if (!S->exiting && (S->err_kind == S->kinds[ERR_COMMAND] || S->err_kind == S->kinds[ERR_TIMEOUT])) {
                 // the temporary file's name is shown as {}, as in validate=
                 char msg[ERROR_MAX], *at = strstr(S->err_message, a->tmp);
@@ -698,10 +689,10 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
             }
             sabf_rethrow(S);
         }
-        run_list(S, cmd, line);  // its own audit record, so this one starts again
+        run_list(S, cmd, line);
         S->error_jmp = &on_error;
         S->sp = top;
-        update_record(S, args[0], changes, line);
+        audit_resume(S, held);
     }
     if (backup && a->exists) make_backup(S, a, line);
     fs_atomic_commit(S, a, path, line);

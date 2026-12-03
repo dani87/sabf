@@ -421,8 +421,7 @@ static void run_job(SabfState *S, Bus *b, Sd *d, int op, const char *path, int l
 }
 
 static Value unchanged(SabfState *S) {
-    audit_arg(S, "unchanged", 9);
-    if (!dry_run_skip(S)) audit_end(S, AUDIT_NO_CODE);
+    audit_unchanged(S);
     return make_bool(false);
 }
 

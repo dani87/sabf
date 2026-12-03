@@ -26,12 +26,23 @@
 #define PATH_MAX 4096
 #endif
 
-#define RECORD_MAX   65536   // one audit record; arguments past ARGS_MAX are cut short
-#define ARGS_MAX     (RECORD_MAX - 16384)  // room for one more argument and the error, escaped
+#define RECORD_MAX   65536   // one audit record in a log that's a regular file
 #define ARG_SHOWN    1024    // bytes of one argument kept in a record (up to 6x that escaped)
+
+// What each part of a record may take, escaped and quoted. A log that isn't a regular file (a pipe, socket or
+// terminal) gets records of at most PIPE_BUF bytes, which one write() puts there whole even when parallel()
+// workers write at once (S-19); a file gets 64 KB, where only paths and arguments of control characters are cut.
+typedef struct {
+    size_t max, path, arg, error;
+} Room;
+static const Room FILE_ROOM = {RECORD_MAX, 4096 + 256, 6 * ARG_SHOWN + 8, 6 * (ERROR_MAX + 64) + 8};
+static const Room PIPE_ROOM = {4096, 400, 400, 600};
+#define TAIL_ROOM 128  // the end of a record: "dry_run", "code", "seq", "ms"
 #define DEFAULT_PATH "/usr/local/bin:/bin:/usr/bin"  // what a command is looked up in without PATH
 
 static const char *const kind_names[GUARD_KINDS] = {"run", "read", "write", "env", "net", "fw", "sys", "netcfg", "systemd"};
+
+static int refuse_log(SabfState *S, const char *item);
 
 // ---- paths ----
 
@@ -636,6 +647,8 @@ int sabf_allow(SabfState *S, int what, const char *item) {
                   what == GUARD_RUN ? item : kind_names[what], item);
         return SABF_ERROR;
     }
+    if (what == GUARD_WRITE && G->audit_path && !G->all[GUARD_WRITE] && inside(G->audit_path, real))
+        return refuse_log(S, real);  // an audit log set before (S-20)
     if (!add_item(G, what, real)) {
         set_error(S, "Out of memory");
         return SABF_ERROR;
@@ -650,11 +663,29 @@ void sabf_set_dry_run(SabfState *S, int on) {
     set_sys_member(S, "dry_run", make_bool(on != 0));
 }
 
+// The --allow-write item the audit log is in, if any (S-20): a script that may write there could replace the log.
+// Without a list (--allow-write alone) the script may write anywhere, so there's nothing to keep it from.
+static const char *log_writable(const Guard *G) {
+    if (!G->audit_path || !G->restricted || G->all[GUARD_WRITE]) return NULL;
+    for (const char *item = G->items[GUARD_WRITE]; item && item < G->items[GUARD_WRITE] + G->items_len[GUARD_WRITE];
+         item += strlen(item) + 1)
+        if (inside(G->audit_path, item)) return item;
+    return NULL;
+}
+
+static int refuse_log(SabfState *S, const char *item) {
+    set_error(S, "The audit log %.300s is inside --allow-write=%.300s, where the script could change it",
+              S->guard.audit_path, item);
+    return SABF_ERROR;
+}
+
 int sabf_set_audit(SabfState *S, const char *path, const char *script) {
     Guard *G = &S->guard;
     if (G->audit_owned) close(G->audit_fd);
     G->audit_fd = -1;
     G->audit_owned = false;
+    free(G->audit_path);
+    G->audit_path = NULL;
     free(G->script);
     G->script = NULL;
     if (script && !(G->script = strdup(script))) {
@@ -665,6 +696,18 @@ int sabf_set_audit(SabfState *S, const char *path, const char *script) {
     if (strcmp(path, "-") == 0) {
         G->audit_fd = 2;
         return SABF_OK;
+    }
+    char real[PATH_MAX];
+    if (resolve(path, true, real) && !(G->audit_path = strdup(real))) {
+        set_error(S, "Out of memory");
+        return SABF_ERROR;
+    }
+    const char *item = log_writable(G);
+    if (item) {  // before open() creates it
+        refuse_log(S, item);
+        free(G->audit_path);
+        G->audit_path = NULL;
+        return SABF_ERROR;
     }
     int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) {
@@ -680,12 +723,17 @@ void guard_free(SabfState *S) {
     Guard *G = &S->guard;
     if (G->audit_owned) close(G->audit_fd);
     for (int i = 0; i < GUARD_KINDS; ++i) free(G->items[i]);
+    free(G->audit_path);
     free(G->script);
     free(G->record);
 }
 
+static const Room *room_of(const Guard *G) {
+    return G->small ? &PIPE_ROOM : &FILE_ROOM;
+}
+
 static void put(Guard *G, const char *text, size_t n) {
-    if (G->record_len + n > RECORD_MAX) n = RECORD_MAX - G->record_len;
+    if (G->record_len + n > RECORD_MAX) n = RECORD_MAX - G->record_len;  // can't happen: Room keeps it short
     memcpy(G->record + G->record_len, text, n);
     G->record_len += n;
 }
@@ -694,32 +742,52 @@ static void put_text(Guard *G, const char *text) {
     put(G, text, strlen(text));
 }
 
-// Appends text as a JSON string. Invalid UTF-8 (in bytes arguments) becomes U+FFFD.
-static void put_json(Guard *G, const char *text, size_t n) {
+// Appends text as a JSON string of at most room bytes, quotes included. Invalid UTF-8 (in bytes arguments)
+// becomes U+FFFD; control characters, DEL and C1 controls are escaped, so neither a reader of the log nor a
+// terminal showing it takes them as anything but text. Text cut short (for room, or by the caller: cut) ends
+// in "...".
+static void put_json(Guard *G, const char *text, size_t n, size_t room, bool cut) {
     const unsigned char *p = (const unsigned char *)text, *end = p + n;
+    size_t limit = G->record_len + room - 4;  // what may come before ..."
     put(G, "\"", 1);
     while (p < end) {
         unsigned char c = *p;
         char esc[8];
-        if (c == '"' || c == '\\') {
-            esc[0] = '\\';
-            esc[1] = (char)c;
-            put(G, esc, 2);
-            ++p;
-        } else if (c < 0x20) {
-            put(G, esc, (size_t)snprintf(esc, sizeof(esc), c == '\n' ? "\\n" : c == '\t' ? "\\t" : "\\u%04x", c));
-            ++p;
-        } else if (c < 0x80) {
-            put(G, (const char *)p++, 1);
+        const char *piece = esc;
+        size_t len = 1;
+        int step = 1;
+        uint32_t cp = c;
+        if (c >= 0x80) {
+            step = utf8_check(p, end, &cp);
+            if (step <= 0) {
+                piece = "\\ufffd";
+                len = 6;
+                step = -step;
+                cp = 0xfffd;  // not whatever utf8_check left there, which the checks below could take as a control
+            } else {
+                piece = (const char *)p;
+                len = (size_t)step;
+            }
         } else {
-            uint32_t cp;
-            int k = utf8_check(p, end, &cp);
-            if (k > 0) put(G, (const char *)p, (size_t)k);
-            else put_text(G, "\\ufffd");
-            p += k > 0 ? k : -k;
+            piece = (const char *)p;
         }
+        if (cp == '"' || cp == '\\') {
+            esc[0] = '\\';
+            esc[1] = (char)cp;
+            piece = esc;
+            len = 2;
+        } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
+            len = (size_t)snprintf(esc, sizeof(esc), cp == '\n' ? "\\n" : cp == '\t' ? "\\t" : "\\u%04x", (unsigned)cp);
+            piece = esc;
+        }
+        if (G->record_len + len > limit) {
+            cut = true;
+            break;
+        }
+        put(G, piece, len);
+        p += step;
     }
-    put(G, "\"", 1);
+    put_text(G, cut ? "...\"" : "\"");
 }
 
 // The UTC date of a time (civil_from_days() is in time.c): gmtime_r() would bring in musl's time
@@ -734,25 +802,34 @@ static void utc_date(int64_t secs, int *year, int *month, int *day, int *rest) {
     civil_from_days(days, year, month, day);
 }
 
+// Starts a line: {"time":...,"pid":N,
+static void put_time(Guard *G) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    int year, month, day, rest;
+    utc_date((int64_t)ts.tv_sec, &year, &month, &day, &rest);
+    char head[120];
+    int n = snprintf(head, sizeof(head), "{\"time\":\"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ\",\"pid\":%ld,", year, month,
+                     day, rest / 3600, rest / 60 % 60, rest % 60, (int)(ts.tv_nsec / 1000000), (long)getpid());
+    G->record_len = 0;
+    put(G, head, (size_t)n);
+}
 
 void audit_begin(SabfState *S, const char *action, int line) {
     Guard *G = &S->guard;
     G->pending = false;
     if (G->audit_fd < 0 && !G->dry_run) return;
     if (!G->record && !(G->record = malloc(RECORD_MAX))) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    int year, month, day, rest;
-    utc_date((int64_t)ts.tv_sec, &year, &month, &day, &rest);
-    char head[160];
-    int n = snprintf(head, sizeof(head), "{\"time\":\"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ\",\"pid\":%ld,\"uid\":%ld,",
-                     year, month, day, rest / 3600, rest / 60 % 60, rest % 60, (int)(ts.tv_nsec / 1000000),
-                     (long)getpid(), (long)getuid());
-    G->record_len = 0;
+    struct stat st;
+    G->small = fstat(G->audit_fd >= 0 ? G->audit_fd : 2, &st) != 0 || !S_ISREG(st.st_mode);
+    const Room *r = room_of(G);
+    put_time(G);
+    char head[48];
+    int n = snprintf(head, sizeof(head), "\"uid\":%ld,", (long)getuid());
     put(G, head, (size_t)n);
     if (G->script) {
         put_text(G, "\"script\":");
-        put_json(G, G->script, strlen(G->script));
+        put_json(G, G->script, strlen(G->script), r->path, false);
         put(G, ",", 1);
     }
     n = snprintf(head, sizeof(head), "\"line\":%d,", LINE_NUMBER(line));
@@ -760,32 +837,34 @@ void audit_begin(SabfState *S, const char *action, int line) {
     const char *file = line_file(S, line);
     if (file) {
         put_text(G, "\"file\":");
-        put_json(G, file, strlen(file));
+        put_json(G, file, strlen(file), r->path, false);
         put(G, ",", 1);
     }
     put_text(G, "\"action\":");
-    put_json(G, action, strlen(action));
+    put_json(G, action, strlen(action), r->arg, false);
     put_text(G, ",\"args\":[");
     G->nargs = 0;
+    G->args_cut = false;
+    G->ahead = false;
     G->started = monotonic_seconds();
     G->pending = true;
 }
 
+// Whether one more argument fits, leaving room for the outcome; if not, the arguments end with one "...".
+static bool arg_room(Guard *G) {
+    const Room *r = room_of(G);
+    if (G->args_cut) return false;
+    if (G->record_len + 1 + r->arg + 8 + r->error + TAIL_ROOM <= r->max) return true;
+    put_text(G, G->nargs++ ? ",\"...\"" : "\"...\"");
+    G->args_cut = true;
+    return false;
+}
+
 void audit_arg(SabfState *S, const char *text, size_t len) {
     Guard *G = &S->guard;
-    if (!G->pending) return;
-    if (G->record_len > ARGS_MAX) {
-        if (G->record_len < ARGS_MAX + 16) put_text(G, G->nargs++ ? ",\"...\"" : "\"...\"");
-        return;
-    }
+    if (!G->pending || !arg_room(G)) return;
     if (G->nargs++) put(G, ",", 1);
-    if (len > ARG_SHOWN) {
-        put_json(G, text, ARG_SHOWN);
-        G->record_len--;  // reopen the string to mark it as cut short
-        put_text(G, "...\"");
-    } else {
-        put_json(G, text, len);
-    }
+    put_json(G, text, len > ARG_SHOWN ? ARG_SHOWN : len, room_of(G)->arg, len > ARG_SHOWN);
 }
 
 void audit_arg_value(SabfState *S, Value v) {
@@ -809,19 +888,14 @@ void audit_arg_value(SabfState *S, Value v) {
     }
     default: audit_arg(S, value_type_to_string(v.type), strlen(value_type_to_string(v.type))); return;
     }
-    if (G->record_len > ARGS_MAX) return;
+    if (!arg_room(G)) return;
     if (G->nargs++) put(G, ",", 1);
     put_text(G, strchr(num, 'n') && v.type == VAL_FLOAT ? "null" : num);  // nan and inf aren't JSON
 }
 
-// Adds the duration, ends the record and writes it in one write(), so that records from scripts
-// sharing a log don't interleave. Returns false if it couldn't be written.
-static bool finish(Guard *G) {
-    G->pending = false;
-    char ms[48];
-    snprintf(ms, sizeof(ms), ",\"ms\":%.3f}\n", (monotonic_seconds() - G->started) * 1000);
-    put_text(G, ms);
-    if (G->record_len == RECORD_MAX) G->record[RECORD_MAX - 1] = '\n';
+// Writes the line in record with one write(), so that lines from scripts sharing a log don't interleave.
+// Returns false if it couldn't be written.
+static bool write_line(Guard *G) {
     int fd = G->audit_fd >= 0 ? G->audit_fd : 2;
     if (fd == 2) fflush(stdout);  // keep the order when both go to one terminal or pipe
     for (size_t done = 0; done < G->record_len;) {
@@ -833,13 +907,65 @@ static bool finish(Guard *G) {
     return true;
 }
 
+// Ends the record (or the outcome line) with the duration and writes it.
+static bool finish(Guard *G) {
+    G->pending = false;
+    char ms[48];
+    snprintf(ms, sizeof(ms), ",\"ms\":%.3f}\n", (monotonic_seconds() - G->started) * 1000);
+    put_text(G, ms);
+    return write_line(G);
+}
+
 static void finish_or_raise(SabfState *S) {
     if (!finish(&S->guard)) sabf_raise(S, ERR_OS, S->line, "Can't write the audit log: %s", strerror(errno));
 }
 
+// Writes the record before the change it describes (S-18), so that a change is never made unrecorded: when
+// the record can't be written, the change isn't made. Its outcome follows in a line of its own, joined to it
+// by pid and seq. dry_run_skip() calls this outside a dry run; a change made without asking it calls it itself.
+void audit_ahead(SabfState *S) {
+    Guard *G = &S->guard;
+    if (!G->pending || G->ahead) return;
+    char tail[48];
+    G->seq = ++G->last_seq;
+    snprintf(tail, sizeof(tail), "],\"seq\":%llu}\n", G->seq);
+    put_text(G, tail);
+    if (!write_line(G)) {
+        G->pending = false;
+        sabf_raise(S, ERR_OS, S->line, "Can't write the audit log, so nothing was changed: %s", strerror(errno));
+    }
+    G->ahead = true;
+}
+
+AuditHeld audit_hold(SabfState *S) {
+    Guard *G = &S->guard;
+    AuditHeld held = {G->pending, G->ahead, G->seq, G->started};
+    G->pending = false;
+    return held;
+}
+
+void audit_resume(SabfState *S, AuditHeld held) {
+    Guard *G = &S->guard;
+    G->pending = held.pending;
+    G->ahead = held.ahead;
+    G->seq = held.seq;
+    G->started = held.started;
+}
+
+// Ends the record of an operation that found nothing to change: one line, nothing written ahead of it (a dry
+// run's line says it was one)
+void audit_unchanged(SabfState *S) {
+    audit_arg(S, "unchanged", 9);
+    if (S->guard.dry_run) dry_run_skip(S);
+    else audit_end(S, AUDIT_NO_CODE);
+}
+
 bool dry_run_skip(SabfState *S) {
     Guard *G = &S->guard;
-    if (!G->dry_run) return false;
+    if (!G->dry_run) {
+        audit_ahead(S);
+        return false;
+    }
     if (G->pending) {
         put_text(G, "],\"dry_run\":true");
         finish_or_raise(S);
@@ -847,12 +973,27 @@ bool dry_run_skip(SabfState *S) {
     return true;
 }
 
+// Starts what follows the arguments: the record's end, or for one written ahead, a line of its own
+static void outcome(Guard *G) {
+    if (!G->ahead) {
+        put_text(G, "]");
+        return;
+    }
+    put_time(G);
+    char seq[40];
+    snprintf(seq, sizeof(seq), "\"seq\":%llu", G->seq);
+    put_text(G, seq);
+}
+
 void audit_end(SabfState *S, int code) {
     Guard *G = &S->guard;
     if (!G->pending) return;
-    char fields[40] = "]";
-    if (code != AUDIT_NO_CODE) snprintf(fields, sizeof(fields), "],\"code\":%d", code);
-    put_text(G, fields);
+    outcome(G);
+    if (code != AUDIT_NO_CODE) {
+        char text[40];
+        snprintf(text, sizeof(text), ",\"code\":%d", code);
+        put_text(G, text);
+    }
     finish_or_raise(S);
 }
 
@@ -860,7 +1001,8 @@ void audit_failed(SabfState *S) {
     Guard *G = &S->guard;
     char text[ERROR_MAX + 64];
     snprintf(text, sizeof(text), "%s: %s", S->err_kind ? S->err_kind->name : "Error", S->err_message);
-    put_text(G, "],\"error\":");
-    put_json(G, text, strlen(text));
+    outcome(G);
+    put_text(G, ",\"error\":");
+    put_json(G, text, strlen(text), room_of(G)->error, false);
     finish(G);  // already failing: a log that can't be written can't be reported too
 }

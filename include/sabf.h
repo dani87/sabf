@@ -90,7 +90,8 @@ int sabf_exit_code(const SabfState *S);
 #define SABF_ALLOW_SYSTEMD 8 // item: a systemd unit the script may change ("nginx" is nginx.service)
 int sabf_restrict(SabfState *S);
 // item NULL allows everything of that kind. Returns SABF_OK, or SABF_ERROR (see sabf_error()) for a
-// command that can't be found or a path that can't be resolved.
+// command that can't be found or a path that can't be resolved, and for a SABF_ALLOW_WRITE path that
+// covers the audit log (sabf_set_audit).
 int sabf_allow(SabfState *S, int what, const char *item);
 
 // With dry_run on, run() (unless given readonly=true) and every function that changes files are
@@ -98,9 +99,11 @@ int sabf_allow(SabfState *S, int what, const char *item);
 // there is none.
 void sabf_set_dry_run(SabfState *S, int on);
 
-// Appends a JSON line for each command and file change to path ("-" for stderr; NULL for none).
-// Records, including the ones a dry run prints, name the script as script (may be NULL). Returns
-// SABF_OK, or SABF_ERROR if the file can't be opened.
+// Appends a JSON line for each command and file change to path ("-" for stderr; NULL for none),
+// written before the change: when it can't be written, the change isn't made. The outcome follows in
+// a line of its own with the same pid and seq. Records, including the ones a dry run prints, name the
+// script as script (may be NULL). Returns SABF_OK, or SABF_ERROR if the file can't be opened or the
+// SABF_ALLOW_WRITE paths cover it (also checked by a later sabf_allow).
 int sabf_set_audit(SabfState *S, const char *path, const char *script);
 
 #endif // SABF_H

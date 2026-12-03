@@ -1,0 +1,31 @@
+# With --allow-write=PATHS, the --audit log may not be where the script can write: it could replace the log.
+# sabf refuses to start, before the log is made. --allow-write alone (anywhere) isn't checked.
+d = run("mktemp", "-d").out.strip()
+fs.mkdir(fs.join(d, "logs"))
+fs.mkdir(fs.join(d, "work"))
+script = fs.join(d, "s.sab")
+fs.write(script, "print(\"ran\")\n")
+
+def start(flags):
+    r = run(["./sabf"] + flags + [script], check=false)
+    print(r.code, (r.out + r.err).replace(d, "D").strip())
+
+log = fs.join(d, "logs/audit.jsonl")
+start(["--allow-write=" + d, "--audit=" + log])
+# 1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D, where the script could change it
+start(["--allow-write=" + fs.join(d, "logs"), "--audit=" + log])
+# 1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs, where the script could change it
+start(["--allow-write=" + log, "--audit=" + log])
+# 1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs/audit.jsonl, where the script could change it
+print(fs.exists(log))  # false: refused before it was made
+
+# Through a symlink: the file it leads to is what counts
+fs.symlink("logs", fs.join(d, "link"))
+start(["--allow-write=" + fs.join(d, "logs"), "--audit=" + fs.join(d, "link/audit.jsonl")])
+# 1 sabf: The audit log D/logs/audit.jsonl is inside --allow-write=D/logs, where the script could change it
+
+start(["--allow-write=" + fs.join(d, "work"), "--audit=" + log])  # 0 ran
+start(["--allow-write", "--audit=" + log])  # 0 ran: allowed to write anywhere, there's nothing to keep it from
+start(["--sandbox", "--audit=" + log])  # 0 ran
+start(["--allow-write=" + d, "--audit=-"])  # 0 ran
+fs.rm(d, recursive=true)

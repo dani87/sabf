@@ -680,6 +680,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
                       "Command not found: \"%s\"", cmd);
     if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S))
         return run_result(S, base, nargs, binary, used, make_int(0), false);
+    audit_ahead(S);  // readonly=true: recorded before it runs all the same
 
     // argv and envp point into those, from the scratch buffer (owned by S, so nothing leaks).
     scratch_reset(S);

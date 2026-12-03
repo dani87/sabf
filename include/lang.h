@@ -311,11 +311,17 @@ typedef struct {
     bool    dry_run;              // commands and file changes are recorded instead of done
     int     audit_fd;             // where records go: -1 for nowhere
     bool    audit_owned;          // audit_fd was opened by sabf_set_audit() and is closed with the state
+    char   *audit_path;           // the log, resolved, when it's a file: kept out of --allow-write (S-20)
     char   *script;               // the script's name in records
     char   *record;               // the record being built (RECORD_MAX bytes), NULL until needed
     size_t  record_len;
-    bool    pending;              // an operation has begun and its record isn't written yet
+    bool    pending;              // an operation has begun and its outcome isn't written yet
+    bool    ahead;                // its record is written, the outcome goes in a line of its own (S-18)
+    bool    small;                // the log isn't a regular file: records fit in PIPE_BUF (S-19)
+    bool    args_cut;             // the record had no room for more arguments
     int     nargs;
+    unsigned long long seq;       // the number of this record, once written ahead
+    unsigned long long last_seq;  // the last number given out
     double  started;
 } Guard;
 
@@ -583,7 +589,8 @@ Value sabf_call(SabfState *S, Value callee, Value *args, int argc, int line);
 // guard.c: permissions, dry-run and audit records. An operation that changes something calls
 // audit_begin(), audit_arg*() for what it acts on, the permission checks, then skips itself if
 // dry_run_skip() says so, and calls audit_end() once done. An error in between is recorded by
-// sabf_rethrow().
+// sabf_rethrow(). Outside a dry run, dry_run_skip() writes the record before the change, and the outcome
+// follows as a line of its own; a record that can't be written stops the change (S-18).
 void guard_read(SabfState *S, const char *path, bool follow, int line);
 void guard_write(SabfState *S, const char *path, bool follow, int line);
 // A file to act on with the *at() calls (S-8). In a restricted run path_at() resolves path, checks it for kind
@@ -634,7 +641,18 @@ bool find_program(const char *name, const char *path_var, char *out);  // execvp
 void audit_begin(SabfState *S, const char *action, int line);
 void audit_arg(SabfState *S, const char *text, size_t len);
 void audit_arg_value(SabfState *S, Value v);
-bool dry_run_skip(SabfState *S);
+bool dry_run_skip(SabfState *S);          // not a dry run: writes the record before the change (audit_ahead)
+void audit_ahead(SabfState *S);           // for a change made without asking dry_run_skip() (readonly=true)
+void audit_unchanged(SabfState *S);       // ends the record of a change with nothing to change
+// A record written ahead whose outcome waits while another change is recorded (fs.update's validate= runs a
+// command): audit_hold() before that one begins, audit_resume() once it's done or failed.
+typedef struct {
+    bool pending, ahead;
+    unsigned long long seq;
+    double started;
+} AuditHeld;
+AuditHeld audit_hold(SabfState *S);
+void audit_resume(SabfState *S, AuditHeld held);
 void audit_end(SabfState *S, int code);   // code: the exit code of a command, or AUDIT_NO_CODE
 void audit_failed(SabfState *S);          // the pending operation failed with the error in S
 void guard_free(SabfState *S);
