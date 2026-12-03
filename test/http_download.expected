@@ -18,6 +18,7 @@ ValueError: http.download(): the SHA-256 of http://127.0.0.1:HTTP/file/e is 6f8c
 ValueError: http.download(): http://127.0.0.1:HTTP/big is bigger than max_size (1000000 bytes)
 ValueError: http.download(): http://127.0.0.1:HTTP/chunked is bigger than max_size (5 bytes)
 14 []
+ValueError: http.download(): http://127.0.0.1:HTTP/status/404 is bigger than max_size (3 bytes)
 404 "status 404\n" true "one\ntwo\nthree\n"
 HTTPError: http.download(): 500 Internal Server Error for http://127.0.0.1:HTTP/status/500
 false []
