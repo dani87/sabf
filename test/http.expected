@@ -34,8 +34,13 @@ true
 404 true
 OSError: http.get(): bad redirect to "ftp://x/": only http:// and https:// URLs are supported
 302
-Bearer t
+["accept", "accept-language", "authorization", "content-type", "cookie", "proxy-authorization", "user-agent", "x-api-key"] named
+["accept", "accept-language", "content-type", "user-agent"] true me
+["accept", "accept-language", "content-type", "user-agent"] text/x-mine x
 false
+OSError: http.get(): won't follow a redirect from https to http (to http://127.0.0.1:H/echo)
+OSError: http.get(): won't follow a redirect from https to http (to http://127.0.0.1:H/echo)
+OSError: http.get(): bad redirect to "ftp://x/\x1b[31m": only http:// and https:// URLs are supported
 true
 true
 ["one", "two", "three"]
@@ -53,6 +58,25 @@ OSError: http.get(): 127.0.0.1 closed the connection without answering
 OSError: http.get(): bad response from 127.0.0.1: it isn't HTTP
 OSError: http.get(): bad response from 127.0.0.1: its status is below 100
 HTTPError: http.get(): 503 Down\x1b[31m red\x7f for http://127.0.0.1:H/esc-reason
+ok
+OSError: http.get(): bad response from 127.0.0.1: the headers are too long
+ok
+OSError: http.get(): bad response from 127.0.0.1: the trailers are too long
+"chunked" "ok\n"
+"Chunked" "ok\n"
+"gzip, chunked" "ok\n"
+"gzip,chunked" "ok\n"
+"notchunked" "3\r\nok\n\r\n0\r\n\r\n"
+"chunked, gzip" "3\r\nok\n\r\n0\r\n\r\n"
+ValueError: http.get(): http://127.0.0.1:H/huge-length is bigger than 100000000 bytes, the limit for a body kept in memory (max_size= sets another)
+OSError: http.get(): bad response from 127.0.0.1: the connection closed before the end of the body
+ValueError: http.get(): http://127.0.0.1:H/big is bigger than max_size (1000000 bytes)
+ValueError: http.get(): http://127.0.0.1:H/chunked is bigger than max_size (5 bytes)
+14 3145728
+true true true true
+ValueError: http.post(): http://127.0.0.1:H/status/500 is bigger than max_size (5 bytes)
+ValueError: http.get() max_size must be more than 0
+TypeError: http.request() max_size must be an int (bytes, like 500MB), not float
 TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
 TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
 /echo?p=1 ["GET http://127.0.0.1:H/echo?p=1 HTTP/1.1"]

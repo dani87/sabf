@@ -62,6 +62,7 @@ print(repr(fs.read(out)), leftovers())  # "file d\n" []
 show(lambda: http.download(base + "/big", out, max_size=1MB))  # ValueError: http.download(): http://127.0.0.1:HTTP/big is bigger than max_size (1000000 bytes)
 show(lambda: http.download(base + "/chunked", out, max_size=5))  # ValueError: http.download(): http://127.0.0.1:HTTP/chunked is bigger than max_size (5 bytes)
 print(http.download(base + "/chunked", out, max_size=14).size, leftovers())  # 14 []
+show(lambda: http.download(base + "/status/404", out, max_size=3))  # ValueError: the error body (kept in memory for HTTPError) too
 
 # A status outside 2xx always raises, with the body in the error; nothing is written
 try:

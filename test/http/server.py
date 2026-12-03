@@ -105,6 +105,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         elif path == "/esc-reason":  # a reason with a terminal escape sequence
             self.wfile.write(b"HTTP/1.1 503 Down\x1b[31m red\x7f\r\nContent-Length: 0\r\n\r\n")
+        elif path == "/esc-location":  # a redirect that can't be followed, with a terminal escape sequence
+            self.wfile.write(b"HTTP/1.1 302 Found\r\nLocation: ftp://x/\x1b[31m\r\nContent-Length: 0\r\n\r\n")
+        elif path == "/interim":  # n 103 Early Hints before the answer
+            for _ in range(int(query["n"][0])):
+                self.wfile.write(b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload; as=style\r\n\r\n")
+            self.send(200, b"ok\n")
+        elif path == "/trailers":  # a chunked body, then n trailer lines
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"3\r\nok\n\r\n0\r\n" + b"X-Trailer: %s\r\n" % (b"t" * 30) * int(query["n"][0]) + b"\r\n")
+        elif path == "/te":  # a chunked body under the Transfer-Encoding value v, then the end
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: %s\r\n\r\n3\r\nok\n\r\n0\r\n\r\n" % query["v"][0].encode())
+            self.close_connection = True
+        elif path == "/huge-length":  # says it is 100MB + 1 and sends nothing
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000001\r\n\r\n")
+            self.close_connection = True
         else:
             self.send(404, b"not found\n")
 

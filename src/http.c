@@ -59,7 +59,8 @@
 #include "lang.h"
 
 #define REDIRECTS_MAX 10
-#define HEAD_MAX      (64 * 1024)  // the status line and headers of one response
+#define HEAD_MAX      (64 * 1024)  // the status lines and headers of one response with its 1xx ones; its trailers
+#define BODY_MAX      100000000    // a body kept in memory, unless max_size= is given (100MB)
 #define HEADERS_MAX   256
 #define URL_MAX       8192         // a URL's path and query, after percent-encoding
 #define HOST_MAX      253
@@ -110,11 +111,12 @@ typedef struct {
     bool        cert_ready;     // own_cert and own_key are initialized
     mbedtls_x509_crt   own_cert;
     mbedtls_pk_context own_key;
+    uint64_t    max_size;       // max_size=, or 0
+    uint64_t    body_max;       // a body kept in memory: max_size=, or BODY_MAX
     // http.download
     bool        download;
     const char *path;           // the file (rooted)
     int         mode;           // mode=, or -1
-    uint64_t    max_size;       // 0: none
     uint64_t    written;
     bool        hashing;        // sha is initialized
     bool        sha_given;      // sha256= was given: want_sha
@@ -955,11 +957,18 @@ static bool fill(Req *r) {
 // ---------------------------------------------------------------------------------------------------------
 // Requests and responses
 
+// Whether a header from headers= goes with this request: after a redirect to another origin only the ones that say
+// nothing about who asks do (S-16); tokens, cookies and the like stay with the origin they were given for
+static bool user_sends(Req *r, const char *name) {
+    return r->same_origin || strncasecmp(name, "accept", 6) == 0 || strcasecmp(name, "content-type") == 0 ||
+           strcasecmp(name, "user-agent") == 0;
+}
+
 static bool user_has(Req *r, const char *name) {
     if (!r->headers) return false;
     for (int i = 0; i < r->headers->used; ++i) {
         DictEntry *e = &r->headers->entries[i];
-        if (e->key.type == VAL_STRING && strcasecmp(AS_STRING(e->key)->chars, name) == 0) return true;
+        if (e->key.type == VAL_STRING && strcasecmp(AS_STRING(e->key)->chars, name) == 0) return user_sends(r, name);
     }
     return false;
 }
@@ -1000,7 +1009,7 @@ static void build_request(Req *r, bool connect) {
         DictEntry *e = &r->headers->entries[i];
         if (e->key.type != VAL_STRING) continue;
         const char *name = AS_STRING(e->key)->chars;
-        if (!r->same_origin && strcasecmp(name, "authorization") == 0) continue;  // not for another host
+        if (!user_sends(r, name)) continue;
         if (e->value.type == VAL_INT) buf_printf(r, b, "%s: %lld\r\n", name, (long long)e->value.as.i);
         else buf_printf(r, b, "%s: %s\r\n", name, AS_STRING(e->value)->chars);
     }
@@ -1075,7 +1084,7 @@ static void parse_head(Req *r) {
 }
 
 static void read_head(Req *r) {
-    for (;;) {
+    for (size_t used = 0;;) {  // used: by the 1xx heads before
         size_t len = 0;
         for (;;) {
             const char *start = r->rx.p ? r->rx.p + r->rx_pos : "";
@@ -1086,13 +1095,15 @@ static void read_head(Req *r) {
                 else if (i + 2 < avail && start[i + 1] == '\r' && start[i + 2] == '\n') len = i + 3;
             }
             if (len) break;
-            if (avail > HEAD_MAX) bad_response(r, "the headers are too long");
+            if (avail > HEAD_MAX - used) bad_response(r, "the headers are too long");
             if (!fill(r)) {
                 if (avail == 0 && r->send_errno) io_failed(r, IO_FAILED);
                 if (avail == 0) fail(r, ERR_OS, "%s closed the connection without answering", r->url.host);
                 bad_response(r, "the connection closed in the middle of the headers");
             }
         }
+        if (len > HEAD_MAX - used) bad_response(r, "the headers are too long");
+        used += len;
         r->head.len = 0;
         buf_add(r, &r->head, r->rx.p + r->rx_pos, len);
         r->rx_pos += len;
@@ -1120,12 +1131,16 @@ static char *chunk_line(Req *r) {
 static void SABF_NORETURN too_big(Req *r) {
     char url[URL_TEXT_MAX];
     url_text(&r->url, url, sizeof(url));
+    if (r->file.fd < 0 && !r->max_size)
+        fail(r, ERR_VALUE, "%.300s is bigger than %d bytes, the limit for a body kept in memory (max_size= sets another)",
+             url, BODY_MAX);
     fail(r, ERR_VALUE, "%.300s is bigger than max_size (%llu bytes)", url, (unsigned long long)r->max_size);
 }
 
 // Body bytes: into r->body, or into http.download's file
 static void body_data(Req *r, const char *data, size_t len) {
     if (r->file.fd < 0) {
+        if (len > r->body_max - r->content.len) too_big(r);
         buf_add(r, &r->content, data, len);
         return;
     }
@@ -1168,9 +1183,11 @@ static void read_chunked(Req *r) {
         line = chunk_line(r);
         if (!line || *line) bad_response(r, "bad chunked encoding");
     }
-    for (;;) {  // trailers, up to an empty line (or the end, which some servers send instead)
+    for (size_t used = 0;;) {  // trailers, up to an empty line (or the end, which some servers send instead)
         char *line = chunk_line(r);
         if (!line || !*line) break;
+        used += strlen(line) + 2;
+        if (used > HEAD_MAX) bad_response(r, "the trailers are too long");
     }
 }
 
@@ -1192,10 +1209,11 @@ static void read_body(Req *r) {
     bool none = strcmp(r->method, "HEAD") == 0 || r->status == 204 || r->status == 304;
     const char *te = none ? NULL : find_header(r, "transfer-encoding");
     bool chunked = false;
-    if (te) {
+    if (te) {  // chunked as the last coding: "gzip, chunked"
         size_t n = strlen(te);
-        while (n > 0 && (te[n - 1] == ' ' || te[n - 1] == ',')) n--;
-        chunked = n >= 7 && strncasecmp(te + n - 7, "chunked", 7) == 0;
+        while (n > 0 && (te[n - 1] == ' ' || te[n - 1] == '\t' || te[n - 1] == ',')) n--;
+        chunked = n >= 7 && strncasecmp(te + n - 7, "chunked", 7) == 0 &&
+                  (n == 7 || te[n - 8] == ',' || te[n - 8] == ' ' || te[n - 8] == '\t');
     }
     const char *cl = NULL;
     for (int i = 0; i < r->nheaders && !te && !none; ++i) {
@@ -1209,6 +1227,7 @@ static void read_body(Req *r) {
         for (size = 0; isdigit((unsigned char)*c) && c - cl < 18; ++c) size = size * 10 + (uint64_t)(*c - '0');
         if (*c || c == cl) bad_response(r, "a bad Content-Length");
         if (keep && r->max_size && size > r->max_size) too_big(r);
+        if (!keep && size > r->body_max) too_big(r);
         if (!keep && size > SIZE_MAX / 2) sabf_raise(r->S, ERR_MEMORY, r->line, "Out of memory");
     }
     if (keep) start_file(r);
@@ -1262,9 +1281,15 @@ static void perform(Req *r) {
         int s = r->status;
         const char *loc = find_header(r, "location");
         if (loc && (s == 301 || s == 302 || s == 303 || s == 307 || s == 308)) {
-            if (hops == REDIRECTS_MAX) fail(r, ERR_OS, "more than %d redirects, the last to %.300s", REDIRECTS_MAX, loc);
+            char shown[URL_TEXT_MAX];  // the server's text, control characters escaped
+            safe_text(shown, sizeof(shown), loc, strnlen(loc, 300));
+            if (hops == REDIRECTS_MAX) fail(r, ERR_OS, "more than %d redirects, the last to %s", REDIRECTS_MAX, shown);
             const char *err = redirect_url(r, loc, &r->next);
-            if (err) fail(r, ERR_OS, "bad redirect to \"%.300s\": %s", loc, err);
+            if (err) fail(r, ERR_OS, "bad redirect to \"%s\": %s", shown, err);
+            if (r->url.https && !r->next.https) {  // S-16: what was asked over TLS isn't sent in the clear
+                url_text(&r->next, shown, sizeof(shown));
+                fail(r, ERR_OS, "won't follow a redirect from https to http (to %.300s)", shown);
+            }
             if (r->next.https != r->url.https || r->next.port != r->url.port || strcmp(r->next.host, r->url.host) != 0)
                 r->same_origin = false;
             bool head = strcmp(r->method, "HEAD") == 0;
@@ -1367,7 +1392,7 @@ static const char *const option_names[O_COUNT] = {"headers", "params", "json", "
                                                   "verify", "readonly", "proxy", "unix", "cert", "key", "status",
                                                   "sha256", "mode", "max_size"};
 static const char *const request_params[] = {"headers", "params", "json", "data", "timeout", "check", "ca",
-                                             "verify", "readonly", "proxy", "unix", "cert", "key"};
+                                             "verify", "readonly", "proxy", "unix", "cert", "key", "max_size"};
 static const char *const check_params[] = {"status", "timeout", "ca", "verify", "proxy", "unix", "cert", "key"};
 static const char *const download_params[] = {"headers", "params", "timeout", "ca", "verify", "proxy", "unix",
                                               "cert", "key", "sha256", "mode", "max_size"};
@@ -1599,10 +1624,23 @@ static void download_path(Req *r, Value v) {
     r->path = AS_STRING(S->stack[S->sp - 1])->chars;
 }
 
-// sha256= mode= max_size=
+// max_size=: the body's limit, in memory (BODY_MAX if not given) or in download's file (none if not given)
+static void max_size_arg(Req *r, Value max) {
+    SabfState *S = r->S;
+    if (max.type != VAL_NIL) {
+        if (!int_like(max))
+            sabf_raise(S, ERR_TYPE, r->line, "%s() max_size must be an int (bytes, like 500MB), not %s", r->fname,
+                       value_type_to_string(max.type));
+        if (max.as.i <= 0) sabf_raise(S, ERR_VALUE, r->line, "%s() max_size must be more than 0", r->fname);
+        r->max_size = (uint64_t)max.as.i;
+    }
+    r->body_max = r->max_size ? r->max_size : BODY_MAX;
+}
+
+// sha256= mode=
 static void download_args(Req *r, const Value *o) {
     SabfState *S = r->S;
-    Value sha = o[O_SHA256], max = o[O_MAX_SIZE];
+    Value sha = o[O_SHA256];
     if (sha.type != VAL_NIL) {
         if (sha.type != VAL_STRING)
             sabf_raise(S, ERR_TYPE, r->line, "%s() sha256 must be a string of 64 hex digits, not %s", r->fname,
@@ -1616,13 +1654,6 @@ static void download_args(Req *r, const Value *o) {
         r->sha_given = true;
     }
     r->mode = fs_mode_arg(S, r->fname, o[O_MODE], -1, r->line);
-    if (max.type != VAL_NIL) {
-        if (!int_like(max))
-            sabf_raise(S, ERR_TYPE, r->line, "%s() max_size must be an int (bytes, like 500MB), not %s", r->fname,
-                       value_type_to_string(max.type));
-        if (max.as.i <= 0) sabf_raise(S, ERR_VALUE, r->line, "%s() max_size must be more than 0", r->fname);
-        r->max_size = (uint64_t)max.as.i;
-    }
 }
 
 // The finished file: checked against sha256=, then put in place
@@ -1688,6 +1719,7 @@ static Value request(Req *r, const Value *args, const Value *given, const char *
     bool check = r->download || bool_arg(S, fname, "check", o[O_CHECK], true, line);
     bool readonly = bool_arg(S, fname, "readonly", o[O_READONLY], false, line);
     connection_args(r, o);
+    max_size_arg(r, o[O_MAX_SIZE]);
     if (r->download) {
         download_path(r, args[1]);
         download_args(r, o);
@@ -1739,6 +1771,7 @@ static Req *new_req(SabfState *S, const char *fname, int line) {
     r->fd = -1;
     r->unix_fd = -1;
     r->file.fd = -1;
+    r->body_max = BODY_MAX;
     r->file.dir = AT_FDCWD;
     r->mode = -1;
     r->same_origin = true;

@@ -91,11 +91,24 @@ show(lambda: http.get(base + "/to?url=ftp://x/"))  # OSError: http.get(): bad re
 r = http.get(base + "/to?code=302", check=false)
 print(r.status)  # 302: no Location, nothing to follow
 
-# Authorization goes along on the same host only
-e = http.get(base + "/to?url=/echo", headers={"Authorization": "Bearer t"}).json()
-print(e["headers"]["authorization"])  # Bearer t
-e = http.get(base + "/to?url=http://localhost:" + str(ports["http"]) + "/echo", headers={"Authorization": "Bearer t"}).json()
-print("authorization" in e["headers"])  # false
+# headers= go along on the same origin (scheme, host and port); to another, only Accept*, Content-Type and User-Agent
+mine = {"Authorization": "Bearer t", "Cookie": "c=1", "X-Api-Key": "k", "Proxy-Authorization": "Basic p",
+        "Host": "named", "Accept": "text/plain", "Accept-Language": "de", "Content-Type": "text/x-mine", "User-Agent": "me"}
+def sent(e):
+    return [k for k in sorted(e["headers"]) if k != "host" and k in [h.lower() for h in mine]]
+e = http.get(base + "/to?url=/echo", headers=mine).json()
+print(sent(e), e["headers"]["host"])  # ["accept", "accept-language", "authorization", "content-type", "cookie", "proxy-authorization", "user-agent", "x-api-key"] named
+e = http.get(base + "/to?url=http://localhost:" + str(ports["http"]) + "/echo", headers=mine).json()
+print(sent(e), e["headers"]["host"] == "localhost:" + str(ports["http"]), e["headers"]["user-agent"])  # ["accept", "accept-language", "content-type", "user-agent"] true me
+e = http.post(base + "/to?code=307&url=" + secure + "/echo", headers=mine, data="x").json()
+print(sent(e), e["headers"]["content-type"], e["body"])  # ["accept", "accept-language", "content-type", "user-agent"] text/x-mine x
+e = http.get("http://user:pw@127.0.0.1:" + str(ports["http"]) + "/to?url=http://localhost:" + str(ports["http"]) + "/echo").json()
+print("authorization" in e["headers"])  # false: the URL's user stays with its origin too
+# a redirect from https to http isn't followed
+show(lambda: http.get(secure + "/to?url=" + base + "/echo"))  # OSError: http.get(): won't follow a redirect from https to http (to http://127.0.0.1:H/echo)
+show(lambda: http.get(secure + "/to?url=" + base + "/echo", check=false).status)  # OSError: ... the same: a refusal, not a status
+# control characters in a Location are escaped in the message
+show(lambda: http.get(base + "/esc-location"))  # OSError: http.get(): bad redirect to "ftp://x/\x1b[31m": only http:// and https:// URLs are supported
 
 # TLS: the CA from SSL_CERT_FILE or ca=, verify=false, and what goes wrong
 e = http.get(secure + "/echo").json()
@@ -123,6 +136,26 @@ show(lambda: http.get(base + "/garbage"))  # OSError: http.get(): bad response f
 show(lambda: http.get(base + "/zero"))  # OSError: http.get(): bad response from 127.0.0.1: its status is below 100
 # control characters in the server's reason are escaped in the message
 show(lambda: http.get(base + "/esc-reason"))  # HTTPError: http.get(): 503 Down\x1b[31m red\x7f for http://127.0.0.1:H/esc-reason
+# 1xx answers are skipped, but count toward the 64 KB a head may take; so do the trailers of a chunked body
+print(http.get(base + "/interim?n=2").text.strip())  # ok
+show(lambda: http.get(base + "/interim?n=1000"))  # OSError: http.get(): bad response from 127.0.0.1: the headers are too long
+print(http.get(base + "/trailers?n=2").text.strip())  # ok
+show(lambda: http.get(base + "/trailers?n=2000"))  # OSError: http.get(): bad response from 127.0.0.1: the trailers are too long
+# chunked only as the last coding; otherwise the body goes to the end
+for v in ["chunked", "Chunked", "gzip, chunked", "gzip,chunked", "notchunked", "chunked, gzip"]:
+    print(repr(v), repr(http.get(base + "/te?v=" + v.replace(" ", "%20")).text))  # "chunked" "ok\n", ..., "notchunked" "3\r\nok\n\r\n0\r\n\r\n", ...
+
+# max_size=: a body kept in memory is at most 100MB unless max_size= says otherwise (from Content-Length up front,
+# else while reading)
+show(lambda: http.get(base + "/huge-length"))  # ValueError: http.get(): http://127.0.0.1:H/huge-length is bigger than 100000000 bytes, the limit for a body kept in memory (max_size= sets another)
+show(lambda: http.get(base + "/huge-length", max_size=200MB))  # OSError: ... the connection closed before the end of the body: past the default
+show(lambda: http.get(base + "/big", max_size=1MB))  # ValueError: http.get(): http://127.0.0.1:H/big is bigger than max_size (1000000 bytes)
+show(lambda: http.get(base + "/chunked", max_size=5))  # ValueError: http.get(): http://127.0.0.1:H/chunked is bigger than max_size (5 bytes)
+print(len(http.get(base + "/chunked", max_size=14).body), len(http.get(base + "/big").body))  # 14 3145728
+print(http.put(base + "/echo", max_size=1MB).ok, http.patch(base + "/echo", max_size=1MB).ok, http.delete(base + "/echo", max_size=1MB).ok, http.head(base + "/big", max_size=1).ok)  # true true true true: HEAD has no body
+show(lambda: http.post(base + "/status/500", max_size=5))  # ValueError: the error body too
+show(lambda: http.get(base + "/echo", max_size=0))  # ValueError: http.get() max_size must be more than 0
+show(lambda: http.request("GET", base + "/echo", max_size=1.5))  # TypeError: http.request() max_size must be an int (bytes, like 500MB), not float
 show(lambda: http.get(base + "/slow", timeout=0.3))  # TimeoutError: http.get(): http://127.0.0.1:H/slow timed out after 300ms
 show(lambda: http.get(secure + "/slow", timeout=0.3))  # TimeoutError: http.get(): https://localhost:S/slow timed out after 300ms
 
