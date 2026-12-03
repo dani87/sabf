@@ -1,0 +1,17 @@
+ValueError: net.link_add(): the rollback of a change to d0 failed and is tried again; net.rollback() tries now, sabf --confirm keeps the change as it is
+OSError: net.rollback(): rollback failed: can't add the route to 10.50.0.0/16 back: its nexthop object 7 is gone; sabf tries again for up to an hour
+10.50.0.0/16 nhid 7 via 10.9.0.2 dev d0
+TimeoutError: net.confirm(): the change from line 24 wasn't confirmed within 1s and was rolled back
+0 Confirmed the network change. ""
+OSError: net.confirm(): the change from line 24: rollback failed: can't add the route to 10.50.0.0/16 back: its nexthop object 7 is gone; kept as it is on confirm
+""
+true
+OSError: net.confirm(): the change from line 24: rollback failed: can't add the route to 10.50.0.0/16 back: its nexthop object 7 is gone; kept as it is on confirm
+true
+false
+OSError: net.confirm(): the change from line 24: rollback failed: can't add the route to 10.50.0.0/16 back: its nexthop object 7 is gone
+false
+ValueError: fw.apply(): the rollback of a change to inet x failed and is tried again; fw.rollback() tries now, sabf --confirm keeps the change as it is
+OSError: fw.rollback(): rollback failed: fw.rollback(): the kernel refused deleting the new table inet x: Operation not permitted (changing the firewall needs root, or CAP_NET_ADMIN); sabf tries again for up to an hour
+table inet x
+TimeoutError: fw.confirm(): the change from line 67 wasn't confirmed within 1s and was rolled back

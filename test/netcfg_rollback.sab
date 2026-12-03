@@ -73,5 +73,6 @@ print(same(before))  # true
 # the kernel deletes a nexthop object with its link's state, and a rollback doesn't make those again: it
 # says so
 print(net.link_set("d0", up=false, confirm=1m))  # true
-check(lambda: net.rollback())  # OSError: rollback failed: ...
+check(lambda: net.rollback())  # OSError: rollback failed: ...; sabf tries again for up to an hour
+check(lambda: net.confirm())   # OSError: rollback failed: ...; kept as it is on confirm (stops trying)
 # needs: full (left out of MODULES=core builds)

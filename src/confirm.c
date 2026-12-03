@@ -7,7 +7,7 @@
 // (else /run/sabf, or $XDG_RUNTIME_DIR/sabf when not root) named after the kind and the network
 // namespace, and answers one-line commands:
 //
-//   status    -> "pending <seconds left> <pid> <what>"
+//   status    -> "pending <seconds left> <pid> <what>" ("failing <seconds to the next try> ..." after a failed rollback)
 //   confirm   -> "done", then it exits (the change stays)
 //   cancel    -> "done", then it exits (nothing changed after all)
 //   rollback  -> the outcome, after putting things back
@@ -18,6 +18,11 @@
 // ignores SIGHUP, SIGINT and SIGQUIT, and when root keeps out of the OOM killer's way. Either way it writes
 // "<pid> <outcome>" to a .last file next to the socket, so fw.confirm() / net.confirm() can tell a script what
 // happened to its change.
+//
+// A rollback that fails is tried again (after 1, 2, 4 ... 60 s) for up to an hour, as only the watcher still
+// has the saved state: a cause fixed by hand (a nexthop object made again) then lets it through. "rollback"
+// tries at once, "confirm" stops it and keeps the change as it is, and SIGTERM allows one last try. The failure,
+// and how it ended, also go to syslog, since at the deadline nobody may be left to read .last.
 //
 // Only the watcher's own user (or root) is answered, and the runtime directory must be safe from other users
 // (a root run that kept SABF_RUNTIME_DIR through sudo -E, say), or a planted link would make root write
@@ -39,6 +44,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <syslog.h>  // the LOG_* numbers only
 #include <unistd.h>
 #include "lang.h"
 
@@ -184,8 +190,9 @@ int confirm_status(Confirm *c, double *left, int *pid, char *what, size_t size, 
     char answer[ERROR_MAX];
     int r = confirm_ask(c, "status\n", answer, sizeof(answer), quiet);
     if (r <= 0) return r;
-    // "pending <seconds> <pid> <what>"; parsed by hand, as sscanf alone would pull in 3.5 KB of musl
-    if (strncmp(answer, "pending ", 8) != 0) return 0;
+    // "pending|failing <seconds> <pid> <what>"; parsed by hand, as sscanf alone would pull in 3.5 KB of musl
+    int state = strncmp(answer, "pending ", 8) == 0 ? 1 : strncmp(answer, "failing ", 8) == 0 ? 2 : 0;
+    if (!state) return 0;
     char *end;
     *left = strtod(answer + 8, &end);
     if (end == answer + 8 || *end != ' ') return 0;
@@ -195,7 +202,7 @@ int confirm_status(Confirm *c, double *left, int *pid, char *what, size_t size, 
     *pid = (int)p;
     while (*end == ' ') ++end;
     snprintf(what, size, "%s", end);
-    return 1;
+    return state;
 }
 
 bool confirm_outcome(const Confirm *c, int pid, char *outcome, size_t size) {
@@ -230,12 +237,41 @@ static void reply(int client, const char *text) {
     }
 }
 
+#ifndef RETRY_FOR
+#define RETRY_FOR 3600  // seconds a failed rollback is tried again for (-D for a manual check)
+#endif
+
+// A line for the system log (the journal has it too): a rollback that failed, and how that ended. At the deadline
+// or on SIGTERM nobody may be left to read .last. Sent to /dev/log by hand: musl's syslog() stamps the local time,
+// which links in its own time zone code (8 KB); journald and rsyslog stamp a line without one when it arrives.
+static void log_line(const Confirm *c, const WatchOps *ops, int priority, const char *text, const char *error,
+                     const char *then) {
+    char line[ERROR_MAX + 800];
+    int n = snprintf(line, sizeof(line), "<%d>sabf[%ld]: the %s change to %s %s%s%s%s", LOG_DAEMON | priority,
+                     (long)getpid(), c->noun, ops->what(ops->ctx), text, error ? ": " : "", error ? error : "", then);
+    if (n <= 0) return;
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, "/dev/log", 9);
+    size_t len = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+    if (sendto(fd, line, len, MSG_NOSIGNAL, (const struct sockaddr *)(const void *)&a, sizeof(a)) < 0) {
+        // no syslog daemon (a container): .last and the audit log still say it
+    }
+    close(fd);
+}
+
 static void watch(Confirm *c, const WatchOps *ops, int lfd, int sfd, double seconds) {
-    double deadline = monotonic_seconds() + seconds;
+    double deadline = monotonic_seconds() + seconds;  // after a failed rollback: when to try again
+    double give_up = 0, backoff = 1;  // after a failed rollback: when to stop trying, and the time to the next try
+    const char *first = NULL;      // why the first rollback was done (NULL: asked to)
+    char error[ERROR_MAX] = "";    // why the last rollback failed; set while trying again
     for (;;) {
         double left = deadline - monotonic_seconds();
         int client = -1;
-        const char *why = "deadline";
+        const char *why = error[0] ? "retry" : "deadline";
         if (left > 0) {
             struct pollfd pf[2] = {{lfd, POLLIN, 0}, {sfd, POLLIN, 0}};  // sfd -1 (no signalfd) is skipped
             if (poll(pf, 2, (int)(left * 1000) + 1) <= 0) continue;
@@ -266,34 +302,70 @@ static void watch(Confirm *c, const WatchOps *ops, int lfd, int sfd, double seco
             char text[ERROR_MAX + 100];
             if (strcmp(cmd, "status\n") == 0) {
                 left = deadline - monotonic_seconds();
-                snprintf(text, sizeof(text), "pending %.0f %ld %s\n", left < 1 ? 1 : left, (long)getpid(), ops->what(ops->ctx));
+                snprintf(text, sizeof(text), "%s %.0f %ld %s\n", error[0] ? "failing" : "pending", left < 1 ? 1 : left,
+                         (long)getpid(), ops->what(ops->ctx));
                 reply(client, text);
                 close(client);
                 continue;
             }
             if (strcmp(cmd, "confirm\n") == 0 || strcmp(cmd, "cancel\n") == 0) {
                 unlink(c->sock);
-                if (cmd[1] == 'o') write_last(c, "confirmed");
+                if (error[0]) {  // stop trying: the change stays as it is now
+                    snprintf(text, sizeof(text), "rollback failed: %s; kept as it is on confirm", error);
+                    write_last(c, text);
+                    log_line(c, ops, LOG_WARNING, "couldn't be rolled back", error, "; kept as it is on confirm");
+                } else if (cmd[1] == 'o') {
+                    write_last(c, "confirmed");
+                }
                 reply(client, "done\n");
                 _exit(0);
             }
             if (strcmp(cmd, "rollback\n") != 0) {
                 text[0] = '\0';
-                if (ops->command && ops->command(ops->ctx, cmd, text, sizeof(text), &deadline)) reply(client, text);
+                if (error[0]) snprintf(text, sizeof(text), "error a rollback of this change failed and is tried again\n");
+                else if (!ops->command || !ops->command(ops->ctx, cmd, text, sizeof(text), &deadline)) text[0] = '\0';
+                if (text[0]) reply(client, text);
                 close(client);
                 continue;
             }
         }
     roll_back:;
-        char outcome[ERROR_MAX + 40];
-        ops->rollback(ops->ctx, client < 0 ? why : NULL, outcome, sizeof(outcome));
-        unlink(c->sock);
-        write_last(c, outcome);
+        if (client >= 0) why = NULL;  // asked to (audited by the asker)
+        if (!error[0]) first = why;
+        // the last try: on SIGTERM (the system wants it gone), or when the hour is up
+        bool final = why && (strcmp(why, "SIGTERM") == 0 || (error[0] && monotonic_seconds() >= give_up));
+        char err[ERROR_MAX] = "", outcome[ERROR_MAX + 100];
+        if (ops->rollback(ops->ctx, why, err, sizeof(err))) {
+            snprintf(outcome, sizeof(outcome), "rolled back%s%s", !first ? "" : strcmp(first, "deadline") == 0 ? " at the "
+                     : " on ", first ? first : "");
+            if (error[0]) log_line(c, ops, LOG_NOTICE, "was rolled back after all", NULL, "");
+            final = true;
+        } else {
+            if (!error[0]) {
+                give_up = monotonic_seconds() + RETRY_FOR;
+                if (!final) log_line(c, ops, LOG_ERR, "couldn't be rolled back", err, "; trying again for up to an hour");
+            }
+            snprintf(error, sizeof(error), "%s", err[0] ? err : "(no reason given)");
+            if (final) {
+                bool term = strcmp(why, "SIGTERM") == 0;
+                snprintf(outcome, sizeof(outcome), "rollback failed: %s%s", error, term ? "" : "; gave up after an hour");
+                log_line(c, ops, LOG_ERR, "couldn't be rolled back", error,
+                         term ? "; stays as it is (SIGTERM)" : "; gave up after an hour, so it stays as it is");
+            } else {
+                snprintf(outcome, sizeof(outcome), "rollback failed: %s; sabf tries again for up to an hour", error);
+                deadline = monotonic_seconds() + backoff;
+                if (deadline > give_up) deadline = give_up;
+                backoff = backoff * 2 > 60 ? 60 : backoff * 2;
+            }
+        }
+        if (final) unlink(c->sock);
+        write_last(c, outcome);  // also while trying again, in case the watcher is killed (SIGKILL)
         if (client >= 0) {
             strcat(outcome, "\n");
             reply(client, outcome);
+            close(client);
         }
-        _exit(0);
+        if (final) _exit(0);
     }
 }
 

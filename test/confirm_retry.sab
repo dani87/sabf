@@ -1,0 +1,77 @@
+# needs: netns
+# A confirm= rollback that fails is tried again (after 1, 2, 4 ... 60 s) for up to an hour, since only the watcher
+# still has the saved state: once the cause is fixed by hand, it goes through. net.rollback() tries at once,
+# sabf --confirm stops trying and keeps the change as it is, and SIGTERM allows one last try. Here the cause is a
+# route through a nexthop object that is deleted while the change waits.
+ns = run("readlink", "/proc/self/ns/net").out.strip()
+last = fs.join(env["SABF_RUNTIME_DIR"], "net-" + ns[5:-1] + ".last")
+find = ("s=$(cut -d' ' -f6 /proc/$$/stat); for d in /proc/[0-9]*; do p=${d#/proc/}; " +
+        "[ \"$(cat $d/comm 2>/dev/null)\" = sabf ] && [ \"$(cut -d' ' -f6 $d/stat 2>/dev/null)\" != \"$s\" ] && " +
+        "[ \"$(readlink $d/ns/net)\" = \"$(readlink /proc/self/ns/net)\" ] && echo $p; done; :")
+
+def check(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+def route():
+    return run("ip", "route", "show", "10.50.0.0/16").out.strip()
+
+def failing():  # a route through nexthop 7 deleted with confirm=1, then nexthop 7 deleted by hand
+    run("ip", "nexthop", "add", "id", "7", "via", "10.9.0.2", "dev", "d0")
+    run("ip", "route", "add", "10.50.0.0/16", "nhid", "7")
+    net.route_del("10.50.0.0/16", confirm=1)
+    run("ip", "nexthop", "del", "id", "7")
+    wait_for(lambda: fs.exists(last) and "tries again" in fs.read(last), timeout=15s, interval=0.1s, what="the failure")
+
+run("ip", "link", "add", "d0", "type", "dummy")
+run("ip", "link", "set", "d0", "up")
+run("ip", "addr", "add", "10.9.0.1/24", "dev", "d0")
+
+failing()
+check(lambda: net.link_add("d1", "dummy"))   # ValueError: ... failed and is tried again; ...
+check(net.rollback)                          # OSError: ... gone; sabf tries again for up to an hour (tried at once)
+run("ip", "nexthop", "add", "id", "7", "via", "10.9.0.2", "dev", "d0")  # fixed by hand
+wait_for(lambda: route() != "", timeout=15s, interval=0.1s, what="the retry")  # the next try puts the route back
+print(route())                               # 10.50.0.0/16 nhid 7 via 10.9.0.2 dev d0
+sleep(0.25)                                  # the watcher writes its outcome once the rollback is done
+check(net.confirm)                           # TimeoutError: ... wasn't confirmed within 1s and was rolled back
+run("ip", "route", "del", "10.50.0.0/16")
+run("ip", "nexthop", "del", "id", "7")
+
+# sabf --confirm (another run): stop trying, the change stays
+failing()
+r = run("./sabf", "--confirm", check=false)
+print(r.code, r.out.strip(), repr(r.err))    # 0 Confirmed the network change. ""
+check(net.confirm)                           # OSError: ... rollback failed: ...; kept as it is on confirm
+print(repr(route()))                         # ""
+print(run("sh", "-c", find).out.strip() == "")  # true: the watcher has ended
+
+# the script's own net.confirm() stops trying too, and says what happened to the change
+failing()
+check(net.confirm)                           # OSError: ... rollback failed: ...; kept as it is on confirm
+print(run("sh", "-c", find).out.strip() == "")  # true
+print(net.confirm())                         # false: nothing waits
+
+# SIGTERM: one last try, then the change stays
+failing()
+run("sh", "-c", "kill -TERM $(" + find + ")")
+wait_for(lambda: run("sh", "-c", find).out.strip() == "", timeout=15s, interval=0.1s, what="the watcher to end")
+check(net.confirm)                           # OSError: ... rollback failed: ... gone
+print(net.confirm())                         # false: nothing waits
+
+# fw: the change deleted table x, and an nft process made it again as its own (flags owner): only that process may
+# delete it, so the rollback fails until it ends and the table goes with it
+fw.apply([fw.table("x", [])])
+fw.apply([], mode="ruleset", confirm=1)
+nft = run("sh", "-c", "(echo 'add table inet x { flags owner; }'; sleep 20) 2>/dev/null | nft -i >/dev/null 2>&1 & echo $!").out.strip()
+flast = fs.join(env["SABF_RUNTIME_DIR"], "fw-" + ns[5:-1] + ".last")
+wait_for(lambda: fs.exists(flast) and "tries again" in fs.read(flast), timeout=15s, interval=0.1s, what="the failure")
+check(lambda: fw.apply([fw.table("y", [])]))  # ValueError: the rollback of a change to inet x failed and is tried again; ...
+check(fw.rollback)                           # OSError: ... the kernel refused deleting the new table inet x: ...
+run("kill", nft)
+wait_for(lambda: fs.read(flast).find("rolled back") > 0, timeout=15s, interval=0.1s, what="the retry")
+print(run("nft", "list", "tables").out.strip())  # table inet x: as saved
+check(fw.confirm)                            # TimeoutError: ... wasn't confirmed within 1s and was rolled back
+# needs: full
