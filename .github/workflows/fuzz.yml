@@ -3,7 +3,8 @@ name: Fuzz
 # libFuzzer with ASan and UBSan (tools/fuzz/libfuzzer): every target for 60 s on pull requests; every Monday
 # 10 min each, then 5 min each on the GC-stress build, growing a corpus kept in the Actions cache. One job runs the
 # targets side by side (run.sh), which costs far fewer runner minutes than one job per target. A crash fails the
-# job and uploads the logs and the inputs that failed.
+# job and uploads the logs and the inputs that failed. The weekly run also checks that Mbed TLS and the Alpine image
+# the release is built on are current (tools/check_deps.py), and fails if not.
 on:
   pull_request:
   schedule:
@@ -33,19 +34,22 @@ jobs:
       SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '600' }}
       LONG: ${{ github.event_name != 'pull_request' }}
     steps:
-      # git so that checkout clones (keeping the scripts' exec bits) instead of downloading a tarball
+      # git so that checkout clones (keeping the scripts' exec bits) instead of downloading a tarball;
+      # ca-certificates for check_deps.py
       - name: Install clang and libFuzzer
         run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -yqq clang libclang-rt-dev make python3 tzdata git
-      - uses: actions/checkout@v4
+          DEBIAN_FRONTEND=noninteractive apt-get install -yqq clang libclang-rt-dev make python3 tzdata git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build
         run: tools/fuzz/libfuzzer/build.sh fuzz-out/bin
       - name: Build with GC stress
         if: env.LONG == 'true'
         run: tools/fuzz/libfuzzer/build.sh fuzz-out/gc -DSABF_GC_STRESS
       # The weekly runs' corpus; pull requests start from it but don't save theirs
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz-out/corpus
           key: fuzz-corpus-${{ github.run_id }}
@@ -55,12 +59,12 @@ jobs:
       - name: Fuzz with GC stress
         if: env.LONG == 'true' && (success() || failure())
         run: tools/fuzz/libfuzzer/run.sh "$((SECONDS_EACH / 2))" fuzz-out/gc/sabf-fuzz fuzz-out/corpus fuzz-out/logs-gc
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: env.LONG == 'true' && (success() || failure())
         with:
           path: fuzz-out/corpus
           key: fuzz-corpus-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: fuzz-failures
@@ -71,3 +75,7 @@ jobs:
             fuzz-out/logs*/*-oom-*
             fuzz-out/logs*/*-leak-*
           retention-days: 14
+      # A newer Mbed TLS 3.6.x or Alpine patch release fails the weekly run (the update policy in SECURITY.md)
+      - name: Check that Mbed TLS and Alpine are current
+        if: env.LONG == 'true' && !cancelled()
+        run: python3 -I tools/check_deps.py

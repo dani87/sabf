@@ -1,0 +1,12 @@
+# Keeps the GitHub Actions in .github/workflows current: they are pinned by commit SHA, and Dependabot opens a pull
+# request each week with the new SHAs (one for all of them). The Alpine image the builds run in is pinned by digest
+# in ci.yml and release.yml; tools/check_deps.py (weekly, in fuzz.yml) says when it needs a new pin.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag like v0.4.0 (or v0.4.0-rc1 for a pre-release) builds static binaries for x86_64 and
-# aarch64, runs the tests with each, and publishes them with SHA256SUMS as a GitHub release.
+# aarch64, runs the tests with each, checks that a second build gives the same bytes, and publishes them with an
+# SPDX SBOM each and SHA256SUMS as a GitHub release.
 #
 # On the self-hosted pools (ci.yml says where they come from): each binary is built natively on a machine of its
 # own architecture, x86_64 on `sabf-x64` and aarch64 on `sabf-arm64`, which is up only for a tag.
@@ -32,25 +33,46 @@ jobs:
             echo "::error::Tags must look like v1.2.3 or v1.2.3-rc1, not $GITHUB_REF_NAME"
             exit 1
           fi
-      - uses: actions/checkout@v4
-      # The machine's own architecture, so the image is Alpine's native one and nothing is emulated
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The machine's own architecture, so the image is Alpine's native one and nothing is emulated. The image is
+      # pinned by digest (the same as ci.yml's), so a tag built again later gives the same bytes; tools/check_deps.py
+      # (weekly, in fuzz.yml) says when Alpine has a newer release to pin.
+      # The binary is built a second time in another directory, with another -j, and must come out byte for byte the
+      # same: a reproducible build. Anyone can repeat it with the command in SECURITY.md.
+      # The SBOM (SPDX 2.3) lists what is built in: Mbed TLS, musl, libgcc and the Unicode data.
       - name: Build & test on Alpine/musl
+        env:
+          ALPINE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+          ARCH: ${{ matrix.arch }}
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          test "$(uname -m)" = "$ARCH"
           docker run --rm -v "$PWD":/src -w /src \
-            -e VERSION="${GITHUB_REF_NAME#v}" alpine:3.20 sh -euc '
+            -e VERSION="${GITHUB_REF_NAME#v}" -e ARCH -e REPO="$GITHUB_REPOSITORY" \
+            -e COMMIT_TIME="$(git log -1 --format=%ct)" "$ALPINE" sh -euc '
               apk add --no-cache build-base bash file python3
               make test CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s" VERSION="$VERSION"
               file sabf
-              file sabf | grep -q "statically linked"
+              file sabf | grep -Eq "statically linked|static-pie linked"
               test "$(./sabf --version)" = "sabf $VERSION"
-              mv sabf sabf-linux-${{ matrix.arch }}
+              mkdir -p /tmp/again && cp -r . /tmp/again/src && rm -rf /tmp/again/src/build /tmp/again/src/sabf
+              make -C /tmp/again/src -j"$(nproc)" CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s" \
+                VERSION="$VERSION" sabf
+              cmp sabf /tmp/again/src/sabf
+              mv sabf sabf-linux-$ARCH
+              python3 -I tools/sbom.py --binary sabf-linux-$ARCH --version "$VERSION" --arch "$ARCH" \
+                --repo "$REPO" --time "$COMMIT_TIME" --alpine "$(cat /etc/alpine-release)" \
+                --musl "$(apk list -I musl | sed -n "s/^musl-\([^ ]*\) .*/\1/p")" \
+                --gcc "$(apk list -I gcc | sed -n "s/^gcc-\([^ ]*\) .*/\1/p")" > sabf-linux-$ARCH.spdx.json
             '
-          ls -l sabf-linux-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+          ls -l sabf-linux-$ARCH sabf-linux-$ARCH.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sabf-linux-${{ matrix.arch }}
-          path: sabf-linux-${{ matrix.arch }}
+          path: |
+            sabf-linux-${{ matrix.arch }}
+            sabf-linux-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
 
   release:
@@ -62,7 +84,7 @@ jobs:
       id-token: write       # sign the provenance attestation
       attestations: write
     # A self-hosted slot keeps its work directory between jobs, so the release is assembled in a directory made empty
-    # here: nothing but the two binaries just built can end up in it.
+    # here: nothing but the two binaries and their SBOMs just built can end up in it.
     defaults:
       run:
         working-directory: dist
@@ -70,19 +92,20 @@ jobs:
       - name: Start from an empty directory
         working-directory: .
         run: rm -rf dist && mkdir dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: sabf-linux-*
           merge-multiple: true
           path: dist
       - name: Checksums
         run: |
-          chmod +x sabf-linux-*
+          chmod +x sabf-linux-x86_64 sabf-linux-aarch64
           sha256sum sabf-linux-* > SHA256SUMS
           cat SHA256SUMS
-      # GitHub offers attestations for private repositories only on Enterprise Cloud, so this
-      # step turns on by itself once the repository is public.
-      - uses: actions/attest-build-provenance@v2
+      # Provenance for the binaries and the SBOMs (gh attestation verify, in SECURITY.md). GitHub offers attestations
+      # for private repositories only on Enterprise Cloud, so this step turns on by itself once the repository is
+      # public.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: dist/sabf-linux-*
@@ -94,4 +117,4 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "SABF ${GITHUB_REF_NAME#v}" --generate-notes $prerelease \
-            sabf-linux-x86_64 sabf-linux-aarch64 SHA256SUMS
+            sabf-linux-x86_64 sabf-linux-aarch64 sabf-linux-x86_64.spdx.json sabf-linux-aarch64.spdx.json SHA256SUMS
