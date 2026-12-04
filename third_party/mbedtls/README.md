@@ -1,6 +1,6 @@
-# Mbed TLS 3.6.4 (trimmed)
+# Mbed TLS 3.6.8 (trimmed)
 
-The parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.4 that SABF's HTTPS client (`src/http.c`)
+The parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 that SABF's HTTPS client (`src/http.c`)
 needs, unchanged, under the Apache License 2.0 (`LICENSE`; Mbed TLS is also available as GPL-2.0-or-later).
 
 - `include/sabf_mbedtls_config.h` is SABF's own configuration: a TLS 1.2 and 1.3 client with ECDHE (X25519,

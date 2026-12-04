@@ -74,4 +74,4 @@ SABF is dual-licensed.
 
 Copyright (C) 2025-2026 Daniel Smilevski.
 
-SABF includes parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.4 in `third_party/mbedtls`, under the Apache License 2.0 (see `third_party/mbedtls/LICENSE`).
+SABF includes parts of [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 in `third_party/mbedtls`, under the Apache License 2.0 (see `third_party/mbedtls/LICENSE`).
