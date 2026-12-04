@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+#
+# Runs the examples in docs/ and checks their output, so a change of behaviour that breaks an example fails
+# `make test` (run_tests.sh calls this after the tests).
+#
+#   python3 -I tools/doctest.py [--update] [FILE.md ...]     (default: every docs/**/*.md)
+#
+# An example is a ```sabf block. It runs as a script of its own, with ./sabf, in a new empty directory (so it may
+# write files there), with TZ=Europe/Berlin and the zone files in test/zoneinfo, as the tests do. The ```output
+# block right after it holds what it prints, in the format of test/*.expected: stdout, then "[stderr]" and stderr
+# if there was any, then "[exit N]" if the exit code wasn't 0. No output block means the example prints nothing.
+# In the output block, "..." matches any text within a line, and a line that is only "..." any number of lines:
+# for times, pids, sizes and the like. An HTML comment right before the block gives sabf options or what the
+# example needs, as the first lines of a test do:
+#
+#   <!-- flags: --sandbox --allow-read=. -->
+#   <!-- needs: full, netns -->
+#
+# needs: full, core, netns, root, systemd, python3; run_tests.sh passes how to run netns and root examples in
+# DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). With --update, the output block of each example that fails is
+# rewritten from what it printed now (added if missing), unless it holds "..." (fix those by hand); review the diff.
+
+import glob
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FENCE = re.compile(r"^(`{3,})([\w-]*)\s*$")   # a block ends at a line of at least as many backticks
+DIRECTIVE = re.compile(r"^<!--\s*(flags|needs):\s*(.*?)\s*-->\s*$")
+AUDIT_MASKS = [(re.compile(r'"time":"[^"]*"'), '"time":"T"'), (re.compile(r'"pid":[0-9]+'), '"pid":0'),
+               (re.compile(r'"uid":[0-9]+'), '"uid":0'), (re.compile(r'"ms":[0-9.]+'), '"ms":0')]
+TIMEOUT = 60
+
+
+class Example:
+    def __init__(self, path, line, code, flags, needs):
+        self.path, self.line, self.code, self.flags, self.needs = path, line, code, flags, needs
+        self.output = None          # the expected text, or None without an output block
+        self.output_span = None     # (first, last) line index of the output block's fences
+        self.code_end = None        # line index of the sabf block's closing fence
+
+
+def closing(path, lines, i, ticks):
+    """The line index of the fence that closes the block opened at lines[i] with ticks."""
+    for end in range(i + 1, len(lines)):
+        if re.match(r"^%s`*\s*$" % ticks, lines[end]):
+            return end
+    raise SystemExit("%s:%d: a code block that isn't closed" % (path, i + 1))
+
+
+def parse(path, lines):
+    """The examples in one Markdown file."""
+    examples, directives, i = [], {}, 0
+    while i < len(lines):
+        m = DIRECTIVE.match(lines[i])
+        if m:
+            directives[m.group(1)] = m.group(2)
+            i += 1
+            continue
+        m = FENCE.match(lines[i])
+        if not m:
+            if lines[i].strip():
+                directives = {}     # a directive belongs to the block right after it
+            i += 1
+            continue
+        end = closing(path, lines, i, m.group(1))
+        if m.group(2) == "sabf":
+            needs = [n.strip() for n in directives.get("needs", "").split(",") if n.strip()]
+            ex = Example(path, i + 1, "".join(lines[i + 1:end]), directives.get("flags", ""), needs)
+            ex.code_end = end
+            j = end + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            o = FENCE.match(lines[j]) if j < len(lines) else None
+            if o and o.group(2) == "output":
+                k = closing(path, lines, j, o.group(1))
+                ex.output, ex.output_span = "".join(lines[j + 1:k]), (j, k)
+                end = k
+            examples.append(ex)
+        elif m.group(2) == "output":
+            raise SystemExit("%s:%d: an output block with no sabf block before it" % (path, i + 1))
+        directives = {}
+        i = end + 1
+    return examples
+
+
+def skip_reason(ex, core):
+    for need in ex.needs:
+        if need not in ("full", "core", "netns", "root", "systemd", "python3"):
+            raise SystemExit("%s:%d: unknown need %r" % (ex.path, ex.line, need))
+    for need in ex.needs:
+        if need == "full" and core:
+            return "not in a MODULES=core build"
+        if need == "core" and not core:
+            return "only in a MODULES=core build"
+        if need == "netns" and not os.environ.get("DOCTEST_NETNS"):
+            return "needs a network namespace and nft"
+        if need == "root" and not os.environ.get("DOCTEST_ROOT"):
+            return "needs root or sudo -n"
+        if need == "systemd" and os.environ.get("SABF_TEST_SYSTEMD") != "1":
+            return "needs SABF_TEST_SYSTEMD=1"
+        if need == "python3" and not shutil.which("python3"):
+            return "needs python3"
+    return None
+
+
+def run(ex, sabf, env):
+    """What the example printed, in the expected-file format."""
+    wrap = []
+    if "netns" in ex.needs:
+        wrap = shlex.split(os.environ["DOCTEST_NETNS"])
+    if "root" in ex.needs:
+        wrap = shlex.split(os.environ["DOCTEST_ROOT"])
+    with tempfile.TemporaryDirectory(prefix="sabf-doc.", ignore_cleanup_errors=True) as d:
+        script = os.path.join(d, "example.sab")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(ex.code)
+        try:
+            r = subprocess.run(wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"], cwd=d, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return "[timed out after %d s]\n" % TIMEOUT
+    text = r.stdout.decode("utf-8", "replace")
+    if r.stderr:
+        err = r.stderr.decode("utf-8", "replace")
+        for pattern, replacement in AUDIT_MASKS:
+            err = pattern.sub(replacement, err)
+        text += "[stderr]\n" + err
+    if r.returncode:
+        text += "[exit %d]\n" % (r.returncode if r.returncode > 0 else 128 - r.returncode)
+    return text
+
+
+def line_matches(want, got):
+    if "..." not in want:
+        return want == got
+    return re.fullmatch(".*".join(re.escape(part) for part in want.split("...")), got, re.S) is not None
+
+
+def matches(want, got):
+    """Whether the output got fits want, where "..." matches text within a line and a "..." line any lines."""
+    w, g = want.splitlines(), got.splitlines()   # a missing last newline can't be shown in a block: not compared
+    memo = {}
+
+    def at(i, j):
+        if (i, j) not in memo:
+            if i == len(w):
+                memo[i, j] = j == len(g)
+            elif w[i] == "...":
+                memo[i, j] = any(at(i + 1, k) for k in range(j, len(g) + 1))
+            else:
+                memo[i, j] = j < len(g) and line_matches(w[i], g[j]) and at(i + 1, j + 1)
+        return memo[i, j]
+    return at(0, 0)
+
+
+def main():
+    argv = sys.argv[1:]
+    update = argv[:1] == ["--update"]
+    if update:
+        argv = argv[1:]
+    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    files = argv or sorted(glob.glob("docs/**/*.md", recursive=True))
+    sabf = os.path.abspath("sabf")
+    core = "(core)" in subprocess.run([sabf, "--version"], capture_output=True, text=True).stdout
+    env = dict(os.environ, TZ="Europe/Berlin", TZDIR=os.path.abspath("test/zoneinfo"))
+    env.pop("SABF_PATH", None)
+
+    passed = failed = skipped = updated = 0
+    for path in files:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        examples = parse(path, lines)
+        rewrites = []
+        for ex in examples:
+            where = "%s:%d" % (path, ex.line)
+            reason = skip_reason(ex, core)
+            if reason:
+                skipped += 1
+                print("skip  %s (%s)" % (where, reason))
+                continue
+            got = run(ex, sabf, env)
+            want = ex.output or ""
+            if matches(want, got):
+                passed += 1
+                continue
+            if update and "..." not in want:
+                rewrites.append((ex, got))
+                updated += 1
+                print("updated %s" % where)
+                continue
+            failed += 1
+            print("FAIL  %s" % where)
+            for line in want.splitlines():
+                print("  - " + line)
+            for line in got.splitlines():
+                print("  + " + line)
+        for ex, got in reversed(rewrites):   # from the end, so earlier line numbers stay valid
+            block = ["```output\n"] + got.splitlines(keepends=True) + ["```\n"]
+            if ex.output_span:
+                first, last = ex.output_span
+                lines[first:last + 1] = block if got else []
+                if not got and first > 0 and not lines[first - 1].strip():
+                    del lines[first - 1]
+            elif got:
+                lines[ex.code_end + 1:ex.code_end + 1] = ["\n"] + block
+        if rewrites:
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+
+    summary = "examples: %d passed, %d failed" % (passed, failed)
+    if skipped:
+        summary += ", %d skipped" % skipped
+    if updated:
+        summary += ", %d updated" % updated
+    print(summary)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
