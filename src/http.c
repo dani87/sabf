@@ -874,7 +874,7 @@ static void SABF_NORETURN io_failed(Req *r, int code) {
         case MBEDTLS_ERR_SSL_CONN_EOF: what = "the server closed the connection"; break;
         case MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE: what = alert_text(r, other, sizeof(other)); break;
         case MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE: what = "no TLS version or cipher in common with the server"; break;
-        case MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION: what = "the server only speaks TLS older than 1.2"; break;
+        case MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION: what = "the server didn't answer with TLS 1.2 or 1.3"; break;
         case MBEDTLS_ERR_SSL_INVALID_RECORD:
         case MBEDTLS_ERR_SSL_DECODE_ERROR:
         case MBEDTLS_ERR_SSL_UNSUPPORTED_EXTENSION: what = "the server didn't answer with TLS"; break;
