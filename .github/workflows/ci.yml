@@ -29,7 +29,9 @@ jobs:
       matrix:
         cc: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
       # Every built-in function, method, constant and error kind must be used by some test
@@ -56,25 +58,31 @@ jobs:
       ASAN_OPTIONS: abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build & test
         run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
+  # Both Alpine jobs run in the image release.yml builds releases in, pinned by digest; tools/check_deps.py (weekly, in
+  # fuzz.yml) says when Alpine has a newer release, and then all three pins change together.
   static-musl:
     name: Static binary (Alpine/musl)
     runs-on: [self-hosted, sabf-x64]
-    container: alpine:3.20
+    container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     steps:
       - name: Install toolchain
         run: apk add --no-cache build-base bash file nftables python3
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build & test
         run: make test CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s"
       - name: Report binary
         run: |
           file sabf
           ls -l sabf
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sabf-linux-x86_64-static
           path: sabf
@@ -83,11 +91,13 @@ jobs:
   core:
     name: Core build (MODULES=core, Alpine/musl)
     runs-on: [self-hosted, sabf-x64]
-    container: alpine:3.20
+    container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     steps:
       - name: Install toolchain
         run: apk add --no-cache build-base bash file
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build & test (without fw, net's netlink functions, systemd, journal, http, serve)
         run: make test MODULES=core CFLAGS="-Wall -Wextra -Werror -std=c99 -O2" LDFLAGS="-static -s"
       - name: Report binary

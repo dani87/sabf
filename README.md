@@ -45,7 +45,7 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ## Install
 
-Each release has a static binary for Linux on x86_64 and aarch64 (about 900 KB, no dependencies), with a `SHA256SUMS` file:
+Each release has a static binary for Linux on x86_64 and aarch64 (about 1 MB, no dependencies), with a `SHA256SUMS` file:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
@@ -53,7 +53,9 @@ install -m 755 sabf-linux-x86_64 /usr/local/bin/sabf
 sabf --version
 ```
 
-To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary about half the size (about 465 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build.
+Each binary also comes with an SPDX SBOM and a GitHub build attestation, and can be rebuilt byte for byte from its tag: see [SECURITY.md](SECURITY.md), which also says what sabf's sandbox promises and how to report a vulnerability.
+
+To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary about half the size (about 550 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build.
 
 ---
 
