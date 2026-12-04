@@ -18,6 +18,9 @@
 #   <!-- flags: --sandbox --allow-read=. -->
 #   <!-- needs: full, netns -->
 #
+# A block of any language after <!-- file: NAME --> isn't run: it's written as NAME (a relative path) into the
+# directory of the next example, for modules, config files and templates that the example reads.
+#
 # needs: full, core, netns, root, systemd, python3; run_tests.sh passes how to run netns and root examples in
 # DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). With --update, the output block of each example that fails is
 # rewritten from what it printed now (added if missing), unless it holds "..." (fix those by hand); review the diff.
@@ -32,7 +35,7 @@ import sys
 import tempfile
 
 FENCE = re.compile(r"^(`{3,})([\w-]*)\s*$")   # a block ends at a line of at least as many backticks
-DIRECTIVE = re.compile(r"^<!--\s*(flags|needs):\s*(.*?)\s*-->\s*$")
+DIRECTIVE = re.compile(r"^<!--\s*(flags|needs|file):\s*(.*?)\s*-->\s*$")
 AUDIT_MASKS = [(re.compile(r'"time":"[^"]*"'), '"time":"T"'), (re.compile(r'"pid":[0-9]+'), '"pid":0'),
                (re.compile(r'"uid":[0-9]+'), '"uid":0'), (re.compile(r'"ms":[0-9.]+'), '"ms":0')]
 TIMEOUT = 60
@@ -44,6 +47,7 @@ class Example:
         self.output = None          # the expected text, or None without an output block
         self.output_span = None     # (first, last) line index of the output block's fences
         self.code_end = None        # line index of the sabf block's closing fence
+        self.files = []             # [name, text] of the file blocks before it, written next to the script
 
 
 def closing(path, lines, i, ticks):
@@ -56,7 +60,7 @@ def closing(path, lines, i, ticks):
 
 def parse(path, lines):
     """The examples in one Markdown file."""
-    examples, directives, i = [], {}, 0
+    examples, directives, files, i = [], {}, [], 0
     while i < len(lines):
         m = DIRECTIVE.match(lines[i])
         if m:
@@ -70,10 +74,17 @@ def parse(path, lines):
             i += 1
             continue
         end = closing(path, lines, i, m.group(1))
-        if m.group(2) == "sabf":
+        if "file" in directives:
+            name = directives["file"]
+            if not name or name.startswith("/") or ".." in name.split("/") or os.path.normpath(name) == "example.sab":
+                raise SystemExit("%s:%d: a file name must be a relative path in the example's directory" %
+                                 (path, i + 1))
+            files.append([name, "".join(lines[i + 1:end])])
+        elif m.group(2) == "sabf":
             needs = [n.strip() for n in directives.get("needs", "").split(",") if n.strip()]
             ex = Example(path, i + 1, "".join(lines[i + 1:end]), directives.get("flags", ""), needs)
             ex.code_end = end
+            ex.files, files = files, []
             j = end + 1
             while j < len(lines) and not lines[j].strip():
                 j += 1
@@ -87,6 +98,8 @@ def parse(path, lines):
             raise SystemExit("%s:%d: an output block with no sabf block before it" % (path, i + 1))
         directives = {}
         i = end + 1
+    if files:
+        raise SystemExit("%s: a file block with no example after it" % path)
     return examples
 
 
@@ -118,6 +131,10 @@ def run(ex, sabf, env):
     if "root" in ex.needs:
         wrap = shlex.split(os.environ["DOCTEST_ROOT"])
     with tempfile.TemporaryDirectory(prefix="sabf-doc.", ignore_cleanup_errors=True) as d:
+        for name, text in ex.files:
+            os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
         script = os.path.join(d, "example.sab")
         with open(script, "w", encoding="utf-8") as f:
             f.write(ex.code)
@@ -160,13 +177,20 @@ def matches(want, got):
     return at(0, 0)
 
 
+def shown(path):
+    """path relative to the repository if it's inside it, else absolute."""
+    rel = os.path.relpath(path)
+    return path if rel.startswith("..") else rel
+
+
 def main():
     argv = sys.argv[1:]
     update = argv[:1] == ["--update"]
     if update:
         argv = argv[1:]
+    argv = [os.path.abspath(a) for a in argv]          # before the chdir, so they stay right
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    files = argv or sorted(glob.glob("docs/**/*.md", recursive=True))
+    files = [shown(a) for a in argv] or sorted(glob.glob("docs/**/*.md", recursive=True))
     sabf = os.path.abspath("sabf")
     core = "(core)" in subprocess.run([sabf, "--version"], capture_output=True, text=True).stdout
     env = dict(os.environ, TZ="Europe/Berlin", TZDIR=os.path.abspath("test/zoneinfo"))
