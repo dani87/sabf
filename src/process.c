@@ -510,13 +510,33 @@ static bool make_pipe(int fds[2]) {
     return true;
 }
 
+// In a restricted run, the environment of a program a built-in starts itself (S-24): what sabf was started with,
+// for the names --allow-env gave the script, and nothing the script set: it didn't ask to run a program, so nothing
+// of its may configure one (LD_PRELOAD would run its own code there). As env_block().
+static Value started_env_block(SabfState *S, int *count) {
+    scratch_reset(S);
+    *count = 0;
+    for (char **e = environ; e && *e; ++e) {
+        const char *eq = strchr(*e, '=');
+        char name[256];
+        size_t len = eq ? (size_t)(eq - *e) : 0;
+        if (len == 0 || len >= sizeof(name)) continue;
+        memcpy(name, *e, len);
+        name[len] = '\0';
+        if (!guard_env_allowed(S, name)) continue;
+        scratch_append(S, *e, strlen(*e) + 1);
+        (*count)++;
+    }
+    return scratch_to_bytes(S, S->scratch_len);
+}
+
 // Starts program (a full path, found by the caller) for a built-in that reads its output itself (journal.c's
 // journalctl), without run()'s permission check, audit record or dry run: stdin from /dev/null, stdout and
-// stderr to pipes (*out and *err, close-on-exec, the caller's to close), env's variables, in its own process
-// group. Returns its pid, or -1 with errno set (from fork, or from exec in the child).
+// stderr to pipes (*out and *err, close-on-exec, the caller's to close), env's variables (in a restricted run
+// started_env_block()'s), in its own process group. Returns its pid, or -1 with errno set (from fork, or from exec in the child).
 int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line) {
     int base = S->sp, nenv;
-    push(S, env_block(S, make_nil(), &nenv, line));
+    push(S, S->guard.restricted ? started_env_block(S, &nenv) : env_block(S, make_nil(), &nenv, line));
     char **envp = malloc(sizeof(char *) * (size_t)(nenv + 1));
     if (!envp) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
     const char *e = AS_STRING(S->stack[base])->chars;
@@ -680,6 +700,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     if (allowed < 0)
         command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
                       "Command not found: \"%s\"", cmd);
+    guard_run_env(S, cmd, env_text, nenv, line);
     if (!is_truthy(opt[OPT_READONLY]) && dry_run_skip(S))
         return run_result(S, base, nargs, binary, used, make_int(0), false);
     audit_ahead(S);  // readonly=true: recorded before it runs all the same

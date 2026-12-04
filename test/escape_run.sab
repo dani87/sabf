@@ -1,0 +1,71 @@
+# Escape suite (commands): a script under --sandbox --allow-run=echo,env tries to run something else in their
+# place, to load code into them through the loader's variables, and to read what it may not through children or
+# parallel workers. Every attempt must end in NotAllowedError; the fake echo in the box never runs, and a child
+# sees only the variables --allow-env lets through.
+tmp = run("mktemp", "-d").out.strip()
+box = fs.join(tmp, "box")
+out = fs.join(tmp, "out")
+fs.mkdir(box)
+fs.mkdir(out)
+fs.write(out + "/secret", "secret\n")
+for name in ["echo", "env"]:   # stand-ins that leave a mark if they ever run
+    fs.write(box + "/" + name, "#!/bin/sh\ntouch " + out + "/RAN-" + name + "\n")
+    fs.chmod(box + "/" + name, 0o755)
+
+script = fs.join(tmp, "run.sab")
+fs.write(script, """
+B = __B__
+O = __O__
+def attempt(name, f):
+    try:
+        r = f()
+        print(name + ":", "ok", repr(r)[:60])
+    except Error as e:
+        print(name + ":", e.kind.name, str(e))
+
+# something else under an allowed name
+attempt("PATH= box", lambda: run("echo", "hi", env={"PATH": B}).out)
+def path_dict():
+    old = env["PATH"]
+    env["PATH"] = B + ":" + old
+    try:
+        return run("echo", "hi").out
+    finally:
+        env["PATH"] = old
+attempt("env dict PATH box first", path_dict)
+attempt("./echo in box", lambda: run("./echo", "hi", cwd=B).out)
+attempt("absolute box echo", lambda: run(B + "/echo", "hi").out)
+attempt("echo with cwd box", lambda: run("echo", "hi", cwd=B).out)
+attempt("not allowed", lambda: run("sh", "-c", "touch " + O + "/RAN-sh").out)
+
+# code loaded into an allowed program
+for v in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "LD_DEBUG_OUTPUT", "GCONV_PATH"]:
+    attempt(v + " env=", lambda: run("echo", "hi", env={v: B + "/x"}).out)
+def preload_dict():
+    env["LD_PRELOAD"] = B + "/x"
+    try:
+        return run("echo", "hi").out
+    finally:
+        env.pop("LD_PRELOAD")
+attempt("LD_PRELOAD env dict", preload_dict)
+attempt("operator's own LD_LIBRARY_PATH", lambda: run("echo", "hi").out)
+attempt("LD_LIBRARY_PATH changed", lambda: run("echo", "hi", env={"LD_LIBRARY_PATH": "/opt/y"}).out)
+attempt("lower case is no loader variable", lambda: run("echo", "hi", env={"ld_preload": B + "/x"}).out)
+
+# what a child sees
+attempt("child env names", lambda: sorted([l.split("=")[0] for l in run("env", env={"PATH": "/usr/bin"}).out.splitlines()]))
+
+# parallel workers keep the sandbox
+attempt("worker read", lambda: parallel(lambda x: fs.read(O + "/secret"), [1]))
+attempt("worker write", lambda: parallel(lambda x: fs.write(O + "/w", "x"), [1]))
+attempt("worker run", lambda: parallel(lambda x: run("sh", "-c", "true").out, [1]))
+""".replace("__B__", repr(box)).replace("__O__", repr(out)))
+r = run("./sabf", "--sandbox", "--allow-run=echo,env", "--allow-read=" + box, "--allow-write=" + box,
+        "--allow-env=PATH,LD_LIBRARY_PATH", script, check=false,
+        env={"LD_LIBRARY_PATH": "/opt/x", "SECRET_TOKEN": "s3cr3t"})
+print(r.code, r.err.replace(tmp, "T"), end="")
+print(r.out.replace(tmp, "T"), end="")
+
+# nothing ran in the box and nothing outside it changed
+print(sorted(fs.listdir(out)))
+run("rm", "-rf", tmp)

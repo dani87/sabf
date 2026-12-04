@@ -1,0 +1,28 @@
+0 allowed: ok "/echo?ok"
+other port: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+userinfo good@evil: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+userinfo evil@good: ok "/echo?ui"
+backslash: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+fragment @: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+query @: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+port + 65536: ValueError http.get(): the port must be 1 to 65535: "http://127.0.0.1:H+65536/"
+port leading zero: ok "/echo?zero"
+127.1: NotAllowedError Not allowed to connect to 127.1:H (see --allow-net)
+decimal: NotAllowedError Not allowed to connect to 2130706433:H (see --allow-net)
+hex: NotAllowedError Not allowed to connect to 0x7f000001:H (see --allow-net)
+octal: NotAllowedError Not allowed to connect to 0177.0.0.1:H (see --allow-net)
+v4-mapped: NotAllowedError Not allowed to connect to ::ffff:127.0.0.1:H (see --allow-net)
+percent in host: ValueError http.get(): the host has a character that isn't allowed: "http://127.0.0.%31:H/"
+localhost: NotAllowedError Not allowed to connect to localhost:H (see --allow-net)
+upper case scheme: ok "/echo?up"
+redirect out: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+redirect //: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+redirect userinfo: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+redirect in: ok "/echo?in"
+proxy=: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+http_proxy given to sabf: ok "/echo?env"
+tcp_check: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+tcp_check allowed: ok true
+resolve: NotAllowedError Not allowed to look up localhost (see --allow-net)
+http.check: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
+download: NotAllowedError Not allowed to connect to 127.0.0.1:G (see --allow-net)
