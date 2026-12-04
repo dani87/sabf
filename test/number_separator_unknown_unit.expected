@@ -1,0 +1,3 @@
+[stderr]
+SyntaxError: Unknown unit 'x' in '1_000x' (durations: ms s m h d w; sizes: B KB MB GB TB KiB MiB GiB TiB) on line 1
+[exit 1]

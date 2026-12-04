@@ -2907,6 +2907,13 @@ static Value native_repr(SabfState *S, int argc, Value *args, int line) {
     return make_string(S, S->scratch, S->scratch_len);
 }
 
+// type(x): the name of x's type, as error messages give it ("int", "string", "nil", "time")
+static Value native_type(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "type", argc, 1, 1, line);
+    const char *name = value_type_to_string(args[0].type);
+    return make_text(S, name, strlen(name), strlen(name));
+}
+
 // A number of seconds as it would be written: 2m, 90s, 1.5s, 500ms
 void format_duration(char *buf, size_t size, double s) {
     if (s == floor(s) && s >= 3600 && fmod(s, 3600) == 0) snprintf(buf, size, "%.0fh", s / 3600);
@@ -3142,6 +3149,7 @@ void define_builtins(SabfState *S) {
     static const char *const wait_params[] = {NULL, "timeout", "interval", "what"};
     define_builtin(S, "wait_for", native_wait_for, wait_params, 4, false);
     define_native(S, "repr", native_repr);
+    define_native(S, "type", native_type);
     define_process(S);
     define_parallel(S);
     define_fs(S);

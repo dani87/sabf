@@ -1,0 +1,14 @@
+# type(x): the name of x's type, the same names error messages use
+print(type(1), type(1.5), type(true), type(nil))            # int float bool nil
+print(type("s"), type(b"b"), type([1]), type({"a": 1}))     # string bytes list dict
+print(type(range(2)), type(print), type(lambda x: x))       # range function function
+print(type(ValueError), type(ValueError("x")), type(fs))    # error kind error namespace
+print(type(time.now()), type(re.compile("a")), type(re.search("a", "a")))  # time pattern match
+print(type(5MB), type(500ms))                               # int float
+def check(config):
+    if type(config) != "dict":
+        raise TypeError("config must be a dict, got " + type(config))
+    return "ok"
+print(check({}))                                            # ok
+type = "shadowed"                                           # a script can still use the name
+print(type)                                                 # shadowed

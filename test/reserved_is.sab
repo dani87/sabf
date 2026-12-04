@@ -1,0 +1,4 @@
+# `is` in the middle of an expression gets the reserved-word message, not "Expected end of line"
+x = 1
+if x is nil:
+    print(x)

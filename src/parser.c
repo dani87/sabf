@@ -74,6 +74,9 @@ static void describe(Token tok, char *buf, size_t size) {
 }
 
 static void SABF_NORETURN unexpected(Parser *P, const char *expected) {
+    if (P->current.type == TOK_RESERVED)  // `x is nil`: say why, not just where
+        sabf_raise(P->S, ERR_SYNTAX, P->current.line, "'%.*s' is not supported yet", P->current.length,
+                   P->current.start);
     char found[32];
     describe(P->current, found, sizeof(found));
     if (P->field && (P->current.type == TOK_NEWLINE || P->current.type == TOK_EOF))
@@ -452,11 +455,41 @@ static bool unit_number(const char *s, int len, int number_len, bool is_float, b
     return true;
 }
 
+static bool number_literal(const char *s, int len, bool negative, Value *out, char *err, size_t err_size);
+
+// 1_000_000, 0xffff_ffff, 1_000MB: as in Python, each _ sits between two digits, or right after 0x, 0o or
+// 0b. The number is read without them, and an error message shows it as written.
+static bool separated_number(const char *s, int len, bool negative, Value *out, char *err, size_t err_size) {
+    bool prefixed = len > 2 && s[0] == '0' && strchr("xXoObB", s[1]);
+    for (int i = 0; i < len; ++i) {
+        if (s[i] != '_') continue;
+        unsigned char before = i > 0 ? (unsigned char)s[i - 1] : 0, after = i + 1 < len ? (unsigned char)s[i + 1] : 0;
+        if (!(prefixed ? isxdigit(after) && (isxdigit(before) || i == 2) : isdigit(after) && isdigit(before)))
+            return NUMBER_ERROR("Invalid number '%.*s': '_' only goes between digits", len, s);
+    }
+    char small[128], *copy = len < (int)sizeof(small) ? small : malloc((size_t)len + 1);
+    if (!copy) return NUMBER_ERROR("%s", "");  // out of memory
+    int n = 0;
+    for (int i = 0; i < len; ++i)
+        if (s[i] != '_') copy[n++] = s[i];
+    copy[n] = 0;
+    bool ok = number_literal(copy, n, negative, out, err, err_size);
+    char *at = ok || !err[0] ? NULL : strstr(err, copy);
+    if (at) {  // "Unknown unit 'x' in '1000x'" -> "... in '1_000x'"
+        char rest[ERROR_MAX];
+        snprintf(rest, sizeof(rest), "%s", at + n);
+        snprintf(at, err_size - (size_t)(at - err), "%.*s%s", len, s, rest);
+    }
+    if (copy != small) free(copy);
+    return ok;
+}
+
 // The value of a number literal as the lexer scans it (digits, a point, an exponent, then any
 // letters as a unit), negated if `negative`, which is what lets -9223372036854775808 be written.
 // On failure, returns false with the message in err, which is empty if memory ran out.
 static bool number_literal(const char *s, int len, bool negative, Value *out, char *err, size_t err_size) {
     if (len == 0 || !isdigit((unsigned char)s[0])) return NUMBER_ERROR("Invalid number '%.*s'", len, s);
+    if (memchr(s, '_', (size_t)len)) return separated_number(s, len, negative, out, err, err_size);
     bool prefixed = len > 1 && s[0] == '0' && strchr("xXoObB", s[1]) && !(len == 2 && s[1] == 'B');  // 0B: zero bytes
     if (!prefixed) {  // where the digits end and a unit may start
         int n = 0;

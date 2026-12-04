@@ -1,0 +1,6 @@
+<run sh -c 'exit 3' 'it'\''s a test': exit 3>
+[false]
+<run true: exit 0>
+<run sh -c 'kill -9 $$': signal 9>
+<namespace run>
+<namespace run>

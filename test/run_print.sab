@@ -1,0 +1,10 @@
+# A run() result prints as the command, shell-quoted as in a CommandError, and how it ended
+r = run("sh", "-c", "exit 3", "it's a test", check=false)
+print(r)            # <run sh -c 'exit 3' 'it'\''s a test': exit 3>
+print([r.ok])       # [false]
+print(run("true"))  # <run true: exit 0>
+print(run("sh", "-c", "kill -9 $$", check=false))  # <run sh -c 'kill -9 $$': signal 9>
+r.cmd.append(5)     # no longer a command: shown as the namespace
+print(r)            # <namespace run>
+r.cmd.clear()
+print(r)            # <namespace run>
