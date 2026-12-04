@@ -24,6 +24,11 @@ print(r.status, r.ok, r.headers["content-type"], r.url == base + "/echo?a=1", r)
 e = r.json()
 print(e["method"], e["path"], e["headers"]["host"] == "127.0.0.1:" + str(ports["http"]), e["headers"]["user-agent"], e["headers"]["accept-encoding"], e["headers"]["connection"])  # GET /echo?a=1 true sabf identity close
 print(repr(r.body[:9]), repr(r.text[:9]))  # b"{\"body\": " "{\"body\": "
+def json_of(x):
+    return x.json()            # one call site: a response, then a namespace without json, then a response again
+print(json_of(r)["method"])  # GET
+show(lambda: json_of(fs))  # AttributeError: fs has no member 'json'
+print(json_of(r)["path"])  # /echo?a=1
 
 # params, headers, json and data bodies
 e = http.get(base + "/echo?x=1", params={"q": "a b&c", "n": [1, 2.5, true], "skip": nil, "ü": "é"}).json()

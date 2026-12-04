@@ -183,6 +183,7 @@ typedef struct {
     sigset_t old_mask;
     int   sfd;               // catch_signals(): a signalfd for `caught`, blocked while the command runs, or -1
     sigset_t caught;
+    int   pidfd;             // while native_run() waits: readable once the child has exited, or -1
 } Child;
 
 static void close_fd(int *fd) {
@@ -299,6 +300,7 @@ static void abandon_with(Child *c, int sig) {
     if (c->pid > 0) stop_child(c, sig);
     close_fd(&c->out);
     close_fd(&c->err);
+    close_fd(&c->pidfd);
     release_signals(c);
 }
 
@@ -697,7 +699,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     // From here on, nothing raises until abandon() has cleaned up.
     Child c;
     memset(&c, 0, sizeof(c));
-    c.in = c.out = c.err = -1;
+    c.in = c.out = c.err = c.pidfd = -1;
     c.group = !stream;
     catch_signals(&c);
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
@@ -784,24 +786,34 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     restore_sigpipe(&c);
 
     // Wait for the child to exit (it may outlive its pipes, or have none with stream=true), watching the signalfd.
+    // It usually hasn't quite exited when its pipes close, and SIGCHLD doesn't wake the poll(), so it watches a pidfd
+    // too. Without one (Linux 5.2 and older, or a seccomp filter that refuses it), it polls with a growing pause.
     int status = 0;
+    bool nohang = deadline != 0 || c.sfd >= 0;
+#ifdef SYS_pidfd_open
+    if (nohang) c.pidfd = (int)syscall(SYS_pidfd_open, c.pid, 0);  // close-on-exec
+#endif
     for (double pause = 0.001;;) {
-        pid_t r = waitpid(c.pid, &status, deadline != 0 || c.sfd >= 0 ? WNOHANG : 0);
+        pid_t r = waitpid(c.pid, &status, nohang ? WNOHANG : 0);
         if (r == c.pid) break;
         if (r < 0 && errno != EINTR) {
             int saved_errno = errno;
             c.pid = 0;  // nothing to wait for or stop
+            close_fd(&c.pidfd);
             release_signals(&c);
             command_error(S, base, nargs, binary, used, make_nil(), ERR_COMMAND, line,
                           "Can't get the exit status of \"%s\": %s", cmd, strerror(saved_errno));
         }
         if (r == 0) {
             if (deadline != 0 && now() >= deadline) timed_out(S, &c, base, nargs, binary, used, cmd, seconds, line);
-            struct pollfd p = {c.sfd, POLLIN, 0};  // with no signalfd (-1), poll() only sleeps
-            if (poll(&p, 1, (int)(pause * 1000) + 1) > 0) on_signal(S, &c, &held, line);
+            // poll() skips a -1, and with neither fd only sleeps
+            struct pollfd p[2] = {{c.sfd, POLLIN, 0}, {c.pidfd, POLLIN, 0}};
+            int ms = c.pidfd >= 0 ? wait_ms(deadline) : (int)(pause * 1000) + 1;
+            if (poll(p, 2, ms) > 0 && p[0].revents) on_signal(S, &c, &held, line);
             if (pause < 0.05) pause *= 2;
         }
     }
+    close_fd(&c.pidfd);
     c.pid = 0;
     if (WIFSIGNALED(status) && WTERMSIG(status) < 32 && (held >> WTERMSIG(status) & 1))
         die_of(S, &c, WTERMSIG(status), line);

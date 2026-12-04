@@ -80,3 +80,31 @@ try:
 except AttributeError as e:
     print(e)                                # fs has no member 'nope'
 print(fs.basename(side("/a/b")))            # argument /a/b, then b
+
+# Types without a method table (int, Pattern, Match, ...) call by name; the site remembers only that the type has
+# the method, so the check before the arguments isn't made again, and a new type at the site is checked again
+def find(x, s):
+    return x.search(side(s))   # a Pattern, again and again, then a Match and a string, which have no search()
+for p in [re.compile("b+"), re.compile("c"), re.compile("b+")]:
+    m = find(p, "abbc")
+    print(m.group() if m else m)  # argument abbc, then bb / c / bb
+for v in [re.search("b", "abc"), "abc"]:
+    try:
+        find(v, "x")
+    except AttributeError as e:
+        print(e)  # Unknown match method 'search' / Unknown string method 'search', and no argument runs
+def to_b(x):
+    return x.to_bytes(side(1), "big")  # int, then bool (an int), then a float
+for v in [1, true, 2]:
+    print(to_b(v))  # argument 1, then b"\x01" / argument 1, then b"\x01" / argument 1, then b"\x02"
+try:
+    to_b(1.5)
+except AttributeError as e:
+    print(e)  # Unknown method 'to_bytes' for type float, and no argument runs
+def group_of(m):
+    return m.group(1)          # Matches of two patterns at one site, and a Match that raises its own error
+print(group_of(re.search("(a)", "a")), group_of(re.search("x(y)", "xy")))  # a y
+try:
+    group_of(re.search("a", "a"))
+except IndexError as e:
+    print(e)  # no such group: 1
