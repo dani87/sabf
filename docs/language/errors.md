@@ -87,15 +87,15 @@ Some errors carry more. A CommandError from `run()` has `e.code`, `e.out` and `e
 
 ```sabf
 try:
-    run("ls", "/no/such/dir")
+    run("sh", "-c", "echo 'disk full' >&2; exit 3")
 except CommandError as e:
     print(e.kind.name, e.code, e.line)
     print(e.err.strip())
 ```
 
 ```output
-CommandError 2 2
-ls: cannot access '/no/such/dir': No such file or directory
+CommandError 3 2
+disk full
 ```
 
 ## raise
