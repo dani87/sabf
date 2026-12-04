@@ -1,0 +1,20 @@
+0 PATH= box: NotAllowedError Not allowed to run "echo" (see --allow-run)
+env dict PATH box first: NotAllowedError Not allowed to run "echo" (see --allow-run)
+./echo in box: NotAllowedError Not allowed to run "./echo" (see --allow-run)
+absolute box echo: NotAllowedError Not allowed to run "T/box/echo" (see --allow-run)
+echo with cwd box: ok "hi\n"
+not allowed: NotAllowedError Not allowed to run "sh" (see --allow-run)
+LD_PRELOAD env=: NotAllowedError Not allowed to run "echo hi" with LD_PRELOAD set (see --allow-run)
+LD_AUDIT env=: NotAllowedError Not allowed to run "echo hi" with LD_AUDIT set (see --allow-run)
+LD_LIBRARY_PATH env=: NotAllowedError Not allowed to run "echo hi" with LD_LIBRARY_PATH set (see --allow-run)
+LD_DEBUG_OUTPUT env=: NotAllowedError Not allowed to run "echo hi" with LD_DEBUG_OUTPUT set (see --allow-run)
+GCONV_PATH env=: NotAllowedError Not allowed to run "echo hi" with GCONV_PATH set (see --allow-run)
+LD_PRELOAD env dict: NotAllowedError Not allowed to run "echo hi" with LD_PRELOAD set (see --allow-run)
+operator's own LD_LIBRARY_PATH: ok "hi\n"
+LD_LIBRARY_PATH changed: NotAllowedError Not allowed to run "echo hi" with LD_LIBRARY_PATH set (see --allow-run)
+lower case is no loader variable: ok "hi\n"
+child env names: ok ["LD_LIBRARY_PATH", "PATH"]
+worker read: NotAllowedError Not allowed to read T/out/secret (see --allow-read)
+worker write: NotAllowedError Not allowed to write T/out/w (see --allow-write)
+worker run: NotAllowedError Not allowed to run "sh" (see --allow-run)
+["secret"]

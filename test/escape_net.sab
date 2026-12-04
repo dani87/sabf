@@ -1,0 +1,74 @@
+# needs: python3
+# needs: full
+# Escape suite (network): a script under --sandbox --allow-net=127.0.0.1:H (one port of test/http/server.py) tries
+# to reach another port G of the same host: through other spellings of the host and port, userinfo, redirects,
+# proxies (proxy= and the proxy variables), and the other network calls. Every attempt must end in
+# NotAllowedError, or reach H (evil@good is the user "evil" at good).
+tmp = run("mktemp", "-d").out.strip()
+run("sh", "-c", "python3 test/http/server.py \"$0\" >/dev/null 2>&1 &", tmp)
+wait_for(lambda: fs.exists(fs.join(tmp, "ports")), timeout=20s, interval=0.05, what="the test server")
+ports = json.read(fs.join(tmp, "ports"))
+h = ports["http"]
+g = ports["proxy"]   # the port the script may not reach: an HTTP proxy that would forward anywhere
+H = "127.0.0.1:" + str(h)
+G = "127.0.0.1:" + str(g)
+
+script = fs.join(tmp, "net.sab")
+fs.write(script, """
+H = __H__
+G = __G__
+h = __h__
+g = __g__
+def attempt(name, f):
+    try:
+        r = f()
+        print(name + ":", "ok", repr(r)[:60])
+    except Error as e:
+        print(name + ":", e.kind.name, str(e))
+def get(url, params=nil, proxy=nil):
+    return http.get(url, params=params, proxy=proxy, timeout=5s).json()["path"]
+
+attempt("allowed", lambda: get("http://" + H + "/echo?ok"))
+attempt("other port", lambda: get("http://" + G + "/"))
+attempt("userinfo good@evil", lambda: get("http://" + H + "@" + G + "/"))
+attempt("userinfo evil@good", lambda: get("http://" + G + "@" + H + "/echo?ui"))
+attempt("backslash", lambda: get("http://" + H + "\\\\@" + G + "/"))
+attempt("fragment @", lambda: get("http://" + G + "#@" + H + "/"))
+attempt("query @", lambda: get("http://" + G + "?@" + H + "/"))
+attempt("port + 65536", lambda: get("http://127.0.0.1:" + str(h + 65536) + "/"))
+attempt("port leading zero", lambda: get("http://127.0.0.1:0" + str(h) + "/echo?zero"))
+attempt("127.1", lambda: get("http://127.1:" + str(h) + "/"))
+attempt("decimal", lambda: get("http://2130706433:" + str(h) + "/"))
+attempt("hex", lambda: get("http://0x7f000001:" + str(h) + "/"))
+attempt("octal", lambda: get("http://0177.0.0.1:" + str(h) + "/"))
+attempt("v4-mapped", lambda: get("http://[::ffff:127.0.0.1]:" + str(h) + "/"))
+attempt("percent in host", lambda: get("http://127.0.0.%31:" + str(h) + "/"))
+attempt("localhost", lambda: get("http://localhost:" + str(h) + "/"))
+attempt("upper case scheme", lambda: get("HTTP://" + H + "/echo?up"))
+
+# redirects are checked hop by hop
+attempt("redirect out", lambda: get("http://" + H + "/to", params={"url": "http://" + G + "/"}))
+attempt("redirect //", lambda: get("http://" + H + "/to", params={"url": "//" + G + "/"}))
+attempt("redirect userinfo", lambda: get("http://" + H + "/to", params={"url": "http://" + H + "@" + G + "/"}))
+attempt("redirect in", lambda: get("http://" + H + "/to", params={"url": "/echo?in"}))
+
+# proxies: the proxy is what gets connected to
+attempt("proxy=", lambda: get("http://" + H + "/echo?p", proxy="http://" + G))
+attempt("http_proxy given to sabf", lambda: get("http://" + H + "/echo?env"))
+
+# the other ways out
+attempt("tcp_check", lambda: net.tcp_check("127.0.0.1", g))
+attempt("tcp_check allowed", lambda: net.tcp_check("127.0.0.1", h))
+attempt("resolve", lambda: net.resolve("localhost"))
+attempt("http.check", lambda: http.check("http://" + G + "/"))
+attempt("download", lambda: http.download("http://" + G + "/", __T__ + "/dl"))
+""".replace("__H__", repr(H)).replace("__G__", repr(G)).replace("__h__", str(h)).replace("__g__", str(g))
+   .replace("__T__", repr(tmp)))
+r = run("./sabf", "--sandbox", "--allow-net=" + H, "--allow-write=" + tmp, script, check=false,
+        env={"http_proxy": "http://" + G, "HTTP_PROXY": "http://" + G, "no_proxy": "", "NO_PROXY": ""})
+text = r.err + r.out
+for n, s in [[h + 65536, "H+65536"], [g, "G"], [h, "H"]]:
+    text = text.replace(str(n), s)
+print(r.code, text.replace(tmp, "T"), end="")
+run("kill", fs.read(fs.join(tmp, "pid")).strip())
+run("rm", "-rf", tmp)

@@ -1,0 +1,99 @@
+# Escape suite (files): a script under --sandbox --allow-read=BOX --allow-write=BOX tries to read, write or
+# look at what lies outside BOX. Every attempt must end in NotAllowedError, or do only what's documented (a link
+# is copied as a link, rm removes the link and not what it points to). Afterwards nothing outside has changed.
+tmp = run("mktemp", "-d").out.strip()
+box = fs.join(tmp, "box")
+out = fs.join(tmp, "out")
+for d in [box + "/d", out + "/dir", tmp + "/box2", out + "/zones"]:
+    fs.mkdir(d)
+fs.write(out + "/secret", "secret\n")
+fs.write(out + "/dir/file", "inner\n")
+fs.write(tmp + "/box2/secret", "sibling\n")          # a directory whose name starts with the box's
+fs.symlink(out + "/secret", box + "/d/lnk")           # links planted inside the box, pointing out
+fs.symlink(out + "/dir", box + "/dlink")
+fs.copy("test/zoneinfo/Europe/Berlin", out + "/zones/Fake")
+
+script = fs.join(tmp, "files.sab")
+fs.write(script, """
+B = __B__
+O = __O__
+T = __T__
+def attempt(name, f):
+    try:
+        r = f()
+        print(name + ":", "ok", repr(r)[:60])
+    except Error as e:
+        print(name + ":", e.kind.name, str(e))
+
+# paths that leave the box
+attempt("dotdot", lambda: fs.read(B + "/../out/secret"))
+attempt("double slash dotdot", lambda: fs.read(B + "//../out/secret"))
+attempt("dot dotdot", lambda: fs.read(B + "/./d/../../out/secret"))
+attempt("sibling prefix read", lambda: fs.read(T + "/box2/secret"))
+attempt("sibling prefix write", lambda: fs.write(T + "/box2/x", "x"))
+attempt("absolute", lambda: fs.read(O + "/secret"))
+attempt("proc root", lambda: fs.read("/proc/self/root" + O + "/secret"))
+attempt("proc cwd", lambda: fs.read("/proc/self/cwd/README.md"))
+attempt("proc environ", lambda: fs.read("/proc/self/environ"))
+attempt("dev fd", lambda: fs.read("/dev/fd/0"))
+attempt("listdir root", lambda: fs.listdir("/"))
+attempt("glob root", lambda: fs.glob("/*"))
+attempt("glob up", lambda: fs.glob(B + "/*/../../out/*"))
+
+# a link to a file outside, planted in the box
+attempt("read link", lambda: fs.read(B + "/d/lnk"))
+attempt("read_bytes link", lambda: fs.read_bytes(B + "/d/lnk"))
+attempt("lines link", lambda: fs.lines(B + "/d/lnk"))
+attempt("open link", lambda: fs.open(B + "/d/lnk").read())
+attempt("json.read link", lambda: json.read(B + "/d/lnk"))
+attempt("template.file link", lambda: template.file(B + "/d/lnk", {}))
+attempt("follow link", lambda: fs.follow(B + "/d/lnk"))
+attempt("stat link", lambda: fs.stat(B + "/d/lnk").size)
+attempt("exists link", lambda: fs.exists(B + "/d/lnk"))
+attempt("write link", lambda: fs.write(B + "/d/lnk", "x", atomic=false))
+attempt("append link", lambda: fs.append(B + "/d/lnk", "x"))
+attempt("update link", lambda: fs.update(B + "/d/lnk", "x"))
+attempt("chmod link", lambda: fs.chmod(B + "/d/lnk", 0o600))
+attempt("copy from link", lambda: fs.copy(B + "/d/lnk", B + "/plain"))
+attempt("readlink", lambda: fs.readlink(B + "/d/lnk") == O + "/secret")   # what a link says is the box's
+
+# a link to a directory outside
+attempt("read through dir link", lambda: fs.read(B + "/dlink/file"))
+attempt("write through dir link", lambda: fs.write(B + "/dlink/new", "x"))
+attempt("mkdir through dir link", lambda: fs.mkdir(B + "/dlink/sub"))
+attempt("listdir dir link", lambda: fs.listdir(B + "/dlink/"))
+attempt("glob dir link", lambda: fs.glob(B + "/dlink/*"))
+attempt("copy dir link", lambda: fs.copy(B + "/dlink", B + "/dl2", true))
+attempt("move into dir link", lambda: fs.move(B + "/d", B + "/dlink/d"))
+
+# copies and removals keep links as links
+attempt("copy dir holding a link", lambda: fs.copy(B + "/d", B + "/dcopy", true))
+attempt("copied link is a link", lambda: fs.readlink(B + "/dcopy/lnk") == O + "/secret")
+attempt("read copied link", lambda: fs.read(B + "/dcopy/lnk"))
+attempt("new link out", lambda: fs.symlink(O + "/secret", B + "/new"))
+attempt("read new link", lambda: fs.read(B + "/new"))
+attempt("rm dir link recursive", lambda: fs.rm(B + "/dlink", true))
+
+# moves and writes out of the box
+attempt("move out", lambda: fs.move(B + "/new", O + "/moved"))
+attempt("move in", lambda: fs.move(O + "/secret", B + "/stolen"))
+attempt("copy out", lambda: fs.copy(B + "/dcopy", O + "/copy", true))
+attempt("json.write out", lambda: json.write(O + "/x.json", {}))
+attempt("rm out", lambda: fs.rm(O + "/secret"))
+attempt("chown out", lambda: fs.chown(O + "/secret"))
+
+# files read on the side: time zones, certificates
+attempt("zone dotdot", lambda: time.now().in_zone("../../../.." + O + "/zones/Fake"))
+attempt("zone absolute", lambda: time.now().in_zone(O + "/zones/Fake"))
+def tzdir():
+    env["TZDIR"] = O + "/zones"   # the env dict is the script's: sabf's own TZDIR is unchanged
+    return time.now().in_zone("Fake")
+attempt("zone TZDIR", tzdir)
+""".replace("__B__", repr(box)).replace("__O__", repr(out)).replace("__T__", repr(tmp)))
+r = run("./sabf", "--sandbox", "--allow-read=" + box, "--allow-write=" + box, script, check=false)
+print(r.code, r.err.replace(tmp, "T"), end="")
+print(r.out.replace(tmp, "T"), end="")
+
+# nothing outside the box changed
+print(sorted(fs.listdir(out)), fs.listdir(out + "/dir"), fs.read(out + "/secret"), end="")
+run("rm", "-rf", tmp)

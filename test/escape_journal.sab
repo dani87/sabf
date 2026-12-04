@@ -1,0 +1,20 @@
+# Escape suite (journal): journalctl, which journal.read starts, gets the variables sabf was started with (those
+# --allow-env lets through), never what the script put into env, so the script can't steer the loader in it. Here
+# LD_DEBUG_OUTPUT would make glibc's loader write files into the box. Where there's no journalctl or no glibc
+# nothing could be written anyway.
+# needs: full
+tmp = run("mktemp", "-d").out.strip()
+script = fs.join(tmp, "journal.sab")
+fs.write(script, """
+env["LD_DEBUG"] = "files"
+env["LD_DEBUG_OUTPUT"] = __T__ + "/ld"
+try:
+    journal.read(lines=1)
+except Error:
+    pass   # no journalctl, or no access to the journal
+print(fs.glob(__T__ + "/ld*"))
+""".replace("__T__", repr(tmp)))
+r = run("./sabf", "--sandbox", "--allow-sys=journal", "--allow-read=" + tmp, "--allow-write=" + tmp, script,
+        check=false)
+print(r.code, (r.err + r.out).replace(tmp, "T"), end="")   # 0 []
+run("rm", "-rf", tmp)

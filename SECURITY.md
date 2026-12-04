@@ -28,7 +28,9 @@ unless they ask not to be named.
 ## What it doesn't promise
 
 - A command allowed with `--allow-run` can do anything it can do on its own. It's allowed by its path: whoever can
-  write along that path (a parent directory) decides which program runs there.
+  write along that path (a parent directory) decides which program runs there. With a list of commands, the script
+  can't set the loader's variables (`LD_*`, `GCONV_PATH`) for it, other than the values sabf was started with for
+  names `--allow-env` allows.
 - sabf limits memory (`sabf_set_memory_limit`), but not CPU time, processes, open files or bytes written; use
   cgroups, ulimit or systemd's resource settings for those.
 - `--allow-net` doesn't protect against DNS rebinding.

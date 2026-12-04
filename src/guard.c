@@ -458,6 +458,34 @@ bool guard_env_allowed(SabfState *S, const char *name) {
     return false;
 }
 
+// A variable that makes any dynamically linked program load code: the loaders' LD_* (LD_PRELOAD, LD_AUDIT,
+// LD_LIBRARY_PATH, ...) and glibc's GCONV_PATH (iconv modules)
+static bool loader_variable(const char *name, size_t len) {
+    return (len >= 3 && memcmp(name, "LD_", 3) == 0) || (len == 10 && memcmp(name, "GCONV_PATH", 10) == 0);
+}
+
+// S-24: run() with an --allow-run list refuses to give a command a loader variable, which would let the script run
+// its own code there (as Deno does), unless it's the value sabf was started with, for a name --allow-env gave
+// the script. env_text holds count "NAME=value" strings.
+void guard_run_env(SabfState *S, const char *cmd, const char *env_text, int count, int line) {
+    Guard *G = &S->guard;
+    if (!G->restricted || G->all[GUARD_RUN]) return;
+    for (int i = 0; i < count; ++i, env_text += strlen(env_text) + 1) {
+        const char *eq = strchr(env_text, '=');
+        size_t len = (size_t)(eq - env_text);
+        if (!loader_variable(env_text, len)) continue;
+        char name[256];
+        if (len < sizeof(name)) {
+            memcpy(name, env_text, len);
+            name[len] = '\0';
+            const char *given = getenv(name);
+            if (given && strcmp(given, eq + 1) == 0 && guard_env_allowed(S, name)) continue;
+        }
+        sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to run \"%s\" with %.*s set (see --allow-run)", cmd,
+                   (int)(len < 100 ? len : 100), env_text);
+    }
+}
+
 void guard_sys(SabfState *S, const char *item, const char *what, int line) {
     if (guard_sys_allowed(S, item)) return;
     sabf_raise(S, ERR_NOT_ALLOWED, line, "Not allowed to %s (see --allow-sys=%s)", what, item);
