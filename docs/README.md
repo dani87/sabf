@@ -18,6 +18,19 @@ db1    database
 The pages are being written one area at a time. The [README](../README.md) gives an overview of every feature, and
 [SECURITY.md](../SECURITY.md) says what the sandbox promises.
 
+## The language
+
+- [Basics](language/basics.md): running a script, the layout of a file, what's built in
+- [Values](language/values.md): the types, truth, equality, copies, conversions
+- [Numbers](language/numbers.md): ints, floats, units, overflow
+- [Strings](language/strings.md): literals, escapes, f-strings, bytes
+- [Operators](language/operators.md): precedence, `and`/`or`, comparisons, assignment
+- [Control flow](language/control-flow.md): `if`, loops, comprehensions, unpacking, `del`
+- [Functions](language/functions.md): `def`, defaults, `lambda`, scope, recursion
+- [Errors](language/errors.md): `try`, `raise`, the error kinds, `sys.exit`
+- [Modules](language/modules.md): `import`, where modules are found, `__name__`
+- [Coming from Python](language/python.md): what's different, and why
+
 ## How the examples are checked
 
 Every example in these pages runs in `make test` (`tools/doctest.py`), and its output must match the block that
@@ -46,6 +59,16 @@ the example needs, as the first lines of a test do:
 
 Needs are `full` (not in a `MODULES=core` build), `core`, `netns`, `root`, `systemd` and `python3`. An example
 whose needs aren't met is skipped, the same way as a test.
+
+A block after `<!-- file: NAME -->`, in any language, isn't run. It's saved as `NAME`, a relative path, in the
+directory of the next example, for the modules, config files and templates that example reads:
+
+````markdown
+<!-- file: lib/checks.sab -->
+```sabf
+limit = 90
+```
+````
 
 `python3 -I tools/doctest.py --update` rewrites the output block of every failing example from what it prints now,
 or adds a missing block. It leaves blocks that hold `...` alone. Review the diff afterwards.
