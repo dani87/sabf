@@ -15,11 +15,13 @@
 # Tests of fw, net's netlink functions, systemd, journal, http and serve have "# needs: full": a `make
 # MODULES=core` build leaves those out. Tests with "# needs: core" run only in such a build.
 #
+# Then the examples in docs/ run through tools/doctest.py (python3), with the same wrappers for netns and root.
+#
 # Progress: in a log (CI) one line per test with its time, on a terminal one line rewritten in place; skipped
 # tests say why, failures show the diff, and the summary names the five slowest tests.
 #
 #   ./run_tests.sh            run all tests
-#   ./run_tests.sh --update   rewrite every .expected file from the current output (review the diff!)
+#   ./run_tests.sh --update   rewrite every .expected file and failing example output (review the diff!)
 
 cd "$(dirname "$0")" || exit 1
 
@@ -141,6 +143,16 @@ done
 
 slowest=$(printf '%s' "$times" | sort -rn | head -5 | while read -r ms name; do printf '%s %s, ' "$name" "$(seconds "$ms")"; done)
 [ -n "$slowest" ] && echo "slowest: ${slowest%, }"
+
+# The examples in docs/
+docs=0
+if [ -d docs ]; then
+  if ! command -v python3 >/dev/null; then echo "examples in docs/: skipped (needs python3)"
+  elif [ $update -eq 1 ]; then DOCTEST_NETNS=$netns DOCTEST_ROOT=$asroot python3 -I tools/doctest.py --update
+  else DOCTEST_NETNS=$netns DOCTEST_ROOT=$asroot python3 -I tools/doctest.py || docs=1
+  fi
+fi
+
 if [ $update -eq 1 ]; then
   echo "Updated expected output for test/*.sab"
   exit 0
@@ -149,4 +161,4 @@ fi
 summary="$pass passed, $fail failed"
 [ $skip -gt 0 ] && summary="$summary, $skip skipped"
 echo "$summary"
-[ $fail -eq 0 ]
+[ $fail -eq 0 ] && [ $docs -eq 0 ]

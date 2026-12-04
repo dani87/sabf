@@ -6,11 +6,17 @@
 # ./inventory lists (make inventory), and each keyword parameter of a function or method.
 #
 #   python3 -I tools/inventory.py [--keywords] [--inventory FILE] [TEST_DIR]
+#   python3 -I tools/inventory.py --docs [--inventory FILE] [DOCS_DIR]
 #
 # A function counts as used when a test calls it (name(...), or ns.member anywhere, or a name brought in with
 # `from ns import`). Methods are matched by name only (.name(...)), since the type of the object isn't known here.
 # Prints what isn't used and exits 1 if anything is. With --keywords it also lists each parameter that no call
 # reaches: passed as kw=..., or (for a function that takes positional arguments) by enough positional ones.
+#
+# With --docs it checks docs/ instead: each function, method and value needs a heading of its own ("### fs.write",
+# "### str.split", "### sys.args"), and each error kind must be named somewhere (`KeyError`). The first call of it in
+# backticks under its heading is its signature (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`):
+# it must show every keyword parameter the code takes, as name=, and no other.
 
 import os
 import re
@@ -54,16 +60,75 @@ def positional_count(args):
     return sum(1 for a in parts if a and not re.match(r"\w+\s*=(?!=)", a) and not a.startswith("*"))
 
 
+def check_docs(lines, docs_dir):
+    """What docs_dir leaves out or gets wrong; prints it and returns 1 if there is anything."""
+    sections, texts = {}, []
+    for root, _, files in os.walk(docs_dir):
+        for f in sorted(files):
+            if not f.endswith(".md"):
+                continue
+            path = os.path.join(root, f)
+            text = open(path, encoding="utf-8").read()
+            texts.append(text)
+            for m in re.finditer(r"^### +`?([\w.]+)`?[^\n]*\n(.*?)(?=^#{1,3} |\Z)", text, re.M | re.S):
+                sections.setdefault(m.group(1), []).append((path, m.group(2)))
+    problems, counts = [], {}
+    for line in lines:
+        kind, name, params = (line.split("\t") + ["", ""])[:3]
+        if kind == "namespace":
+            continue
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind == "kind":
+            if not any("`%s`" % name in t for t in texts):
+                problems.append("not named: kind %s" % name)
+            continue
+        if name not in sections:
+            problems.append("no heading: %s %s" % (kind, name))
+            continue
+        if len(sections[name]) > 1:
+            problems.append("two headings: %s %s (%s)" % (kind, name, ", ".join(p for p, _ in sections[name])))
+        if kind == "value":
+            continue
+        if kind == "method":
+            call = r"\.%s\(" % re.escape(name.split(".", 1)[1])
+        else:
+            call = r"(?<![\w.])%s\(" % re.escape(name)
+        sig = None
+        for code in re.findall(r"`([^`\n]+)`", sections[name][0][1]):
+            m = re.search(call, code)
+            if m:
+                sig = code[m.end():]
+                break
+        if sig is None:
+            problems.append("no signature: %s %s" % (kind, name))
+            continue
+        want = {p for p in params.split() if p not in ("*", "-", "?")}
+        shown = set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", sig))
+        for p in sorted(want - shown):
+            problems.append("signature lacks %s=: %s %s" % (p, kind, name))
+        for p in sorted(shown - want):
+            problems.append("signature has %s=, which the code doesn't take: %s %s" % (p, kind, name))
+    for p in problems:
+        print(p)
+    print("docs: %s; %d problems" % (", ".join("%d %ss" % (n, k) for k, n in sorted(counts.items())), len(problems)))
+    return 1 if problems else 0
+
+
 def main():
     argv, inventory = sys.argv[1:], None
+    docs = argv[:1] == ["--docs"]
+    if docs:
+        argv = argv[1:]
     keywords = argv[:1] == ["--keywords"]
     if keywords:
         argv = argv[1:]
     if argv[:1] == ["--inventory"]:
         inventory, argv = argv[1], argv[2:]
-    test_dir = argv[0] if argv else "test"
+    test_dir = argv[0] if argv else "docs" if docs else "test"
     lines = (open(inventory).read() if inventory else
              subprocess.run(["./inventory"], capture_output=True, text=True, check=True).stdout).splitlines()
+    if docs:
+        return check_docs(lines, test_dir)
 
     texts = []
     for root, _, files in os.walk(test_dir):
