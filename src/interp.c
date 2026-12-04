@@ -2093,6 +2093,7 @@ static const struct {
 static bool has_method(Value target, const char *name) {
     if (target.type == VAL_LIST || target.type == VAL_DICT || target.type == VAL_STRING || target.type == VAL_BYTES)
         return method_index(target, name) >= 0;
+    if (target.type == VAL_NAMESPACE) return strcmp(name, "json") == 0 && http_is_response(target);
     ValueType type = target.type == VAL_BOOL ? VAL_INT : target.type;
     for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
         if (named_methods[i].type == type) {
@@ -2142,7 +2143,9 @@ static Value ev_method(SabfState *S, Expr *e) {
     target = args[-1];
     if (target.type + 1 != e->as.method.cache_type) {  // find the method by name, and keep its index if any
         int index = method_index(target, name);
-        if (!FAST(index >= 0)) {
+        // Any other type that gets here has the method (has_method() above), and keeps index -1: its calls go by
+        // name, but the check isn't made again. Not a namespace: the next one at this call site may not be a response.
+        if (!FAST(index >= 0 || target.type != VAL_NAMESPACE)) {
             result = call_method(S, target, name, args, e->as.method.argc, e->as.method.kwnames,
                                  e->as.method.kwcount, e->line);
             goto done;
@@ -2150,8 +2153,12 @@ static Value ev_method(SabfState *S, Expr *e) {
         e->as.method.cache_type = (uint8_t)(target.type + 1);
         e->as.method.cache_index = (int16_t)index;
     }
-    result = call_method_at(S, target, e->as.method.cache_index, args, e->as.method.argc, e->as.method.kwnames,
-                            e->as.method.kwcount, e->line);
+    if (e->as.method.cache_index < 0)
+        result = call_method(S, target, name, args, e->as.method.argc, e->as.method.kwnames, e->as.method.kwcount,
+                             e->line);
+    else
+        result = call_method_at(S, target, e->as.method.cache_index, args, e->as.method.argc,
+                                e->as.method.kwnames, e->as.method.kwcount, e->line);
 done:
     S->sp = base;
     S->depth--;
