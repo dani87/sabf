@@ -649,6 +649,38 @@ typedef struct {
     int        count;
 } FormatGuard;
 
+// run()'s result as <run ls -l '/my dir': exit 0>, with the command shell-quoted as in a CommandError.
+// False if it isn't one, or r.cmd was changed to hold something other than strings, or nothing.
+static bool format_run_result(SabfState *S, ObjNamespace *ns) {
+    if (strcmp(ns->name, "run") != 0) return false;
+    Value cmd = make_nil(), code = make_nil();
+    for (int i = 0; i < ns->count; ++i) {
+        if (strcmp(ns->names[i], "cmd") == 0) cmd = ns->values[i];
+        if (strcmp(ns->names[i], "code") == 0) code = ns->values[i];
+    }
+    if (cmd.type != VAL_LIST || AS_LIST(cmd)->count == 0 || code.type != VAL_INT) return false;
+    char args[2048], text[256], buf[64];
+    size_t used = 0;
+    int count = 0;
+    for (int i = 0; i < AS_LIST(cmd)->count; ++i) {
+        Value a = AS_LIST(cmd)->items[i];
+        if (a.type != VAL_STRING) return false;
+        size_t len = AS_STRING(a)->len;
+        if (memchr(AS_STRING(a)->chars, 0, len)) return false;
+        if (used + len + 1 > sizeof(args)) break;  // past what fits in text anyway
+        memcpy(args + used, AS_STRING(a)->chars, len + 1);
+        used += len + 1;
+        count++;
+    }
+    command_text(args, count, text, sizeof(text));
+    if (code.as.i < 0) snprintf(buf, sizeof(buf), ": signal %" PRId64 ">", -code.as.i);
+    else snprintf(buf, sizeof(buf), ": exit %" PRId64 ">", code.as.i);
+    append_cstr(S, "<run ");
+    append_cstr(S, text);
+    append_cstr(S, buf);
+    return true;
+}
+
 static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
     char buf[64];
     switch (v.type) {
@@ -767,6 +799,7 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             return;
         }
         case VAL_NAMESPACE:
+            if (format_run_result(S, AS_NAMESPACE(v))) return;
             append_cstr(S, "<namespace ");
             append_cstr(S, AS_NAMESPACE(v)->name);
             append_cstr(S, ">");

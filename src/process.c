@@ -148,7 +148,7 @@ static void add_arg(SabfState *S, Value v, int *count, int line) {
 }
 
 // The command as shell-quoted text, so it can be pasted into a terminal; long ones are cut off.
-static void command_text(const char *args, int count, char *out, size_t size) {
+void command_text(const char *args, int count, char *out, size_t size) {
     size_t n = 0;
     out[0] = '\0';
     for (int i = 0; i < count && n + 4 < size; ++i) {

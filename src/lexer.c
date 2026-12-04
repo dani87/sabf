@@ -31,6 +31,11 @@ static int is_ident_char(char c) {
     return isalnum((unsigned char)c) || c == '_';
 }
 
+// A digit of a decimal number, or a _ between two (1_000_000); the parser checks where each _ sits
+static bool number_char(const char *p) {
+    return isdigit((unsigned char)p[0]) || (p[0] == '_' && isdigit((unsigned char)p[1]));
+}
+
 void lexer_init(Lexer *L, SabfState *S, const char *source) {
     memset(L, 0, sizeof(*L));
     L->S = S;
@@ -364,21 +369,21 @@ Token lexer_next(Lexer *L) {
         if (c == '0' && strchr("xXoObB", L->p[1]) && L->p[1]) {
             // 0x / 0o / 0b literal; the parser checks the digits
             L->p += 2;
-            while (isalnum((unsigned char)*L->p)) L->p++;
+            while (isalnum((unsigned char)*L->p) || *L->p == '_') L->p++;
             return make_token(L, type, start, (int)(L->p - start));
         }
-        while (isdigit((unsigned char)*L->p)) L->p++;
+        while (number_char(L->p)) L->p++;
         if (*L->p == '.') {
             type = TOK_FLOAT;
             L->p++;  // consume dot
-            while (isdigit((unsigned char)*L->p)) L->p++;
+            while (number_char(L->p)) L->p++;
         }
         if ((*L->p == 'e' || *L->p == 'E') &&
             (isdigit((unsigned char)L->p[1]) ||
              ((L->p[1] == '+' || L->p[1] == '-') && isdigit((unsigned char)L->p[2])))) {
             type = TOK_FLOAT;
             L->p += 2;
-            while (isdigit((unsigned char)*L->p)) L->p++;
+            while (number_char(L->p)) L->p++;
         }
         while (is_ident_char(*L->p)) L->p++;  // a unit (30s, 5GB); the parser checks it
         return make_token(L, type, start, (int)(L->p - start));

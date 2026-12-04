@@ -1,0 +1,8 @@
+int float bool nil
+string bytes list dict
+range function function
+error kind error namespace
+time pattern match
+int float
+ok
+shadowed

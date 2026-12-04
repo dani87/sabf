@@ -556,6 +556,8 @@ bool parse_number_text(const char *text, size_t len, Value *out, char *err, size
 double monotonic_seconds(void);      // time.c: CLOCK_MONOTONIC
 void   sleep_seconds(double seconds);  // process.c: flushes stdout, then sleeps (0 to 1e9 seconds)
 Value  run_list(SabfState *S, Value cmd, int line);  // process.c: run(cmd) with the defaults; cmd rooted
+// process.c: count NUL-terminated args, one after the other, as shell-quoted text; cut off with ... to fit size
+void   command_text(const char *args, int count, char *out, size_t size);
 int    spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line);  // process.c
 // re.c: patterns and matches
 bool  re_attribute(SabfState *S, Value object, const char *name, Value *out);

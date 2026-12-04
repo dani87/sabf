@@ -15,7 +15,7 @@ that runs as root should fail loudly rather than do half a job.
 | `except (ValueError, KeyError):` | two clauses, or `except Error:` |
 | `s.startswith(("a", "b"))` | `s.startswith(["a", "b"])` (a list, since there are no tuples) |
 | `"%s=%d" % (k, v)`, `"{}".format(v)` | `f"{k}={v}"` |
-| `1_000_000` | `1000000` (or a unit: `1MB`, `5m`) |
+| `isinstance(x, dict)`, `type(x) == dict` | `type(x) == "dict"` (a name, see [Values](values.md)) |
 
 ```sabf
 print(["web1", true, nil], "web1".startswith(["web", "db"]))
@@ -32,7 +32,6 @@ print(["web1", true, nil], "web1".startswith(["web", "db"]))
 | classes | dicts, and functions that take them |
 | tuples, `x = 1, 2`, `return a, b` | lists: `return [a, b]`, then `a, b = f()` |
 | sets | a dict with the items as keys, or `x in list` |
-| `type()`, `isinstance()` | not available yet |
 | generators, `yield`, generator expressions | list comprehensions |
 | `with` | `try` / `finally`; `fs.write()` and `fs.read()` open and close the file themselves |
 | `is`, `is not` | `==` and `!=` (`x == nil`) |

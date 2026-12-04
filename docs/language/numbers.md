@@ -8,12 +8,16 @@ floating point numbers. A bool counts as the int 1 or 0 in arithmetic.
 ```sabf
 print(42, -7, 0x1f, 0o755, 0b101)
 print(2.5, 1e6, 2.5e-3)
+print(1_000_000, 0xffff_ffff)
 ```
 
 ```output
 42 -7 31 493 5
 2.5 1000000.0 0.0025
+1000000 4294967295
 ```
+
+A `_` between two digits groups them, as in Python, and is ignored.
 
 A decimal number can't start with a `0`. In shell tools `0755` means octal, but in Python 2 it meant decimal, so
 SABF refuses it rather than guess. Write `0o755` for file permissions:

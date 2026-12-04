@@ -21,6 +21,22 @@ the API reference describe them.
 
 There are no classes or tuples. A dict or a list does what a small class or a tuple would.
 
+`type(x)` gives the name of a value's type as a string, the same name error messages use:
+
+```sabf
+print(type(42), type("web1"), type([]), type(nil), type(time.now()))
+config = ["port", 80]
+if type(config) != "dict":
+    print("config must be a dict, not a " + type(config))
+```
+
+```output
+int string list nil time
+config must be a dict, not a list
+```
+
+Compare with the name in quotes: `type(x) == int` is always false, because `int` is the conversion function.
+
 ## Printing: str and repr
 
 `print()` and `str()` show a string as its plain text. Inside a list or a dict, and with `repr()`, a string is shown
