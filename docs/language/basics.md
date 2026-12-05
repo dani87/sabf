@@ -116,7 +116,8 @@ assert  async  await  class  is  with  yield
 
 Everything a script needs is there without an import:
 
-- **functions** such as `print`, `len`, `range`, `str`, `int`, `sorted` and `run` (see the API reference);
+- **functions** such as `print`, `len`, `range`, `str`, `int`, `sorted` and `run`
+  (see [Built-in functions](../api/builtins.md));
 - **namespaces** that group related functions: `fs`, `json`, `re`, `time`, `net`, `http`, `template`, `args`,
   `struct`, `fw`, `systemd`, `journal`, `serve` and `sys`;
 - **the `env` dict**, which holds the environment variables that commands get;

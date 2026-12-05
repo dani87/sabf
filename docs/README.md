@@ -31,6 +31,12 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [Modules](language/modules.md): `import`, where modules are found, `__name__`
 - [Coming from Python](language/python.md): what's different, and why
 
+## API reference
+
+- [Built-in functions](api/builtins.md): `print`, `len`, `range`, `str`, `int`, `sorted`, `type` and the rest
+- [String and bytes methods](api/strings.md): `split`, `strip`, `replace`, `find`, `encode` and the rest
+- [List and dict methods](api/lists-dicts.md): `append`, `sort`, `get`, `items`, `setdefault` and the rest
+
 ## How the examples are checked
 
 Every example in these pages runs in `make test` (`tools/doctest.py`), and its output must match the block that
