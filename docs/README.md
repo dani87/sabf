@@ -36,6 +36,8 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [Built-in functions](api/builtins.md): `print`, `len`, `range`, `str`, `int`, `sorted`, `type` and the rest
 - [String and bytes methods](api/strings.md): `split`, `strip`, `replace`, `find`, `encode` and the rest
 - [List and dict methods](api/lists-dicts.md): `append`, `sort`, `get`, `items`, `setdefault` and the rest
+- [Running commands](api/run.md): `run`, `parallel`, `sleep`, `wait_for`
+- [sys and env](api/sys.md): `sys.args`, `sys.exit`, `sys.dry_run`, the `env` dict
 
 ## How the examples are checked
 
@@ -52,11 +54,12 @@ and a line holding only `...` stands for any number of lines. That covers times,
 run to run.
 
 Each example runs on its own in a new empty directory, so it can write files there. It uses `TZ=Europe/Berlin` and
-the time zone files in `test/zoneinfo`. An HTML comment just before the example gives sabf options, or says what
-the example needs, as the first lines of a test do:
+the time zone files in `test/zoneinfo`. An HTML comment just before the example gives sabf options, the script's
+arguments, or what the example needs, as the first lines of a test do:
 
 ````markdown
 <!-- flags: --sandbox --allow-read=. -->
+<!-- args: web1 "two words" -->
 <!-- needs: full, root -->
 ```sabf
 ...

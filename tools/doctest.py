@@ -16,6 +16,7 @@
 # example needs, as the first lines of a test do:
 #
 #   <!-- flags: --sandbox --allow-read=. -->
+#   <!-- args: web1 "two words" -->    (arguments for the script: sys.args)
 #   <!-- needs: full, netns -->
 #
 # A block of any language after <!-- file: NAME --> isn't run: it's written as NAME (a relative path) into the
@@ -35,15 +36,16 @@ import sys
 import tempfile
 
 FENCE = re.compile(r"^(`{3,})([\w-]*)\s*$")   # a block ends at a line of at least as many backticks
-DIRECTIVE = re.compile(r"^<!--\s*(flags|needs|file):\s*(.*?)\s*-->\s*$")
+DIRECTIVE = re.compile(r"^<!--\s*(flags|args|needs|file):\s*(.*?)\s*-->\s*$")
 AUDIT_MASKS = [(re.compile(r'"time":"[^"]*"'), '"time":"T"'), (re.compile(r'"pid":[0-9]+'), '"pid":0'),
                (re.compile(r'"uid":[0-9]+'), '"uid":0'), (re.compile(r'"ms":[0-9.]+'), '"ms":0')]
 TIMEOUT = 60
 
 
 class Example:
-    def __init__(self, path, line, code, flags, needs):
+    def __init__(self, path, line, code, flags, args, needs):
         self.path, self.line, self.code, self.flags, self.needs = path, line, code, flags, needs
+        self.args = args
         self.output = None          # the expected text, or None without an output block
         self.output_span = None     # (first, last) line index of the output block's fences
         self.code_end = None        # line index of the sabf block's closing fence
@@ -82,7 +84,8 @@ def parse(path, lines):
             files.append([name, "".join(lines[i + 1:end])])
         elif m.group(2) == "sabf":
             needs = [n.strip() for n in directives.get("needs", "").split(",") if n.strip()]
-            ex = Example(path, i + 1, "".join(lines[i + 1:end]), directives.get("flags", ""), needs)
+            ex = Example(path, i + 1, "".join(lines[i + 1:end]), directives.get("flags", ""),
+                         directives.get("args", ""), needs)
             ex.code_end = end
             ex.files, files = files, []
             j = end + 1
@@ -139,7 +142,8 @@ def run(ex, sabf, env):
         with open(script, "w", encoding="utf-8") as f:
             f.write(ex.code)
         try:
-            r = subprocess.run(wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"], cwd=d, env=env,
+            argv = wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"] + shlex.split(ex.args)
+            r = subprocess.run(argv, cwd=d, env=env,
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             return "[timed out after %d s]\n" % TIMEOUT

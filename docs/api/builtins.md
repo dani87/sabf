@@ -11,8 +11,7 @@ How to read a signature:
 | `range(start, stop[, step])` | `step` can be left out, but only goes by position |
 | `print(*values, ...)` | any number of values |
 
-Running commands (`run`, `parallel`, `sleep`, `wait_for`) and `window` will have pages of their own in the API
-reference.
+`run`, `parallel`, `sleep` and `wait_for` are in [Running commands](run.md). `window` will have a page of its own.
 
 ## Output
 
