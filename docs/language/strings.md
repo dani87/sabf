@@ -130,8 +130,8 @@ true true
 a+b+c **x** 00042 abcabc
 ```
 
-`startswith()` and `endswith()` take a list of choices, where Python takes a tuple. The API reference lists every
-method.
+`startswith()` and `endswith()` take a list of choices, where Python takes a tuple.
+[String and bytes methods](../api/strings.md) lists every method.
 
 ## Bytes
 

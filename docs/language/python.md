@@ -44,6 +44,25 @@ print(["web1", true, nil], "web1".startswith(["web", "db"]))
 `assert`, `class`, `is`, `with`, `yield`, `async` and `await` are reserved, so a script that uses them is a syntax
 error and never runs.
 
+## Lists where Python has iterators, tuples and views
+
+`reversed()`, `enumerate()` and `zip()` return lists, `partition()` and `rpartition()` return lists of three, and a
+dict's `keys()`, `values()` and `items()` return new lists. They work the same in a `for` loop, and print as what
+they hold. A `range` is lazy, as in Python, but can't be indexed or sliced: `list(range(10))[2]`.
+
+```sabf
+print(enumerate(["a", "b"]), "k=v".partition("="), {"a": 1}.items())
+```
+
+```output
+[[0, "a"], [1, "b"]] ["k", "=", "v"] [["a", 1]]
+```
+
+A few calls take less than Python's: `dict()` and `d.update()` take no keyword arguments, there's no
+`str(b, encoding)` (use `b.decode()`), and the only encodings are UTF-8, ASCII and Latin-1. The
+[built-in functions](../api/builtins.md), [string methods](../api/strings.md) and [list and dict
+methods](../api/lists-dicts.md) note the differences one by one.
+
 ## Stricter than Python
 
 **Ints are 64-bit.** Python's ints grow without limit. A SABF result outside -2⁶³ … 2⁶³-1 is an OverflowError, never

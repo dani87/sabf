@@ -14,9 +14,10 @@
 # reaches: passed as kw=..., or (for a function that takes positional arguments) by enough positional ones.
 #
 # With --docs it checks docs/ instead: each function, method and value needs a heading of its own ("### fs.write",
-# "### str.split", "### sys.args"), and each error kind must be named somewhere (`KeyError`). The first call of it in
-# backticks under its heading is its signature (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`):
-# it must show every keyword parameter the code takes, as name=, and no other.
+# "### str.split", "### sys.args"; "### str.split, bytes.split" is one for both), and each error kind must be named
+# somewhere (`KeyError`). The first call of it in backticks under its heading is its signature
+# (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`): it must show every keyword parameter the code
+# takes, as name=, and no other.
 
 import os
 import re
@@ -70,8 +71,10 @@ def check_docs(lines, docs_dir):
             path = os.path.join(root, f)
             text = open(path, encoding="utf-8").read()
             texts.append(text)
-            for m in re.finditer(r"^### +`?([\w.]+)`?[^\n]*\n(.*?)(?=^#{1,3} |\Z)", text, re.M | re.S):
-                sections.setdefault(m.group(1), []).append((path, m.group(2)))
+            section = r"^### +(`?[\w.]+`?(?:, *`?[\w.]+`?)*)[^\n]*\n(.*?)(?=^#{1,3} |\Z)"
+            for m in re.finditer(section, text, re.M | re.S):
+                for name in m.group(1).split(","):  # "### str.split, bytes.split": one section for both
+                    sections.setdefault(name.strip(" `"), []).append((path, m.group(2)))
     problems, counts = [], {}
     for line in lines:
         kind, name, params = (line.split("\t") + ["", ""])[:3]
@@ -101,6 +104,8 @@ def check_docs(lines, docs_dir):
                 break
         if sig is None:
             problems.append("no signature: %s %s" % (kind, name))
+            continue
+        if "?" in params.split():  # parameters the inventory can't list (int.to_bytes)
             continue
         want = {p for p in params.split() if p not in ("*", "-", "?")}
         shown = set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", sig))
