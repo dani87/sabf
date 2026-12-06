@@ -22,9 +22,11 @@
 # A block of any language after <!-- file: NAME --> isn't run: it's written as NAME (a relative path) into the
 # directory of the next example, for modules, config files and templates that the example reads.
 #
-# needs: full, core, netns, root, systemd, python3; run_tests.sh passes how to run netns and root examples in
-# DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). With --update, the output block of each example that fails is
-# rewritten from what it printed now (added if missing), unless it holds "..." (fix those by hand); review the diff.
+# needs: full, core, netns, root, systemd, python3, http; run_tests.sh passes how to run netns and root examples
+# in DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). http runs the example in a network namespace of its own with
+# tools/doc_server.py, which serves localhost:8080 (HTTP), localhost:8443 (HTTPS; ./ca.pem) and ./http.sock.
+# With --update, the output block of each example that fails is rewritten from what it printed now (added if
+# missing), unless it holds "..." (fix those by hand); review the diff.
 
 import glob
 import os
@@ -108,7 +110,7 @@ def parse(path, lines):
 
 def skip_reason(ex, core):
     for need in ex.needs:
-        if need not in ("full", "core", "netns", "root", "systemd", "python3"):
+        if need not in ("full", "core", "netns", "root", "systemd", "python3", "http"):
             raise SystemExit("%s:%d: unknown need %r" % (ex.path, ex.line, need))
     for need in ex.needs:
         if need == "full" and core:
@@ -123,6 +125,8 @@ def skip_reason(ex, core):
             return "needs SABF_TEST_SYSTEMD=1"
         if need == "python3" and not shutil.which("python3"):
             return "needs python3"
+        if need == "http" and not (os.environ.get("DOCTEST_NETNS") and shutil.which("python3")):
+            return "needs a network namespace and python3 for tools/doc_server.py"
     return None
 
 
@@ -133,6 +137,9 @@ def run(ex, sabf, env):
         wrap = shlex.split(os.environ["DOCTEST_NETNS"])
     if "root" in ex.needs:
         wrap = shlex.split(os.environ["DOCTEST_ROOT"])
+    if "http" in ex.needs:  # the example's own network namespace, with the docs server in it
+        server = os.path.join(os.path.dirname(os.path.abspath(__file__)), "doc_server.py")
+        wrap = shlex.split(os.environ["DOCTEST_NETNS"]) + ["python3", "-I", server]
     with tempfile.TemporaryDirectory(prefix="sabf-doc.", ignore_cleanup_errors=True) as d:
         for name, text in ex.files:
             os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
