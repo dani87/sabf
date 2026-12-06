@@ -113,7 +113,7 @@ def check_docs(lines, docs_dir):
             continue
         want = {p for p in params.split() if p not in ("*", "-", "?")}
         shown = set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", sig))
-        if re.search(r",\s*\.\.\.\)", sig):  # "http.get(url, ...)": the options are in a table on the page
+        if re.search(r"(?:^|,)\s*\.\.\.\)", sig):  # "http.get(url, ...)": the options are in a table on the page
             shown |= sections[name][0][2] & want
         for p in sorted(want - shown - named):
             problems.append("signature lacks %s=: %s %s" % (p, kind, name))
