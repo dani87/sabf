@@ -52,6 +52,7 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [net: changing the network](api/netcfg.md): links, addresses, routes and neighbors, commit-confirmed
 - [fw: firewall rules as code](api/fw.md): rules, sets, chains and tables, `fw.apply`, bans, NFLOG packets
 - [http: web requests](api/http.md): `http.get`, `http.post`, the other methods, `http.download`, `http.check`
+- [serve: deciding for a reverse proxy](api/serve.md): `serve.auth` for forward auth, `serve.spoe` for HAProxy
 - [systemd: services and other units](api/systemd.md): `systemd.unit`, `systemd.start`, `systemd.enable` and the rest
 - [journal: systemd's log](api/journal.md): `journal.read`, `journal.follow`, `journal.send`
 
@@ -82,10 +83,12 @@ arguments, or what the example needs, as the first lines of a test do:
 ```
 ````
 
-Needs are `full` (not in a `MODULES=core` build), `core`, `netns`, `root`, `systemd`, `python3` and `http`. An
-example whose needs aren't met is skipped, the same way as a test. `http` runs the example in a network namespace
-of its own, with `tools/doc_server.py` serving HTTP on `localhost:8080`, HTTPS on `localhost:8443` (its CA in
-`ca.pem`) and HTTP on the unix socket `http.sock`; the server's comment lists its paths.
+Needs are `full` (not in a `MODULES=core` build), `core`, `netns`, `root`, `systemd`, `python3`, `http` and
+`proxy`. An example whose needs aren't met is skipped, the same way as a test. `http` runs the example in a network
+namespace of its own, with `tools/doc_server.py` serving HTTP on `localhost:8080`, HTTPS on `localhost:8443` (its CA
+in `ca.pem`) and HTTP on the unix socket `http.sock`; the server's comment lists its paths. `proxy` runs a
+[`serve.auth()`](api/serve.md#serveauth) or [`serve.spoe()`](api/serve.md#servespoe) example in a network namespace
+of its own, under `tools/doc_proxy.py`, which asks it as a reverse proxy would and then stops it.
 
 A block after `<!-- file: NAME -->`, in any language, isn't run. It's saved as `NAME`, a relative path, in the
 directory of the next example, for the modules, config files and templates that example reads:
