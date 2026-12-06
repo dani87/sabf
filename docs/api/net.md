@@ -3,7 +3,8 @@
 The `net` namespace checks whether hosts can be reached, and reads the machine's network state from the kernel:
 links, addresses, routes, neighbors, sockets and tracked connections. It talks to the kernel over netlink, as `ip`
 and `ss` do, so it needs neither of them and gives dicts instead of text to parse. IP address and network values,
-from `net.ip()` and `net.cidr()`, have [their own page](ip.md).
+from `net.ip()` and `net.cidr()`, have [their own page](ip.md), and the functions that change the network are in
+[Changing the network](netcfg.md).
 
 Reading the network state needs no privileges, apart from [`net.conntrack()`](#netconntrack). The functions that
 read it aren't in a core build (`make MODULES=core`): there they raise an ImportError. Under `--sandbox`,
@@ -306,4 +307,32 @@ print(net.conntrack(state="established"))
 ```output
 ip tcp 127.0.0.1 127.0.0.1 9 syn_sent false true
 []
+```
+
+### net.conntrack_drop
+
+`net.conntrack_drop(family=nil, proto=nil, src=nil, dst=nil, sport=nil, dport=nil, state=nil, all=false)`
+
+Deletes the tracked connections that match the filters, which are those of [`net.conntrack()`](#netconntrack), and
+returns how many it deleted. Without a filter it's a ValueError, unless `all=true`, which empties the whole table.
+After a firewall change, this makes connections that are already open meet the new rules. It's a change: recorded
+by `--audit`, and under `--dry-run` it deletes nothing and returns how many it would delete. Like `net.conntrack()`,
+it needs root or `CAP_NET_ADMIN`, and `--allow-fw=conntrack` under `--sandbox`.
+
+<!-- needs: full, netns -->
+```sabf
+net.link_set("lo", up=true)
+fw.apply([fw.table("filter", [fw.chain("input", hook="input", rules=[
+    fw.accept(state=["established", "related"]), fw.drop(proto="tcp", dport=[9, 10])])])])
+for port in [9, 10]:
+    net.tcp_check("127.0.0.1", port, timeout=200ms)
+print(net.conntrack_drop(dport=9), len(net.conntrack()), net.conntrack_drop(all=true), net.conntrack())
+net.conntrack_drop()
+```
+
+```output
+1 1 1 []
+[stderr]
+ValueError: net.conntrack_drop(): give a filter (src=..., dport=...), or all=true to drop every connection on line 7
+[exit 1]
 ```
