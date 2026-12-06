@@ -52,6 +52,8 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [net: changing the network](api/netcfg.md): links, addresses, routes and neighbors, commit-confirmed
 - [fw: firewall rules as code](api/fw.md): rules, sets, chains and tables, `fw.apply`, bans, NFLOG packets
 - [http: web requests](api/http.md): `http.get`, `http.post`, the other methods, `http.download`, `http.check`
+- [systemd: services and other units](api/systemd.md): `systemd.unit`, `systemd.start`, `systemd.enable` and the rest
+- [journal: systemd's log](api/journal.md): `journal.read`, `journal.follow`, `journal.send`
 
 ## How the examples are checked
 
