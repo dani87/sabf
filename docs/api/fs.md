@@ -431,7 +431,7 @@ Facts about a file, following symlinks:
 |---|---|
 | `st.size` | the size in bytes |
 | `st.mode` | the permission bits, an int: `oct(st.mode)` shows `0o644` |
-| `st.mtime` | when the contents last changed, a Time in the local zone |
+| `st.mtime` | when the contents last changed, a [Time](time.md#time-values) in the local zone |
 | `st.uid`, `st.gid` | the numeric owner and group |
 | `st.isfile`, `st.isdir` | what it is |
 | `st.islink` | `true` if the path itself is a symlink |

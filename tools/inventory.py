@@ -17,7 +17,8 @@
 # "### str.split", "### sys.args"; "### str.split, bytes.split" is one for both), and each error kind must be named
 # somewhere (`KeyError`). The first call of it in backticks under its heading is its signature
 # (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`): it must show every keyword parameter the code
-# takes, as name=, and no other.
+# takes, as name=, and no other. A required one it shows by position (`time.at(year, ...)`) counts if a later call in
+# the section names it (`time.at(year=2026, ...)`).
 
 import os
 import re
@@ -96,12 +97,14 @@ def check_docs(lines, docs_dir):
             call = r"\.%s\(" % re.escape(name.split(".", 1)[1])
         else:
             call = r"(?<![\w.])%s\(" % re.escape(name)
-        sig = None
+        sig, named = None, set()
         for code in re.findall(r"`([^`\n]+)`", sections[name][0][1]):
             m = re.search(call, code)
             if m:
-                sig = code[m.end():]
-                break
+                if sig is None:
+                    sig = code[m.end():]
+                # a later call in the section may show by name what the signature has by position
+                named |= set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", code[m.end():]))
         if sig is None:
             problems.append("no signature: %s %s" % (kind, name))
             continue
@@ -109,7 +112,7 @@ def check_docs(lines, docs_dir):
             continue
         want = {p for p in params.split() if p not in ("*", "-", "?")}
         shown = set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", sig))
-        for p in sorted(want - shown):
+        for p in sorted(want - shown - named):
             problems.append("signature lacks %s=: %s %s" % (p, kind, name))
         for p in sorted(shown - want):
             problems.append("signature has %s=, which the code doesn't take: %s %s" % (p, kind, name))
