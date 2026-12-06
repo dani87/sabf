@@ -10,7 +10,7 @@ holds `sys.exit()`. `env` holds the environment variables that commands get.
 `sys.args`
 
 The arguments the script was started with, as a list of strings, without the script's own name (Python's
-`sys.argv[1:]`). For options and help text, `args.parse()` does the parsing.
+`sys.argv[1:]`). For options and help text, [`args.parse()`](args.md) does the parsing.
 
 <!-- args: web1 "db 2" --force -->
 ```sabf
