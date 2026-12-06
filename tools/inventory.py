@@ -72,10 +72,11 @@ def check_docs(lines, docs_dir):
             path = os.path.join(root, f)
             text = open(path, encoding="utf-8").read()
             texts.append(text)
+            page_named = set(re.findall(r"`(\w+)=[^`\n]*`", text))  # options shown as `name=...` on the page
             section = r"^### +(`?[\w.]+`?(?:, *`?[\w.]+`?)*)[^\n]*\n(.*?)(?=^#{1,3} |\Z)"
             for m in re.finditer(section, text, re.M | re.S):
                 for name in m.group(1).split(","):  # "### str.split, bytes.split": one section for both
-                    sections.setdefault(name.strip(" `"), []).append((path, m.group(2)))
+                    sections.setdefault(name.strip(" `"), []).append((path, m.group(2), page_named))
     problems, counts = [], {}
     for line in lines:
         kind, name, params = (line.split("\t") + ["", ""])[:3]
@@ -90,7 +91,7 @@ def check_docs(lines, docs_dir):
             problems.append("no heading: %s %s" % (kind, name))
             continue
         if len(sections[name]) > 1:
-            problems.append("two headings: %s %s (%s)" % (kind, name, ", ".join(p for p, _ in sections[name])))
+            problems.append("two headings: %s %s (%s)" % (kind, name, ", ".join(s[0] for s in sections[name])))
         if kind == "value":
             continue
         if kind == "method":
@@ -112,6 +113,8 @@ def check_docs(lines, docs_dir):
             continue
         want = {p for p in params.split() if p not in ("*", "-", "?")}
         shown = set(re.findall(r"(?<![\w.=!<>])(\w+)\s*=(?!=)", sig))
+        if re.search(r",\s*\.\.\.\)", sig):  # "http.get(url, ...)": the options are in a table on the page
+            shown |= sections[name][0][2] & want
         for p in sorted(want - shown - named):
             problems.append("signature lacks %s=: %s %s" % (p, kind, name))
         for p in sorted(shown - want):

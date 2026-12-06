@@ -49,6 +49,7 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [net: reaching hosts and reading the network](api/net.md): `tcp_check`, `resolve`, links, addresses, routes,
   neighbors, sockets, conntrack
 - [IP addresses and networks](api/ip.md): `net.ip()`, `net.cidr()` and their attributes and methods
+- [http: web requests](api/http.md): `http.get`, `http.post`, the other methods, `http.download`, `http.check`
 
 ## How the examples are checked
 
@@ -77,8 +78,10 @@ arguments, or what the example needs, as the first lines of a test do:
 ```
 ````
 
-Needs are `full` (not in a `MODULES=core` build), `core`, `netns`, `root`, `systemd` and `python3`. An example
-whose needs aren't met is skipped, the same way as a test.
+Needs are `full` (not in a `MODULES=core` build), `core`, `netns`, `root`, `systemd`, `python3` and `http`. An
+example whose needs aren't met is skipped, the same way as a test. `http` runs the example in a network namespace
+of its own, with `tools/doc_server.py` serving HTTP on `localhost:8080`, HTTPS on `localhost:8443` (its CA in
+`ca.pem`) and HTTP on the unix socket `http.sock`; the server's comment lists its paths.
 
 A block after `<!-- file: NAME -->`, in any language, isn't run. It's saved as `NAME`, a relative path, in the
 directory of the next example, for the modules, config files and templates that example reads:
