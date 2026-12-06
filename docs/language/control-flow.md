@@ -66,7 +66,7 @@ while attempt < 5:
 attempt 2
 ```
 
-For "retry until it works", `wait_for()` in the API reference already does the counting, the sleeping and the
+For "retry until it works", [`wait_for()`](../api/run.md#wait_for) already does the counting, the sleeping and the
 timeout.
 
 ## break, continue and else on loops
