@@ -49,6 +49,7 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [net: reaching hosts and reading the network](api/net.md): `tcp_check`, `resolve`, links, addresses, routes,
   neighbors, sockets, conntrack
 - [IP addresses and networks](api/ip.md): `net.ip()`, `net.cidr()` and their attributes and methods
+- [net: changing the network](api/netcfg.md): links, addresses, routes and neighbors, commit-confirmed
 - [http: web requests](api/http.md): `http.get`, `http.post`, the other methods, `http.download`, `http.check`
 
 ## How the examples are checked
