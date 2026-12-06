@@ -43,6 +43,9 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [args: command-line arguments](api/args.md): `args.parse`, `args.positional`, `args.option`, `args.flag`
 - [struct: binary data](api/struct.md): `struct.pack`, `struct.unpack` and the rest
 - [template: text from templates](api/template.md): `template.render`, `template.file`
+- [re: regular expressions](api/re.md): `re.search`, `re.findall`, `re.sub`, patterns, matches and flags
+- [time: dates, times and zones](api/time.md): `time.now`, `time.at`, `time.parse`, Time values
+- [window: counting events over time](api/window.md): `window()` and its methods
 
 ## How the examples are checked
 
