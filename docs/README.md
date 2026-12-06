@@ -39,6 +39,10 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [Running commands](api/run.md): `run`, `parallel`, `sleep`, `wait_for`
 - [sys and env](api/sys.md): `sys.args`, `sys.exit`, `sys.dry_run`, the `env` dict
 - [fs: files and directories](api/fs.md): `fs.read`, `fs.write`, `fs.update`, `fs.glob`, `fs.follow` and the rest
+- [json](api/json.md): `json.parse`, `json.text`, `json.read`, `json.write`
+- [args: command-line arguments](api/args.md): `args.parse`, `args.positional`, `args.option`, `args.flag`
+- [struct: binary data](api/struct.md): `struct.pack`, `struct.unpack` and the rest
+- [template: text from templates](api/template.md): `template.render`, `template.file`
 
 ## How the examples are checked
 
