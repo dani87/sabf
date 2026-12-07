@@ -18,7 +18,8 @@
 # somewhere (`KeyError`). The first call of it in backticks under its heading is its signature
 # (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`): it must show every keyword parameter the code
 # takes, as name=, and no other. A required one it shows by position (`time.at(year, ...)`) counts if a later call in
-# the section names it (`time.at(year=2026, ...)`).
+# the section names it (`time.at(year=2026, ...)`). Each option in sabf's usage text (src/main.c) must also be in
+# docs/cli.md and in the man page man/sabf.1.
 
 import os
 import re
@@ -119,6 +120,16 @@ def check_docs(lines, docs_dir):
             problems.append("signature lacks %s=: %s %s" % (p, kind, name))
         for p in sorted(shown - want):
             problems.append("signature has %s=, which the code doesn't take: %s %s" % (p, kind, name))
+    root = os.path.join(docs_dir, "..")
+    usage = open(os.path.join(root, "src", "main.c"), encoding="utf-8").read()
+    cli = open(os.path.join(docs_dir, "cli.md"), encoding="utf-8").read()
+    man = open(os.path.join(root, "man", "sabf.1"), encoding="utf-8").read().replace("\\-", "-")
+    options = sorted(set(re.findall(r'^\s*"\s+(--[a-z-]+)', usage, re.M)))
+    for option in options:
+        for where, text in (("docs/cli.md", cli), ("man/sabf.1", man)):
+            if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(option), text):
+                problems.append("not in %s: option %s" % (where, option))
+    counts["option"] = len(options)
     for p in problems:
         print(p)
     print("docs: %s; %d problems" % (", ".join("%d %ss" % (n, k) for k, n in sorted(counts.items())), len(problems)))

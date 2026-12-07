@@ -1,0 +1,252 @@
+.\" SPDX-License-Identifier: GPL-3.0-only
+.\" Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
+.\" The long form of this page is docs/cli.md; keep the two in step.
+.TH SABF 1 2026-12-07 sabf "User Commands"
+.nh
+.SH NAME
+sabf \- run a SABF script, a scripting language for system administration
+.SH SYNOPSIS
+.B sabf
+.RI [ options ]
+.I file.sab
+.RI [ args ...]
+.br
+.B sabf
+.RI [ options ]
+.B \-\-confirm
+|
+.B \-\-rollback
+.SH DESCRIPTION
+.B sabf
+runs a script written in SABF, a small Python-like language with a standard library for files, commands,
+JSON, the network, firewalls, systemd and the journal.
+The whole script, and every module it imports, is checked before any of it runs, so a syntax error stops it
+before it has done anything.
+.PP
+Options of
+.B sabf
+come before the script's name.
+Everything after the name goes to the script, in
+.BR sys.args ,
+even when it looks like an option.
+.B \-\-
+ends the options.
+A script with
+.B #!/usr/bin/env sabf
+as its first line and the execute bit set runs as a command of its own.
+.SH OPTIONS
+.TP
+.B \-\-sandbox
+Allow only what the
+.B \-\-allow\-*
+options grant; anything else raises
+.BR NotAllowedError .
+On its own it allows computing, printing, the time, the script's modules, the time zone files and the
+system's CA certificates; the
+.B env
+dict is empty and commands get an empty environment.
+Every
+.B \-\-allow\-*
+option implies it.
+Needs Linux 5.6 or later.
+.TP
+.BR \-\-allow\-read [ =\fIPATHS\fR ]
+Files and directories that may be read; a directory covers everything below it.
+.TP
+.BR \-\-allow\-write [ =\fIPATHS\fR ]
+Files and directories that may be changed: written, made, deleted, moved, chmod and chown.
+.TP
+.BR \-\-allow\-run [ =\fICMDS\fR ]
+Commands that may run: names, looked up in
+.B PATH
+when
+.B sabf
+starts, or paths.
+A command is allowed by the program it is, not by its name.
+.TP
+.BR \-\-allow\-env [ =\fINAMES\fR ]
+Environment variables the script and its commands get from
+.BR sabf 's
+own environment.
+.TP
+.BR \-\-allow\-net [ =\fIHOSTS\fR ]
+Hosts that may be reached, and addresses that
+.B serve
+may listen on:
+.IR host ,
+.IR host : port ,
+.RI [ ipv6 ]: port ,
+or a unix socket's
+.RI / path .
+.TP
+.BR \-\-allow\-sys [ =\fIITEMS\fR ]
+System state that may be read:
+.B net
+(links, addresses, routes, sockets, neighbors),
+.B systemd
+(units),
+.B journal
+(reading and writing).
+.TP
+.BR \-\-allow\-netcfg [ =\fILINKS\fR ]
+Network links that may be made, deleted or changed, with their addresses, routes and neighbors.
+.TP
+.BR \-\-allow\-fw [ =\fITABLES\fR ]
+Firewall tables that may be changed
+.RI ( name
+or
+.IR family : name ),
+NFLOG groups that may be read
+.RI ( log : N ),
+and
+.BR conntrack .
+.TP
+.BR \-\-allow\-systemd [ =\fIUNITS\fR ]
+systemd units that may be started, stopped, enabled and so on;
+.B nginx
+means
+.BR nginx.service .
+Without a list also
+.BR systemd.daemon_reload() .
+.PP
+Lists are separated by commas.
+Without a list, everything of that kind is allowed; an empty list is an error.
+An option may be given more than once.
+.TP
+.B \-\-dry\-run
+Record commands and changes instead of making them, and set
+.B sys.dry_run
+to true.
+Commands run with
+.B readonly=true
+and everything that only reads still run.
+The records go to stderr, or to the
+.B \-\-audit
+log.
+.TP
+.BI \-\-audit= PATH
+Append a JSON line to
+.IR PATH ,
+or to stderr for
+.BR \- ,
+before each command and change, and one with its outcome after it.
+If the first line can't be written, the change isn't made.
+With an
+.B \-\-allow\-write
+list, the log may not be inside the paths it allows.
+.TP
+.B \-\-confirm
+Keep the firewall or network change that is waiting for confirmation
+.RB ( confirm=
+in
+.B fw.apply
+and the network changes).
+.TP
+.B \-\-rollback
+Put the firewall and network back as they were before that change, now.
+.TP
+.B \-\-version
+Print the version, with
+.B (core)
+for a build without the network, firewall, systemd, journal, http and serve modules.
+.TP
+.B \-\-help
+Print the options.
+.SH EXIT STATUS
+.TP
+.B 0
+The script ran to its end, or called
+.B sys.exit()
+or
+.BR sys.exit(0) .
+.TP
+.B 1
+An error the script didn't catch (its kind, message and line go to stderr), a syntax error,
+.B sys.exit(\(dqmessage\(dq)
+(the message goes to stderr), a bad option, or
+.B \-\-confirm
+or
+.B \-\-rollback
+with no change waiting.
+.TP
+.I N
+The script called
+.BI sys.exit( N )\fR.
+.PP
+.B sabf
+refuses to run setuid or setgid; use sudo, or a file capability.
+.SH ENVIRONMENT
+.TP
+.B SABF_PATH
+Directories, separated by colons, where
+.B import
+looks for modules after the importing file's directory.
+.TP
+.B SABF_RUNTIME_DIR
+Where commit-confirmed changes keep their state; else
+.I /run/sabf
+for root and
+.I $XDG_RUNTIME_DIR/sabf
+for other users.
+.TP
+.BR TZ ", " TZDIR
+The local time zone, and the directory of the zone files instead of
+.IR /usr/share/zoneinfo .
+.TP
+.BR SSL_CERT_FILE ", " SSL_CERT_DIR
+CA certificates for https, instead of the system's.
+.TP
+.BR https_proxy ", " http_proxy ", " no_proxy
+The proxy for http requests; the upper-case names work too.
+.TP
+.B PATH
+Where commands are looked for.
+.TP
+.BR LISTEN_PID ", " LISTEN_FDS ", " NOTIFY_SOCKET
+systemd socket activation and readiness, for
+.B serve.auth
+and
+.BR serve.spoe .
+.TP
+.BR DBUS_SYSTEM_BUS_ADDRESS ", " DBUS_SESSION_BUS_ADDRESS
+Where systemd is reached when not root, or for a user's own units.
+.SH EXAMPLES
+Run a script with arguments:
+.PP
+.RS
+.B sabf deploy.sab web1 web2
+.RE
+.PP
+See what a script would change, without changing it:
+.PP
+.RS
+.B sabf \-\-dry\-run deploy.sab web1
+.RE
+.PP
+Let a script read nginx's configuration, reload nginx and nothing else, and log what it does:
+.PP
+.RS
+.nf
+.B sabf \-\-allow\-read=/etc/nginx \-\-allow\-run=nginx,systemctl \e
+.B "     \-\-audit=/var/log/sabf/audit.log check\-nginx.sab"
+.fi
+.RE
+.PP
+Keep a firewall change that was applied with a confirmation time:
+.PP
+.RS
+.B sabf \-\-confirm
+.RE
+.SH SEE ALSO
+The documentation in
+.I docs/
+in the source tree, starting at
+.IR docs/README.md ;
+.I docs/cli.md
+is this page in full, and
+.I SECURITY.md
+says what the sandbox promises.
+.SH BUGS
+Report bugs at https://github.com/dani87/sabf/issues, and vulnerabilities as
+.I SECURITY.md
+says.

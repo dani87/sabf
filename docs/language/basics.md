@@ -8,6 +8,7 @@ sabf deploy.sab web1 web2     # arguments for the script are in sys.args
 ```
 
 With `#!/usr/bin/env sabf` as its first line and the execute bit set, a script runs as a command of its own.
+[Running sabf](../cli.md) has sabf's options, such as `--sandbox` and `--dry-run`.
 
 ```sabf
 #!/usr/bin/env sabf
