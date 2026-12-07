@@ -22,6 +22,10 @@
 # A block of any language after <!-- file: NAME --> isn't run: it's written as NAME (a relative path) into the
 # directory of the next example, for modules, config files and templates that the example reads.
 #
+# A ```c block is an example too, for the embedding API (docs/embedding.md): it's compiled into a program, which
+# runs as a script would, without flags; its arguments are the program's. It needs the compiler command and the
+# objects to link, which `make test` passes in SABF_EMBED_CC and SABF_EMBED_LIBS (unset: skipped).
+#
 # needs: full, core, netns, root, systemd, python3, http, proxy; run_tests.sh passes how to run netns and root
 # examples in DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). http runs the example in a network namespace of its own
 # with tools/doc_server.py, which serves localhost:8080 (HTTP), localhost:8443 (HTTPS; ./ca.pem) and ./http.sock.
@@ -47,12 +51,12 @@ TIMEOUT = 60
 
 
 class Example:
-    def __init__(self, path, line, code, flags, args, needs):
-        self.path, self.line, self.code, self.flags, self.needs = path, line, code, flags, needs
+    def __init__(self, path, line, lang, code, flags, args, needs):
+        self.path, self.line, self.lang, self.code, self.flags, self.needs = path, line, lang, code, flags, needs
         self.args = args
         self.output = None          # the expected text, or None without an output block
         self.output_span = None     # (first, last) line index of the output block's fences
-        self.code_end = None        # line index of the sabf block's closing fence
+        self.code_end = None        # line index of the example block's closing fence
         self.files = []             # [name, text] of the file blocks before it, written next to the script
 
 
@@ -82,13 +86,16 @@ def parse(path, lines):
         end = closing(path, lines, i, m.group(1))
         if "file" in directives:
             name = directives["file"]
-            if not name or name.startswith("/") or ".." in name.split("/") or os.path.normpath(name) == "example.sab":
+            if (not name or name.startswith("/") or ".." in name.split("/") or
+                    os.path.normpath(name) in ("example.sab", "example.c", "example")):
                 raise SystemExit("%s:%d: a file name must be a relative path in the example's directory" %
                                  (path, i + 1))
             files.append([name, "".join(lines[i + 1:end])])
-        elif m.group(2) == "sabf":
+        elif m.group(2) in ("sabf", "c"):
             needs = [n.strip() for n in directives.get("needs", "").split(",") if n.strip()]
-            ex = Example(path, i + 1, "".join(lines[i + 1:end]), directives.get("flags", ""),
+            if m.group(2) == "c" and "flags" in directives:
+                raise SystemExit("%s:%d: a C example takes no sabf flags" % (path, i + 1))
+            ex = Example(path, i + 1, m.group(2), "".join(lines[i + 1:end]), directives.get("flags", ""),
                          directives.get("args", ""), needs)
             ex.code_end = end
             ex.files, files = files, []
@@ -102,7 +109,7 @@ def parse(path, lines):
                 end = k
             examples.append(ex)
         elif m.group(2) == "output":
-            raise SystemExit("%s:%d: an output block with no sabf block before it" % (path, i + 1))
+            raise SystemExit("%s:%d: an output block with no sabf or c block before it" % (path, i + 1))
         directives = {}
         i = end + 1
     if files:
@@ -131,6 +138,8 @@ def skip_reason(ex, core):
             return "needs a network namespace and python3 for tools/doc_server.py"
         if need == "proxy" and not (os.environ.get("DOCTEST_NETNS") and shutil.which("python3")):
             return "needs a network namespace and python3 for tools/doc_proxy.py"
+    if ex.lang == "c" and not (os.environ.get("SABF_EMBED_CC") and os.environ.get("SABF_EMBED_LIBS")):
+        return "needs SABF_EMBED_CC and SABF_EMBED_LIBS, which make test sets"
     return None
 
 
@@ -152,11 +161,20 @@ def run(ex, sabf, env):
             os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
             with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                 f.write(text)
-        script = os.path.join(d, "example.sab")
+        script = os.path.join(d, "example.c" if ex.lang == "c" else "example.sab")
         with open(script, "w", encoding="utf-8") as f:
             f.write(ex.code)
+        if ex.lang == "c":  # compiled in the repository, where the paths in SABF_EMBED_* lead
+            program = os.path.join(d, "example")
+            cc = subprocess.run(shlex.split(os.environ["SABF_EMBED_CC"]) + ["-o", program, script] +
+                                shlex.split(os.environ["SABF_EMBED_LIBS"]), capture_output=True)
+            if cc.returncode:
+                return "[can't compile]\n" + (cc.stdout + cc.stderr).decode("utf-8", "replace")
         try:
-            argv = wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"] + shlex.split(ex.args)
+            if ex.lang == "c":
+                argv = wrap + [program] + shlex.split(ex.args)
+            else:
+                argv = wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"] + shlex.split(ex.args)
             r = subprocess.run(argv, cwd=d, env=env,
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:

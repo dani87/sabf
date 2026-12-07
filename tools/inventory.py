@@ -19,7 +19,8 @@
 # (`fs.write(path, data, atomic=true, mode=nil)`, `s.split(sep=nil)`): it must show every keyword parameter the code
 # takes, as name=, and no other. A required one it shows by position (`time.at(year, ...)`) counts if a later call in
 # the section names it (`time.at(year=2026, ...)`). Each option in sabf's usage text (src/main.c) must also be in
-# docs/cli.md and in the man page man/sabf.1.
+# docs/cli.md and in the man page man/sabf.1. Each function in include/sabf.h needs a heading in docs/embedding.md,
+# and each of its constants must be named there.
 
 import os
 import re
@@ -130,6 +131,16 @@ def check_docs(lines, docs_dir):
             if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(option), text):
                 problems.append("not in %s: option %s" % (where, option))
     counts["option"] = len(options)
+    header = open(os.path.join(root, "include", "sabf.h"), encoding="utf-8").read()
+    embedding = open(os.path.join(docs_dir, "embedding.md"), encoding="utf-8").read()
+    functions = sorted(set(re.findall(r"^[^/#\s].*?\b(sabf_\w+)\(", header, re.M)))
+    for function in functions:  # each function of the embedding API gets a heading of its own
+        if not re.search(r"^### +`?%s`?$" % function, embedding, re.M):
+            problems.append("no heading in docs/embedding.md: %s" % function)
+    for constant in sorted(set(re.findall(r"^#define (SABF_\w+)", header, re.M)) - {"SABF_H"}):
+        if "`%s`" % constant not in embedding:
+            problems.append("not named in docs/embedding.md: %s" % constant)
+    counts["API function"] = len(functions)
     for p in problems:
         print(p)
     print("docs: %s; %d problems" % (", ".join("%d %ss" % (n, k) for k, n in sorted(counts.items())), len(problems)))
