@@ -819,8 +819,9 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
     }
 }
 
-// repr: strings in quotes, the way they appear inside lists and dicts.
-void format_value(SabfState *S, Value v, bool repr) {
+// repr: strings in quotes, the way they appear inside lists and dicts. Never inlined: the guard is 8 KB, and
+// inlined into call_value() (through value_to_string) it made every call through there take that much stack.
+SABF_NOINLINE void format_value(SabfState *S, Value v, bool repr) {
     FormatGuard guard;
     guard.count = 0;
     format_inner(S, v, repr, &guard);
