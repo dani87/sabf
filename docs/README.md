@@ -31,6 +31,11 @@ The pages are being written one area at a time. The [README](../README.md) gives
 - [Modules](language/modules.md): `import`, where modules are found, `__name__`
 - [Coming from Python](language/python.md): what's different, and why
 
+## Running sabf
+
+- [Running sabf](cli.md): the command line, exit status, `--sandbox` and `--allow-*`, `--dry-run`, `--audit`,
+  `--confirm`, environment variables; also as the man page [sabf(1)](../man/sabf.1)
+
 ## API reference
 
 - [Built-in functions](api/builtins.md): `print`, `len`, `range`, `str`, `int`, `sorted`, `type` and the rest

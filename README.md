@@ -45,11 +45,12 @@ SABF is a dynamic, interpreted programming language designed for speed, simplici
 
 ## Install
 
-Each release has a static binary for Linux on x86_64 and aarch64 (about 1 MB, no dependencies), with a `SHA256SUMS` file:
+Each release has a static binary for Linux on x86_64 and aarch64 (about 1 MB, no dependencies), the man page `sabf.1`, and a `SHA256SUMS` file:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
 install -m 755 sabf-linux-x86_64 /usr/local/bin/sabf
+install -D -m 644 sabf.1 /usr/local/share/man/man1/sabf.1
 sabf --version
 ```
 
