@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a tag like v0.4.0 (or v0.4.0-rc1 for a pre-release) builds static binaries for x86_64 and
 # aarch64, runs the tests with each, checks that a second build gives the same bytes, and publishes them with an
-# SPDX SBOM each and SHA256SUMS as a GitHub release.
+# SPDX SBOM each, the man page sabf.1 and SHA256SUMS as a GitHub release.
 #
 # On the self-hosted pools (ci.yml says where they come from): each binary is built natively on a machine of its
 # own architecture, x86_64 on `sabf-x64` and aarch64 on `sabf-arm64`, which is up only for a tag.
@@ -74,6 +74,13 @@ jobs:
             sabf-linux-${{ matrix.arch }}
             sabf-linux-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
+      # The man page is the same for both architectures: the x86_64 build hands it on.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'x86_64'
+        with:
+          name: sabf-man
+          path: man/sabf.1
+          if-no-files-found: error
 
   release:
     name: Publish
@@ -84,7 +91,7 @@ jobs:
       id-token: write       # sign the provenance attestation
       attestations: write
     # A self-hosted slot keeps its work directory between jobs, so the release is assembled in a directory made empty
-    # here: nothing but the two binaries and their SBOMs just built can end up in it.
+    # here: nothing but the two binaries, their SBOMs and the man page just built can end up in it.
     defaults:
       run:
         working-directory: dist
@@ -97,18 +104,24 @@ jobs:
           pattern: sabf-linux-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sabf-man
+          path: dist
       - name: Checksums
         run: |
           chmod +x sabf-linux-x86_64 sabf-linux-aarch64
-          sha256sum sabf-linux-* > SHA256SUMS
+          sha256sum sabf-linux-* sabf.1 > SHA256SUMS
           cat SHA256SUMS
-      # Provenance for the binaries and the SBOMs (gh attestation verify, in SECURITY.md). GitHub offers attestations
-      # for private repositories only on Enterprise Cloud, so this step turns on by itself once the repository is
-      # public.
+      # Provenance for the binaries, the SBOMs and the man page (gh attestation verify, in SECURITY.md). GitHub offers
+      # attestations for private repositories only on Enterprise Cloud, so this step turns on by itself once the
+      # repository is public.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: dist/sabf-linux-*
+          subject-path: |
+            dist/sabf-linux-*
+            dist/sabf.1
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -117,4 +130,5 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "SABF ${GITHUB_REF_NAME#v}" --generate-notes $prerelease \
-            sabf-linux-x86_64 sabf-linux-aarch64 sabf-linux-x86_64.spdx.json sabf-linux-aarch64.spdx.json SHA256SUMS
+            sabf-linux-x86_64 sabf-linux-aarch64 sabf-linux-x86_64.spdx.json sabf-linux-aarch64.spdx.json sabf.1 \
+            SHA256SUMS

@@ -59,7 +59,8 @@ Each release lists them, with versions, in an SPDX SBOM per binary (`sabf-linux-
 
 ## Verifying a release
 
-Each release has SHA-256 checksums (`SHA256SUMS`) and GitHub build attestations for the binaries and the SBOMs:
+Each release has SHA-256 checksums (`SHA256SUMS`) and GitHub build attestations for the binaries, the SBOMs and the
+man page:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
