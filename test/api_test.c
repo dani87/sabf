@@ -128,6 +128,32 @@ static void test_memory_error_caught_when_full(void) {
     sabf_free(S);
 }
 
+// A run that leaves the memory full to the last bytes doesn't strand the state: setting the args and starting
+// the next run (its __name__, parsing, imports) take no room from the limit, so that run can let go.
+static void test_full_memory_next_run(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 1024 * 1024);
+    const char *fill =
+        "keep = [nil] * 20000\n"
+        "i = 0\n"
+        "n = 4096\n"
+        "while n >= 1:\n"
+        "    try:\n"
+        "        while true:\n"
+        "            keep[i] = \"x\" * n\n"
+        "            i += 1\n"
+        "    except MemoryError:\n"
+        "        n = n // 2\n";
+    CHECK(sabf_run(S, fill) == SABF_OK);
+    CHECK(sabf_run(S, "x = \"no room\" + \"left\"") == SABF_ERROR);
+    CHECK(strcmp(sabf_error_kind(S), "MemoryError") == 0);
+    const char *argv[] = {"one", "two"};
+    CHECK(sabf_set_args(S, 2, argv) == SABF_OK);
+    CHECK(sabf_run(S, "keep = nil") == SABF_OK);
+    CHECK(sabf_run(S, "t = \"x\" * 100000\nif sys.args != [\"one\", \"two\"]: boom()") == SABF_OK);
+    sabf_free(S);
+}
+
 static void test_functions_outlive_their_run(void) {
     SabfState *S = sabf_new();
     CHECK(sabf_run(S, "def make(n):\n    def get():\n        return n * 2\n    return get\ng = make(21)") == SABF_OK);
@@ -507,6 +533,7 @@ int main(void) {
     test_syntax_error_runs_nothing();
     test_memory_limit();
     test_memory_error_caught_when_full();
+    test_full_memory_next_run();
     test_command_output_limit();
     test_file_read_limit();
     test_functions_outlive_their_run();

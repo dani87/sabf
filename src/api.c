@@ -355,6 +355,7 @@ int protected_call(SabfState *S, void (*fn)(SabfState *, const void *), const vo
     }
 
     S->error_jmp = outer;
+    S->setting_up = false;
     S->sp = 0;
     S->depth = 0;
     S->line = 0;
@@ -373,12 +374,14 @@ typedef struct {
 
 static void run_source(SabfState *S, const void *arg) {
     const Script *script = arg;
+    S->setting_up = true;
     set_main_file(S, script->path);
     Program *program = parse_program(S, script->source, 0);
     load_imports(S, program, script->path ? source_dir(S, script->path) : NULL);
     define_global(S, "__name__", make_string(S, "__main__", 8));
     define_global(S, "__file__", script->path ? make_string(S, script->path, strlen(script->path)) : make_nil());
     resolve_program(S, program);
+    S->setting_up = false;
     exec_program(S, program);
 }
 
@@ -433,6 +436,7 @@ void set_sys_member(SabfState *S, const char *name, Value v) {
 
 static void build_args(SabfState *S, const void *arg) {
     const ArgsList *a = arg;
+    S->setting_up = true;
     Value lst = new_list(S, a->argc);
     push(S, lst);
     for (int i = 0; i < a->argc; ++i) {

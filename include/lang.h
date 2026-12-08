@@ -331,6 +331,7 @@ struct SabfState {
     size_t  bytes_allocated;
     size_t  next_gc;
     size_t  memory_limit;     // 0 = unlimited
+    bool    setting_up;       // a run's set-up or sabf_set_args: the limit refuses nothing (protected_call clears it)
     Obj   **gray;             // mark worklist (plain malloc, not counted)
     int     gray_count;
     int     gray_capacity;

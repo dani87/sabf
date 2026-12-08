@@ -105,11 +105,11 @@ MemoryError: Out of memory: script exceeded the 1048576 byte limit on line 3
 512000
 ```
 
-A run that stops with the memory full to its last bytes can leave too little for the next script to get going: it
-may fail with a `MemoryError` on its first line, or while it is parsed, as its string constants are values too
-(that error names no line). Raise the cap for one run that lets go of the big values (`big = nil`), then set it
-back. The interpreter's own memory, such as the rest of the parsed code of every script the state has run, isn't
-counted.
+A run that leaves the memory full to its last bytes doesn't stop the next one from starting: the values the
+interpreter makes before the script's first line runs, such as `__name__` and `__file__`, and the `sys.args` list
+`sabf_set_args` makes are never refused. So a run such as `big = nil`, which needs no memory of its own, can always
+let go of what fills it. The interpreter's own memory, such as the parsed code of every script the state has run,
+isn't counted.
 
 A run has no time limit; a script can use `timeout=` on the commands it runs.
 
