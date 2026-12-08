@@ -80,6 +80,9 @@ build/mbedtls/flags: FORCE
 	@mkdir -p build/mbedtls
 	@echo '$(CC) $(TLS_CFLAGS)' | cmp -s - $@ || echo '$(CC) $(TLS_CFLAGS)' > $@
 
+# tools/doctest.py compiles the C examples in docs/embedding.md with these, the way api_test is linked
+test: export SABF_EMBED_CC = $(CC) $(CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -pthread
+test: export SABF_EMBED_LIBS = $(LIB_OBJ) $(TLS_OBJ) $(LDFLAGS) $(LDLIBS)
 test: sabf api_test
 	./run_tests.sh
 	./api_test

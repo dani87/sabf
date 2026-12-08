@@ -56,7 +56,7 @@ sabf --version
 
 Each binary also comes with an SPDX SBOM and a GitHub build attestation, and can be rebuilt byte for byte from its tag: see [SECURITY.md](SECURITY.md), which also says what sabf's sandbox promises and how to report a vulnerability.
 
-To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary about half the size (about 550 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build.
+To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary about half the size (about 550 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build. [docs/embedding.md](docs/embedding.md) shows how to run scripts from a C program.
 
 ---
 

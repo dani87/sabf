@@ -35,6 +35,7 @@ The pages are being written one area at a time. The [README](../README.md) gives
 
 - [Running sabf](cli.md): the command line, exit status, `--sandbox` and `--allow-*`, `--dry-run`, `--audit`,
   `--confirm`, environment variables; also as the man page [sabf(1)](../man/sabf.1)
+- [Embedding SABF](embedding.md): running scripts from a C program through `include/sabf.h`
 
 ## API reference
 
@@ -94,6 +95,10 @@ namespace of its own, with `tools/doc_server.py` serving HTTP on `localhost:8080
 in `ca.pem`) and HTTP on the unix socket `http.sock`; the server's comment lists its paths. `proxy` runs a
 [`serve.auth()`](api/serve.md#serveauth) or [`serve.spoe()`](api/serve.md#servespoe) example in a network namespace
 of its own, under `tools/doc_proxy.py`, which asks it as a reverse proxy would and then stops it.
+
+A ` ```c ` block is an example of the [embedding API](embedding.md): it's compiled into a program, which runs as a
+script would and takes the arguments of `<!-- args: -->`. `make test` passes the compiler command and the objects to
+link in `SABF_EMBED_CC` and `SABF_EMBED_LIBS`; without them, C examples are skipped.
 
 A block after `<!-- file: NAME -->`, in any language, isn't run. It's saved as `NAME`, a relative path, in the
 directory of the next example, for the modules, config files and templates that example reads:
