@@ -97,7 +97,7 @@ in `ca.pem`) and HTTP on the unix socket `http.sock`; the server's comment lists
 of its own, under `tools/doc_proxy.py`, which asks it as a reverse proxy would and then stops it.
 
 A ` ```c ` block is an example of the [embedding API](embedding.md): it's compiled into a program, which runs as a
-script would and takes the arguments of `<!-- args: -->`. `make test` passes the compiler command and the objects to
+script would and takes the arguments of `<!-- args: -->`. `make test` passes the compiler command and what to
 link in `SABF_EMBED_CC` and `SABF_EMBED_LIBS`; without them, C examples are skipped.
 
 A block after `<!-- file: NAME -->`, in any language, isn't run. It's saved as `NAME`, a relative path, in the

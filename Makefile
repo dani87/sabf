@@ -47,6 +47,19 @@ sabf: build/main.o $(LIB_OBJ) $(TLS_OBJ)
 api_test: build/api_test.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -pthread -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
+# libsabf.a, for embedding (docs/embedding.md): the library's objects and Mbed TLS's linked into one object with
+# the link-time optimization done, so any compiler and linker can use it, and only include/sabf.h's functions left
+# global, so the interpreter's own names can't clash with a program's.
+API_NAMES = ${shell sed -n 's/^[a-zA-Z].*[ *]\(sabf_[a-z_]*\)(.*/\1/p' include/sabf.h}
+OBJCOPY = objcopy
+# gcc keeps LTO code in a -r link unless told not to; clang has no such option and emits machine code anyway
+NOLTO_REL = ${shell $(CC) -flinker-output=nolto-rel -E -x c /dev/null >/dev/null 2>&1 && echo -flinker-output=nolto-rel}
+libsabf.a: $(LIB_OBJ) $(TLS_OBJ) include/sabf.h
+	$(CC) $(CFLAGS) $(BUILD_FLAGS) -r $(NOLTO_REL) -o build/libsabf.o $(LIB_OBJ) $(TLS_OBJ)
+	$(OBJCOPY) $(patsubst %,--keep-global-symbol=%,$(API_NAMES)) build/libsabf.o
+	rm -f $@
+	$(AR) rcs $@ build/libsabf.o
+
 inventory: build/inventory.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
@@ -80,15 +93,15 @@ build/mbedtls/flags: FORCE
 	@mkdir -p build/mbedtls
 	@echo '$(CC) $(TLS_CFLAGS)' | cmp -s - $@ || echo '$(CC) $(TLS_CFLAGS)' > $@
 
-# tools/doctest.py compiles the C examples in docs/embedding.md with these, the way api_test is linked
-test: export SABF_EMBED_CC = $(CC) $(CPPFLAGS) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -pthread
-test: export SABF_EMBED_LIBS = $(LIB_OBJ) $(TLS_OBJ) $(LDFLAGS) $(LDLIBS)
-test: sabf api_test
+# tools/doctest.py compiles the C examples in docs/embedding.md with these: against libsabf.a, as a program would
+test: export SABF_EMBED_CC = $(CC) $(CPPFLAGS) $(CFLAGS) $(LINK_FLAGS) -pthread
+test: export SABF_EMBED_LIBS = libsabf.a $(LDFLAGS) $(LDLIBS)
+test: sabf api_test libsabf.a
 	./run_tests.sh
 	./api_test
 
 clean:
-	rm -f sabf api_test inventory
+	rm -f sabf api_test inventory libsabf.a
 	rm -rf build
 
 FORCE:
