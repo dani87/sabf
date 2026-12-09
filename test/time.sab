@@ -66,6 +66,10 @@ print(time.parse("1\x002026", "%d\x00%Y", zone="UTC"))  # 2026-01-01T00:00:00Z (
 
 # A zone file without abbreviations gives an empty %Z (test/zoneinfo/Test: made by hand)
 print(repr(t.in_zone("Test/NoAbbr").format("%H:%M %Z|")))  # "10:30 |"
+# A long one (100 characters) comes out whole, as in Python
+long = t.in_zone("Test/LongAbbr")
+print(long.format("%H:%M %Z|"))  # 10:30 ABCDEFGHIJ...ABCDEFGHIJ|
+print(len(long.format("%Z")), len(f"{long:%Z %z}"))  # 100 106
 
 # JSON writes times as ISO 8601 text
 print(json.text({"at": t, "local": local}))  # {"at": "2026-11-04T09:30:00Z", "local": "2026-11-04T10:30:00+01:00"}

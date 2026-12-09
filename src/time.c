@@ -536,7 +536,7 @@ static void put(SabfState *S, const char *fmt, ...) {
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    scratch_append(S, buf, (size_t)n);
+    if (n > 0) scratch_append(S, buf, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1);
 }
 
 static void put_offset(SabfState *S, int32_t off, bool colon) {
@@ -650,7 +650,7 @@ static void format_codes(SabfState *S, const Civil *c, const ObjTime *t, const c
                     break;
                 }
                 sabf_raise(S, ERR_VALUE, line, "Unknown time format code '%%:'");
-            case 'Z': put(S, "%s", c->abbr); break;
+            case 'Z': scratch_append(S, c->abbr, strlen(c->abbr)); break;  // a TZif one may be longer than put's buf
             case '%': scratch_append(S, "%", 1); break;
             default:
                 sabf_raise(S, ERR_VALUE, line, "Unknown time format code '%%%c'", fmt[i]);
