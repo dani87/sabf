@@ -21,6 +21,11 @@ The pages are being written one area at a time. The [README](../README.md) gives
 New to SABF? [Getting started](getting-started.md) goes from installing `sabf` to a script that checks a server's
 health: a first script, running commands, reading files, and trying a script safely.
 
+## Cookbook
+
+[Whole scripts](cookbook/README.md) for everyday jobs: alerting on a log, waiting for dependencies, a config file
+from a template, checking many servers at once, keeping services running.
+
 ## The language
 
 - [Basics](language/basics.md): running a script, the layout of a file, what's built in
