@@ -38,6 +38,10 @@ jobs:
       - name: Check that the tests use every built-in
         if: matrix.cc == 'gcc'
         run: make inventory CC=gcc CFLAGS="-Wall -Wextra -Werror -std=c99 -O2" && python3 -I tools/inventory.py
+      # Every built-in, method, value, error kind, CLI option and API function must have its place in docs/
+      - name: Check that the docs cover every built-in
+        if: matrix.cc == 'gcc'
+        run: python3 -I tools/inventory.py --docs
       # FAST() shortcuts off (utils.h): the general routes must give the same results
       - name: Build & test without the fast paths
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2 -DSABF_SLOW_PATHS"
