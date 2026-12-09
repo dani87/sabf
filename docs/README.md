@@ -24,7 +24,8 @@ health: a first script, running commands, reading files, and trying a script saf
 ## Cookbook
 
 [Whole scripts](cookbook/README.md) for everyday jobs: alerting on a log, waiting for dependencies, a config file
-from a template, checking many servers at once, keeping services running.
+from a template, checking many servers at once, keeping services running; and for the network: a firewall as code,
+moving the uplink into a bridge, forward auth for nginx and Traefik, banning login floods from HAProxy.
 
 ## The language
 
@@ -117,6 +118,9 @@ directory of the next example, for the modules, config files and templates that 
 limit = 90
 ```
 ````
+
+`<!-- before: NAME -->` on an example runs such a file, a script, with sabf first, in the same network namespace:
+it sets the stage, such as a link and routes that a script for a real server expects to find.
 
 `python3 -I tools/doctest.py --update` rewrites the output block of every failing example from what it prints now,
 or adds a missing block. It leaves blocks that hold `...` alone. Review the diff afterwards.

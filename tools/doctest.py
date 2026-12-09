@@ -22,6 +22,9 @@
 # A block of any language after <!-- file: NAME --> isn't run: it's written as NAME (a relative path) into the
 # directory of the next example, for modules, config files and templates that the example reads.
 #
+# <!-- before: NAME --> on an example runs the file block NAME with sabf first, in the same network namespace, to set
+# the stage: such as a link and routes that a script for a real server expects to find. What it prints shows too.
+#
 # A ```c block is an example too, for the embedding API (docs/embedding.md): it's compiled into a program, which
 # runs as a script would, without flags; its arguments are the program's. It needs the compiler command and
 # what to link, which `make test` passes in SABF_EMBED_CC and SABF_EMBED_LIBS (unset: skipped).
@@ -44,7 +47,7 @@ import sys
 import tempfile
 
 FENCE = re.compile(r"^(`{3,})([\w-]*)\s*$")   # a block ends at a line of at least as many backticks
-DIRECTIVE = re.compile(r"^<!--\s*(flags|args|needs|file):\s*(.*?)\s*-->\s*$")
+DIRECTIVE = re.compile(r"^<!--\s*(flags|args|needs|file|before):\s*(.*?)\s*-->\s*$")
 AUDIT_MASKS = [(re.compile(r'"time":"[^"]*"'), '"time":"T"'), (re.compile(r'"pid":[0-9]+'), '"pid":0'),
                (re.compile(r'"uid":[0-9]+'), '"uid":0'), (re.compile(r'"ms":[0-9.]+'), '"ms":0')]
 TIMEOUT = 60
@@ -58,6 +61,7 @@ class Example:
         self.output_span = None     # (first, last) line index of the output block's fences
         self.code_end = None        # line index of the example block's closing fence
         self.files = []             # [name, text] of the file blocks before it, written next to the script
+        self.before = ""            # a file block's name: a script that sets the stage, run first in the same place
 
 
 def closing(path, lines, i, ticks):
@@ -99,6 +103,9 @@ def parse(path, lines):
                          directives.get("args", ""), needs)
             ex.code_end = end
             ex.files, files = files, []
+            ex.before = directives.get("before", "")
+            if ex.before and (ex.lang != "sabf" or ex.before not in [name for name, _ in ex.files]):
+                raise SystemExit("%s:%d: before: names a file block of this example" % (path, i + 1))
             j = end + 1
             while j < len(lines) and not lines[j].strip():
                 j += 1
@@ -175,6 +182,9 @@ def run(ex, sabf, env):
                 argv = wrap + [program] + shlex.split(ex.args)
             else:
                 argv = wrap + [sabf] + shlex.split(ex.flags) + ["example.sab"] + shlex.split(ex.args)
+                if ex.before:  # in the same network namespace, so what it sets up is there for the example
+                    argv = wrap + ["sh", "-c", '"$0" "$1" || exit; shift; exec "$0" "$@"', sabf, ex.before] + \
+                        argv[len(wrap) + 1:]
             r = subprocess.run(argv, cwd=d, env=env,
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:

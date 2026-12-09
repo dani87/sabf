@@ -14,3 +14,14 @@ servers that stand in for the real ones.
   ones that are down.
 - [Keeping services running](services.md): make sure systemd services are enabled and running, and show the log of
   one that won't start.
+
+For the network, the firewall and reverse proxies:
+
+- [A firewall from a script](firewall.md): the firewall as code, shown as a diff, applied in one step and rolled
+  back by itself unless confirmed from a new login.
+- [Moving the uplink into a bridge](bridge.md): move a server's address and routes to a bridge for VMs, and roll
+  back at once if the gateway stops answering.
+- [Internal sites by network](forward-auth.md): forward auth for nginx and Traefik, from one file of which networks
+  may reach which site, with access that ends by itself.
+- [Banning login floods from HAProxy](login-guard.md): an SPOE agent that counts login attempts per address and
+  bans floods at the firewall.
