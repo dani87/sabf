@@ -16,7 +16,7 @@ db1    database
 ```
 
 The pages are being written one area at a time. The [README](../README.md) gives an overview of every feature, and
-[SECURITY.md](../SECURITY.md) says what the sandbox promises.
+[SECURITY.md](../SECURITY.md) says what the sandbox promises; the [security model](security.md) explains it.
 
 New to SABF? [Getting started](getting-started.md) goes from installing `sabf` to a script that checks a server's
 health: a first script, running commands, reading files, and trying a script safely.
@@ -45,6 +45,8 @@ moving the uplink into a bridge, forward auth for nginx and Traefik, banning log
 - [Running sabf](cli.md): the command line, exit status, `--sandbox` and `--allow-*`, `--dry-run`, `--audit`,
   `--confirm`, environment variables; also as the man page [sabf(1)](../man/sabf.1)
 - [Embedding SABF](embedding.md): running scripts from a C program through `include/sabf.h`
+- [Security model](security.md): what sabf protects against, and how to use the sandbox, `--dry-run`, `--audit` and
+  `confirm=` for scripts you didn't write, for root jobs and for changes that could lock you out
 
 ## API reference
 
