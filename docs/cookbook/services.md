@@ -39,7 +39,7 @@ for name in SERVICES:
         started = systemd.start(name)
     except CommandError as e:
         print(f"{name}: won't start ({e.result}):")
-        for message in e.journal:
+        for message in e.journal or []:
             print("   ", message)
         down.append(name)
         continue
@@ -80,7 +80,8 @@ again, until its database is up.
   reports only what it changed.
 - `systemd.start()` waits until systemd has started the unit, and a unit that fails to start is a `CommandError`.
   `e.result` is systemd's word for how it ended, and `e.journal` is the list of messages logged about the unit
-  since the start began: its own output and systemd's.
+  since the start began: its own output and systemd's. It is `nil` when the script may not read the journal, hence
+  the `or []`.
 - [`journal.send()`](../api/journal.md#journalsend) logs each change to the journal under the script's name, so
   `journalctl -t services.sab` shows what the script did and when. A dry run still writes to the journal, so the
   script skips that when `sys.dry_run` is true.

@@ -141,7 +141,9 @@ These ask systemd to start, stop, restart or reload a unit, as `systemctl` does,
 
 A unit that fails to start is a CommandError, which says how it failed and, if the unit logged something, the last
 line of its log. The error's `unit`, `job` and `result` give the unit's name, `"failed"`, and systemd's word for how
-it ended. `journal` holds the messages logged about the unit since the start began, its own and systemd's.
+it ended. `journal` is a list of the messages logged about the unit since the start began, its own and systemd's:
+up to the last 10, oldest first, one string each. It is `nil` when the journal can't be read here: without
+journalctl, or under restrictions without `--allow-sys=journal`.
 
 <!-- needs: full, systemd -->
 ```sabf
