@@ -13,6 +13,9 @@ unless they ask not to be named.
 
 ## What sabf promises
 
+[docs/security.md](docs/security.md) explains these promises and gaps, and how to use the sandbox, `--audit` and
+commit-confirmed changes.
+
 - **The sandbox is a security boundary.** With `--sandbox` or any `--allow-*` option, a script can only do and
   read what its allow list grants. Anything else raises `NotAllowedError` before it happens, also inside
   `parallel()` workers, templates and imported modules, and the script can't widen its own list. The same holds
