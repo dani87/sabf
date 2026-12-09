@@ -18,6 +18,9 @@ db1    database
 The pages are being written one area at a time. The [README](../README.md) gives an overview of every feature, and
 [SECURITY.md](../SECURITY.md) says what the sandbox promises.
 
+New to SABF? [Getting started](getting-started.md) goes from installing `sabf` to a script that checks a server's
+health: a first script, running commands, reading files, and trying a script safely.
+
 ## The language
 
 - [Basics](language/basics.md): running a script, the layout of a file, what's built in
