@@ -23,8 +23,8 @@
 # directory of the next example, for modules, config files and templates that the example reads.
 #
 # A ```c block is an example too, for the embedding API (docs/embedding.md): it's compiled into a program, which
-# runs as a script would, without flags; its arguments are the program's. It needs the compiler command and the
-# objects to link, which `make test` passes in SABF_EMBED_CC and SABF_EMBED_LIBS (unset: skipped).
+# runs as a script would, without flags; its arguments are the program's. It needs the compiler command and
+# what to link, which `make test` passes in SABF_EMBED_CC and SABF_EMBED_LIBS (unset: skipped).
 #
 # needs: full, core, netns, root, systemd, python3, http, proxy; run_tests.sh passes how to run netns and root
 # examples in DOCTEST_NETNS / DOCTEST_ROOT (unset: skipped). http runs the example in a network namespace of its own

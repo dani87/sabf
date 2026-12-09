@@ -82,10 +82,13 @@ int sabf_exit_code(const SabfState *S);
 #define SABF_ALLOW_READ   1  // item: a file, or a directory and everything in it
 #define SABF_ALLOW_WRITE  2  // item: as for SABF_ALLOW_READ
 #define SABF_ALLOW_ENV    3  // item: the name of an environment variable
-#define SABF_ALLOW_NET    4  // item: "host" or "host:port" ("[::1]:80"), matched against the name a script uses
-#define SABF_ALLOW_FW     5  // item: a firewall table name ("sabf"), or family and name ("inet sabf")
-#define SABF_ALLOW_SYS    6  // item: "net" (reading network state: net.links, net.routes, net.sockets, ...) or
-                             // "systemd" (reading units: systemd.unit, systemd.units)
+#define SABF_ALLOW_NET    4  // item: "host" or "host:port" ("[::1]:80"), matched against the name a script uses,
+                             // or a unix socket's "/path"
+#define SABF_ALLOW_FW     5  // item: a firewall table name ("sabf"), family and name ("inet:sabf"), "log:N" (reading
+                             // NFLOG group N: fw.packets) or "conntrack" (net.conntrack, net.conntrack_drop)
+#define SABF_ALLOW_SYS    6  // item: "net" (reading network state: net.links, net.routes, net.sockets, ...),
+                             // "systemd" (reading units: systemd.unit, systemd.units) or "journal" (journal.read,
+                             // journal.follow, journal.send)
 #define SABF_ALLOW_NETCFG 7  // item: a network link name the script may change (net.link_set, net.addr_add, ...)
 #define SABF_ALLOW_SYSTEMD 8 // item: a systemd unit the script may change ("nginx" is nginx.service)
 int sabf_restrict(SabfState *S);

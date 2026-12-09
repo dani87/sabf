@@ -43,21 +43,20 @@ The examples on this page are tested: `make test` compiles each one, runs it and
 
 ## Building
 
-There is no library to install yet. `make` builds the interpreter's objects in `build/`, and a program links
-them, as `make api_test` does for the API's own tests: every object in `build/` except `main.o` (sabf's command
-line), `api_test.o` and `inventory.o`, and those in `build/mbedtls/`. The objects are built with link-time
-optimization, so the program must be linked by the same compiler, with `-flto=auto`:
+`make libsabf.a` builds the interpreter as a static library, and a program links it with `-lm`:
 
 ```sh
-make -j8
-gcc -Iinclude -O2 -flto=auto -pthread -o check check.c \
-    $(ls build/*.o | grep -v -e /main.o -e /api_test.o -e /inventory.o) build/mbedtls/*.o -lm
+make -j8 libsabf.a
+gcc -Iinclude -O2 -Wl,--gc-sections -o check check.c libsabf.a -lm
 ```
 
+The library holds one object, with the link-time optimization already done, so any C compiler and linker can use
+it. Only the functions of `include/sabf.h` are visible to the program, so the interpreter's own names can't clash
+with the program's. `-Wl,--gc-sections` leaves out the parts of the interpreter the program never reaches.
+
 `make MODULES=core` leaves out the modules that only a system administration tool needs (`fw`, `net`'s netlink
-functions, `systemd`, `journal`, `http`, `serve`) and Mbed TLS, for a binary about half the size; there is no
-`build/mbedtls/` then, so leave it out of the command. A script that uses one of them gets an `ImportError`.
-Run `make clean` before switching between the two builds, so no objects of the other one are left in `build/`.
+functions, `systemd`, `journal`, `http`, `serve`) and Mbed TLS, for a library about half the size. A script that
+uses one of them gets an `ImportError`. Run `make clean` before switching between the two builds.
 
 SABF is free under the GPL 3. To embed it in a program that isn't, see the commercial license in the
 [README](../README.md#license).
@@ -105,11 +104,11 @@ MemoryError: Out of memory: script exceeded the 1048576 byte limit on line 3
 512000
 ```
 
-A run that stops with the memory full to its last bytes can leave too little for the next script to get going: it
-may fail with a `MemoryError` on its first line, or while it is parsed, as its string constants are values too
-(that error names no line). Raise the cap for one run that lets go of the big values (`big = nil`), then set it
-back. The interpreter's own memory, such as the rest of the parsed code of every script the state has run, isn't
-counted.
+A run that leaves the memory full to its last bytes doesn't stop the next one from starting: the values the
+interpreter makes before the script's first line runs, such as `__name__` and `__file__`, and the `sys.args` list
+`sabf_set_args` makes are never refused. So a run such as `big = nil`, which needs no memory of its own, can always
+let go of what fills it. The interpreter's own memory, such as the parsed code of every script the state has run,
+isn't counted.
 
 A run has no time limit; a script can use `timeout=` on the commands it runs.
 

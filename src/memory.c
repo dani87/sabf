@@ -271,7 +271,8 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
 #else
         if (S->bytes_allocated + grow > S->next_gc) sabf_collect(S);
 #endif
-        if (S->memory_limit && S->bytes_allocated + grow > S->memory_limit) {
+        // Set-up is exempt, so a run can start when the last one left the memory full, and let go of it
+        if (S->memory_limit && !S->setting_up && S->bytes_allocated + grow > S->memory_limit) {
             sabf_collect(S);
             if (S->bytes_allocated + grow > S->memory_limit)
                 sabf_raise(S, ERR_MEMORY, S->line, "Out of memory: script exceeded the %zu byte limit",
