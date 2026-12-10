@@ -290,9 +290,12 @@ struct ObjStream {
 #define RE_CACHE_SIZE  32     // compiled patterns kept by re.*("...") calls
 #define TEMPLATE_BUILTINS 22  // the built-ins templates see (template.c)
 // A line number carries its file in the high bits: (file index << FILE_SHIFT) + line. File 0 is the main
-// script, so its lines are plain numbers. template.c's lines start at 1 << 30, above every file's.
+// script, so its lines are plain numbers. A template expression's line is LINE_BASE + its template line
+// (template.c), above every file's.
 #define FILE_SHIFT     20
 #define FILES_MAX      1024   // the main script and up to 1023 modules
+#define LINE_BASE      (1 << 30)
+#define TEMPLATE_CACHE 64     // parsed templates kept (template.c); those with a lambda are kept for good
 #define LINE_NUMBER(line) ((line) & ((1 << FILE_SHIFT) - 1))
 
 typedef struct ArenaBlock ArenaBlock;
@@ -380,7 +383,7 @@ struct SabfState {
     Value    env;             // the env dict, which run() passes to commands
     Value    re_cache[RE_CACHE_SIZE];  // recently compiled patterns (re.c), replaced in turn
     Value    template_builtins[TEMPLATE_BUILTINS];  // what templates see of the built-ins (template.c)
-    struct Template **templates;       // parsed templates by text (template.c; in the arena)
+    struct TemplateCache *templates;   // parsed templates by text (template.c; each in an arena of its own)
     ObjModule **modules;      // every module loaded (module.c; GC roots)
     int      module_count, module_capacity;
     const char **files;       // path of each file by index (see FILE_SHIFT; in the arena); [0] the main script's or NULL
@@ -441,6 +444,10 @@ void  free_objects(SabfState *S);
 void  pool_destroy(SabfState *S);
 void *arena_alloc(SabfState *S, size_t size);
 void  arena_free(SabfState *S);
+size_t arena_size(const ArenaBlock *block);
+void  arena_release(ArenaBlock *block);
+void  memory_charge(SabfState *S, size_t n);
+void  memory_release(SabfState *S, size_t n);
 // The value stack (GC roots). Inline: every evaluation step uses them.
 static inline void push(SabfState *S, Value v) {
     if (S->sp >= STACK_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Expression too complex");
@@ -502,6 +509,7 @@ Value ip_from_text(SabfState *S, const char *s, size_t len);  // ip.c: an addres
         if ((S)->deadline != 0 && ++(S)->deadline_ticks >= 64) deadline_check(S, line); \
     } while (0)
 void define_template(SabfState *S); // template.c: the template namespace (after the built-ins it shows)
+void free_templates(SabfState *S);  // template.c: the cached templates' arenas (sabf_free)
 Value journal_tail(SabfState *S, const char *unit, bool user, double since, int n, char *own, size_t size, int line);
 // systemd.c: name as systemd takes it into out (256 bytes; ".service" added if it has no type); NULL or the problem
 const char *systemd_unit_name(const char *name, bool glob, char *out);

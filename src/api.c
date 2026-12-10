@@ -307,6 +307,7 @@ void sabf_free(SabfState *S) {
     free_objects(S);
     time_free(S);
     http_free(S);
+    free_templates(S);  // before arena_free: the cache itself is in the arena
     arena_free(S);
     for (int i = 0; i < S->global_count; ++i) free(S->global_names[i]);
     free(S->global_names);

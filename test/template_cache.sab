@@ -1,0 +1,51 @@
+# The template cache: at most 64 parsed templates, the oldest not being rendered making room; a template
+# with a lambda is kept for good, and one rendered while all 64 are in use is dropped after its render
+
+# More distinct texts than the cache holds: each still renders right, also after it was dropped
+outs = []
+for i in range(200):
+    outs.append(template.render("{{ 'n' + str(n) }} " + str(i), {"n": i}))
+print(outs[0], outs[63], outs[64], outs[199])  # n0 0 n63 63 n64 64 n199 199
+print(template.render("{{ 'n' + str(n) }} " + str(0), {"n": 7}))  # n7 0
+
+# Renders nested deeper than the cache: every template in the chain is in use while the next one parses
+def nest(depth):
+    if depth == 0:
+        return "bottom"
+    text = "[{{ depth }} {{ nest(depth - 1) }}]{# " + str(depth) + " #}"  # a text of its own per depth
+    return template.render(text, {"depth": depth, "nest": nest})
+print(len(nest(70)), nest(70)[:20])  # 347 [70 [69 [68 [67 [66
+print(nest(3))  # [3 [2 [1 bottom]]]
+
+# The same text inside its own render: it stays cached while in use
+def again(n):
+    if n == 0:
+        return "end"
+    return template.render("<{{ again(n - 1) }}>", {"again": again, "n": n})
+print(again(3))  # <<<end>>>
+
+# Functions made in a template outlive it, also after many other templates have been parsed
+made = []
+for i in range(100):
+    template.render("{{ made.append(lambda x, y=" + str(i) + ": 'f' + str(x + y)) }}", {"made": made})
+for i in range(300):
+    template.render("{{ 1 }} " + str(i))
+print(made[0](1), made[99](1), made[50](x=0, y=1))  # f1 f100 f1
+
+# Keyword calls in templates, to script functions and to functions the template made
+def pair(a, b=2):
+    return f"{a}/{b}"
+for i in range(100):
+    out = template.render("{{ pair(b=n, a='x') }} {{ (lambda p, q: p + q)(q='Q', p='P') }}" + " " * i, {"pair": pair, "n": i})
+print(out.strip())  # x/99 PQ
+
+# An error while parsing, or while rendering, leaves the cache usable
+try:
+    template.render("{{ (1 + ) }}")
+except SyntaxError as e:
+    print("SyntaxError:", e)  # SyntaxError: template line 1: Unexpected ')'
+try:
+    template.render("{{ boom }}")
+except NameError as e:
+    print("NameError:", e)  # NameError: template line 1: 'boom' isn't defined (templates see only vars and built-ins)
+print(template.render("{{ 'ok' }} {{ x }}", {"x": 1}))  # ok 1

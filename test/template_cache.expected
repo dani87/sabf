@@ -1,0 +1,10 @@
+n0 0 n63 63 n64 64 n199 199
+n7 0
+347 [70 [69 [68 [67 [66 
+[3 [2 [1 bottom]]]
+<<<end>>>
+f1 f100 f1
+x/99 PQ
+SyntaxError: template line 1: Unexpected ')'
+NameError: template line 1: 'boom' isn't defined (templates see only vars and built-ins)
+ok 1
