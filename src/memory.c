@@ -18,6 +18,7 @@
 
 #define GC_MIN_THRESHOLD (4 * 1024 * 1024)
 #define ARENA_BLOCK_SIZE (16 * 1024)
+#define ARENA_FIRST_BLOCK 1024
 
 // Small blocks (up to POOL_MAX bytes) come from 64 KB pages, each serving one size class in
 // POOL_STEP steps, much like Python's pymalloc: no per-block header, freeing is a push onto the
@@ -511,7 +512,10 @@ void *arena_alloc(SabfState *S, size_t size) {
     size = (size + 7) & ~(size_t)7;  // keep 8-byte alignment
     ArenaBlock *block = S->arena;
     if (!block || block->used + size > block->capacity) {
-        size_t capacity = size > ARENA_BLOCK_SIZE ? size : ARENA_BLOCK_SIZE;
+        // Blocks double from ARENA_FIRST_BLOCK, so a small template's own arena stays small
+        size_t capacity = block ? block->capacity * 2 : ARENA_FIRST_BLOCK;
+        if (capacity > ARENA_BLOCK_SIZE) capacity = ARENA_BLOCK_SIZE;
+        if (capacity < size) capacity = size;
         block = malloc(sizeof(ArenaBlock) + capacity);
         if (!block) sabf_raise(S, ERR_MEMORY, S->line, "Out of memory");
         block->next     = S->arena;
@@ -524,12 +528,38 @@ void *arena_alloc(SabfState *S, size_t size) {
     return p;
 }
 
-void arena_free(SabfState *S) {
-    ArenaBlock *block = S->arena;
+// The bytes an arena holds, blocks and headers
+size_t arena_size(const ArenaBlock *block) {
+    size_t n = 0;
+    for (; block; block = block->next) n += sizeof(ArenaBlock) + block->capacity;
+    return n;
+}
+
+void arena_release(ArenaBlock *block) {
     while (block) {
         ArenaBlock *next = block->next;
         free(block);
         block = next;
     }
+}
+
+void arena_free(SabfState *S) {
+    arena_release(S->arena);
     S->arena = NULL;
+}
+
+// Counts n bytes held outside the heap (a cached template's arena) against the memory limit, as
+// sabf_realloc counts a heap block; memory_release gives them back.
+void memory_charge(SabfState *S, size_t n) {
+    if (S->memory_limit && !S->setting_up && S->bytes_allocated + n > S->memory_limit) {
+        sabf_collect(S);
+        if (S->bytes_allocated + n > S->memory_limit)
+            sabf_raise(S, ERR_MEMORY, S->line, "Out of memory: script exceeded the %zu byte limit",
+                       S->memory_limit);
+    }
+    S->bytes_allocated += n;
+}
+
+void memory_release(SabfState *S, size_t n) {
+    S->bytes_allocated -= n;
 }

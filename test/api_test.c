@@ -57,6 +57,18 @@ static void test_syntax_error_runs_nothing(void) {
     sabf_free(S);
 }
 
+// Parsed templates count against the memory limit (S-27). The cache keeps 64, so distinct texts without
+// end fit in any limit; those with a lambda are kept for good, so enough of them reach it.
+static void test_template_cache_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 1024 * 1024);
+    CHECK(sabf_run(S, "for i in range(20000): template.render(\"{{ x }} \" + str(i), {\"x\": i})") == SABF_OK);
+    CHECK(sabf_run(S, "for i in range(20000): template.render(\"{{ (lambda: x)() }} \" + str(i), {\"x\": i})")
+          == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: script exceeded the 1048576 byte limit") != NULL);
+    sabf_free(S);
+}
+
 // A command's output counts against the memory limit; the command is stopped and reaped.
 static void test_command_output_limit(void) {
     SabfState *S = sabf_new();
@@ -534,6 +546,7 @@ int main(void) {
     test_memory_limit();
     test_memory_error_caught_when_full();
     test_full_memory_next_run();
+    test_template_cache_limit();
     test_command_output_limit();
     test_file_read_limit();
     test_functions_outlive_their_run();

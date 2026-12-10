@@ -9,11 +9,14 @@
 // comments and whitespace disappears from the output; {%- -%} and {{- -}} strip whitespace by hand, and
 // {%+ +%} keep a tag's line.
 //
-// A template is parsed once per distinct text, into the state's arena, and kept: the cache is keyed by
-// the text. Its expressions are resolved into one environment of their own (resolve_template), with a
-// slot for each name: vars fill those, then the built-ins, and the rest stay undefined until set. Lines
-// in a template's expressions are LINE_BASE + the template line, so an error raised there is told
-// apart and reported as "<template> line N: ..." on the line of the call.
+// A template is parsed once per distinct text, into an arena of its own, and cached by the text: up to
+// TEMPLATE_CACHE of them, the oldest not being rendered making room for a new one. One with a lambda is
+// kept for good (the function may outlive the render), and one that finds the cache all in use is dropped
+// after its render. Each template's arena counts against the memory limit while it exists. Its expressions
+// are resolved into one environment of their own (resolve_template), with a slot for each name: vars fill
+// those, then the built-ins, and the rest stay undefined until set. Lines in a template's expressions are
+// LINE_BASE + the template line, so an error raised there is told apart and reported as
+// "<template> line N: ..." on the line of the call.
 
 #include <setjmp.h>
 #include <stdio.h>
@@ -22,7 +25,6 @@
 
 #include "ast.h"
 
-#define LINE_BASE  (1 << 30)
 #define NEST_MAX   100       // tags inside tags
 #define BUCKETS    64
 
@@ -48,7 +50,12 @@ struct Node {
 };
 
 typedef struct Template {
-    struct Template *next;
+    struct Template *next;     // in its bucket
+    ArenaBlock      *arena;    // its own: the Template itself is in it
+    size_t           size;     // the arena's, counted against the memory limit
+    int              pins;     // renders in progress
+    bool             cached;   // in the buckets (else dropped once its render ends)
+    bool             kept;     // has a lambda: never dropped
     uint64_t         hash;
     const char      *text;
     size_t           len;
@@ -59,12 +66,21 @@ typedef struct Template {
     int              loop;     // the slot of `loop`, or -1
 } Template;
 
+typedef struct TemplateCache {
+    Template *buckets[BUCKETS];
+    Template *ring[TEMPLATE_CACHE];  // the ones that may be dropped, replaced in turn
+    int       ring_count, ring_next;
+} TemplateCache;
+
 // What's left to free if rendering fails
 typedef struct {
     struct Tok *toks;
     int         ntoks, cap;
     char       *out;
     size_t      len, out_cap;
+    ArenaBlock *main;     // while parsing: S->arena, put back after (S->arena is then the template's)
+    ArenaBlock *own;      // a new template's arena until it's counted against the memory limit
+    bool        parsing;
 } Work;
 
 // ---- reading the text into tokens ----
@@ -454,16 +470,59 @@ static uint64_t hash_text(const char *s, size_t len) {
     return h;
 }
 
+static void free_template(SabfState *S, Template *t) {
+    memory_release(S, t->size);
+    arena_release(t->arena);  // t with it
+}
+
+// After a render: unpins t, and frees it if it isn't cached
+static void template_done(SabfState *S, Template *t) {
+    if (--t->pins == 0 && !t->cached) free_template(S, t);
+}
+
+// Puts t in the cache. A template without a lambda takes a free place or the oldest one not being
+// rendered; if all are being rendered (renders nest), t stays out and goes when its render ends.
+static void cache_template(SabfState *S, TemplateCache *c, Template *t) {
+    if (!t->kept) {
+        if (c->ring_count < TEMPLATE_CACHE) {
+            c->ring[c->ring_count++] = t;
+        } else {
+            int i = 0;
+            while (i < TEMPLATE_CACHE && c->ring[(c->ring_next + i) % TEMPLATE_CACHE]->pins) i++;
+            if (i == TEMPLATE_CACHE) return;
+            int k = (c->ring_next + i) % TEMPLATE_CACHE;
+            Template *old = c->ring[k];
+            Template **p = &c->buckets[old->hash % BUCKETS];
+            while (*p != old) p = &(*p)->next;
+            *p = old->next;
+            free_template(S, old);
+            c->ring[k] = t;
+            c->ring_next = (k + 1) % TEMPLATE_CACHE;
+        }
+    }
+    Template **bucket = &c->buckets[t->hash % BUCKETS];
+    t->next = *bucket;
+    *bucket = t;
+    t->cached = true;
+}
+
+// The parsed template for text, pinned: the caller unpins it with template_done
 static Template *find_template(SabfState *S, Work *w, const char *text, size_t len) {
     uint64_t h = hash_text(text, len);
     if (!S->templates) {
-        S->templates = arena_alloc(S, sizeof(Template *) * BUCKETS);
-        memset(S->templates, 0, sizeof(Template *) * BUCKETS);
+        S->templates = arena_alloc(S, sizeof(TemplateCache));
+        memset(S->templates, 0, sizeof(TemplateCache));
     }
-    Template **bucket = &S->templates[h % BUCKETS];
-    for (Template *t = *bucket; t; t = t->next)
-        if (t->hash == h && t->len == len && memcmp(t->text, text, len) == 0) return t;
+    TemplateCache *c = S->templates;
+    for (Template *t = c->buckets[h % BUCKETS]; t; t = t->next)
+        if (t->hash == h && t->len == len && memcmp(t->text, text, len) == 0) {
+            t->pins++;
+            return t;
+        }
 
+    w->main = S->arena;  // everything below goes into the template's own arena
+    S->arena = NULL;
+    w->parsing = true;
     char *copy = arena_alloc(S, len + 1);
     memcpy(copy, text, len);
     copy[len] = '\0';
@@ -484,7 +543,8 @@ static Template *find_template(SabfState *S, Work *w, const char *text, size_t l
     t->text = copy;
     t->len = len;
     t->body = body;
-    t->names = resolve_template(S, B.exprs, B.nexprs, &t->nnames);
+    bool lambda;
+    t->names = resolve_template(S, B.exprs, B.nexprs, &t->nnames, &lambda);
     t->builtin = arena_alloc(S, (size_t)t->nnames + 1);
     t->loop = -1;
     for (int i = 0; i < t->nnames; ++i) {
@@ -493,9 +553,26 @@ static Template *find_template(SabfState *S, Work *w, const char *text, size_t l
             if (strcmp(t->names[i], builtin_names[k]) == 0) t->builtin[i] = (signed char)k;
         if (strcmp(t->names[i], "loop") == 0) t->loop = i;
     }
-    t->next = *bucket;
-    *bucket = t;
+    t->kept = lambda;
+    t->arena = w->own = S->arena;
+    S->arena = w->main;
+    w->parsing = false;
+    t->size = arena_size(t->arena);
+    memory_charge(S, t->size);
+    w->own = NULL;
+    t->pins = 1;
+    cache_template(S, c, t);
     return t;
+}
+
+void free_templates(SabfState *S) {
+    TemplateCache *c = S->templates;
+    for (int i = 0; c && i < BUCKETS; ++i)
+        for (Template *t = c->buckets[i], *next; t; t = next) {
+            next = t->next;
+            arena_release(t->arena);
+        }
+    S->templates = NULL;
 }
 
 // ---- rendering ----
@@ -621,10 +698,17 @@ static Value render(SabfState *S, const char *fname, const char *text, size_t le
     Work *w = calloc(1, sizeof(Work));
     if (!w) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
     int sp = S->sp, frames = S->frame_count;
+    Template *volatile t = NULL;
     jmp_buf on_error, *outer = S->error_jmp;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
         S->error_jmp = outer;
+        if (w->parsing) {  // the template's arena is S->arena
+            w->own = S->arena;
+            S->arena = w->main;
+        }
+        arena_release(w->own);
+        if (t) template_done(S, t);
         free(w->toks);
         free(w->out);
         free(w);
@@ -639,7 +723,7 @@ static Value render(SabfState *S, const char *fname, const char *text, size_t le
         sabf_rethrow(S);
     }
 
-    Template *t = find_template(S, w, text, len);
+    t = find_template(S, w, text, len);
     free(w->toks);
     w->toks = NULL;
     if (S->frame_count == FRAMES_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
@@ -662,6 +746,7 @@ static Value render(SabfState *S, const char *fname, const char *text, size_t le
     Value out = make_string(S, w->out ? w->out : "", w->len);
     S->frame_count = frames;
     S->error_jmp = outer;
+    template_done(S, t);
     free(w->out);
     free(w);
     return out;

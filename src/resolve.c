@@ -25,6 +25,7 @@ typedef struct Scope {
     Names         globals;
     Names         nonlocals;
     bool          tmpl;     // a template's scope: every name nothing else binds is one of its locals
+    bool          lambda;   // a template's scope: a lambda in it (its function may outlive the render)
     bool          module;   // a module's top level: its locals are the module's variables, and so are
                             // the names its functions declare global and the names nothing binds
     Names         free;     // module: the locals it only reads (built-ins, or undefined)
@@ -304,6 +305,8 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             break;
         case EXPR_LAMBDA: {
             FuncDecl *decl = e->as.lambda;
+            for (Scope *s = scope; s; s = s->parent)
+                if (s->tmpl) s->lambda = true;
             for (int i = 0; i < decl->param_count - decl->required; ++i) resolve_expr(S, scope, decl->defaults[i]);
             resolve_function(S, scope, decl);
             break;
@@ -531,12 +534,13 @@ void resolve_program(SabfState *S, Program *program) {
 
 // A template's expressions (and its for/set targets) run in one environment of their own, with a slot
 // for every name they use that a lambda or comprehension inside them doesn't bind. Returns those names,
-// in slot order.
-const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames) {
+// in slot order; *lambda tells whether there is a lambda among them.
+const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames, bool *lambda) {
     Scope scope;
     memset(&scope, 0, sizeof(scope));
     scope.tmpl = true;
     for (int i = 0; i < count; ++i) resolve_expr(S, &scope, exprs[i]);
     *nnames = scope.locals.count;
+    *lambda = scope.lambda;
     return scope.locals.items;
 }

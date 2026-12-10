@@ -65,7 +65,8 @@ typedef enum { EXEC_NORMAL, EXEC_BREAK, EXEC_CONTINUE, EXEC_RETURN } ExecStatus;
 // The parser sets fn to eval_generic / exec_generic, which make the pick.
 typedef Value (*EvalFn)(SabfState *S, struct Expr *e);
 
-// A call's keyword arguments as parameter indexes of decl (-1: it has no such parameter), made on the first call
+// A call's keyword arguments as parameter indexes of decl (-1: it has no such parameter): made by the parser,
+// filled on the first call
 typedef struct KwCache {
     struct FuncDecl *decl;
     int              index[];
@@ -182,7 +183,7 @@ char       *read_source(const char *path, bool resolved);        // malloc'd tex
 void     resolve_program(SabfState *S, Program *program);
 // Templates (template.c): a tag's contents, and the names of all of a template's expressions
 Expr        *parse_template_tag(SabfState *S, const char *start, const char *end, int line, int kind, Expr **target);
-const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames);
+const char **resolve_template(SabfState *S, Expr **exprs, int count, int *nnames, bool *lambda);
 Value        eval_expr(SabfState *S, Expr *e);                              // interp.c
 Value        eval_generic(SabfState *S, Expr *e);       // interp.c: the first run of a node (see Expr.fn)
 ExecStatus   exec_generic(SabfState *S, Stmt *st);

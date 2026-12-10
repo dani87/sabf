@@ -1055,11 +1055,13 @@ static Value eval_fstring(SabfState *S, Expr *e) {
 }
 
 // A string or bytes literal. Strings are immutable, so each literal is made once, on its first
-// evaluation, and kept in S->constants (GC roots) for as long as the AST lives.
+// evaluation, and kept in S->constants (GC roots) for as long as the AST lives. A template's literals
+// are made each time: a template can be dropped from the cache, and S->constants never shrinks.
 static Value literal_value(SabfState *S, Expr *e) {
     if (e->as.str.constant) return S->constants[e->as.str.constant - 1];
     Value v = e->kind == EXPR_STRING ? make_text(S, e->as.str.chars, e->as.str.len, e->as.str.length)
                                      : make_bytes(S, (const unsigned char *)e->as.str.chars, e->as.str.len);
+    if (e->line >= LINE_BASE) return v;
     if (S->constant_count == S->constant_capacity) {
         int capacity = S->constant_capacity ? S->constant_capacity * 2 : 64;
         Value *constants = realloc(S->constants, sizeof(Value) * (size_t)capacity);
@@ -1978,10 +1980,9 @@ static Value ev_ternary(SabfState *S, Expr *e) {
 
 // The parameter indexes of a call's keyword arguments in fn, worked out once per call site and function.
 // Not inlined: it would double ev_call's stack frame, which every recursive call goes through.
-static SABF_NOINLINE const int *keyword_indexes(SabfState *S, Expr *e, ObjFunction *fn) {
-    KwCache *c = e->as.call.kwcache;
-    if (c && c->decl == fn->decl) return c->index;
-    if (!c) c = e->as.call.kwcache = arena_alloc(S, sizeof(KwCache) + sizeof(int) * (size_t)e->as.call.kwcount);
+static SABF_NOINLINE const int *keyword_indexes(Expr *e, ObjFunction *fn) {
+    KwCache *c = e->as.call.kwcache;  // made by the parser, in the arena of the call's own AST
+    if (c->decl == fn->decl) return c->index;
     c->decl = fn->decl;
     for (int j = 0; j < e->as.call.kwcount; ++j) c->index[j] = param_index(fn->decl, e->as.call.kwnames[j]);
     return c->index;
@@ -1996,7 +1997,7 @@ static Value ev_call(SabfState *S, Expr *e) {
     if (FAST(args[-1].type == VAL_FUNCTION)) {
         ObjFunction *fn = AS_FUNCTION(args[-1]);
         result = call_function(S, fn, args, argc, e->as.call.kwnames, kwcount,
-                               kwcount ? keyword_indexes(S, e, fn) : NULL, e->line);
+                               kwcount ? keyword_indexes(e, fn) : NULL, e->line);
     } else {
         result = call_value(S, args[-1], args, argc, e->as.call.kwnames, kwcount, e->line);
     }

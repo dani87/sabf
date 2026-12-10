@@ -764,6 +764,10 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
             Expr *e = new_expr(P, EXPR_CALL, line);
             e->as.call.callee = left;
             e->as.call.argc = parse_args(P, &e->as.call.args, &e->as.call.kwnames, &e->as.call.kwcount);
+            if (e->as.call.kwcount) {  // here, not on the first call: a template's AST has an arena of its own
+                e->as.call.kwcache = arena_alloc(P->S, sizeof(KwCache) + sizeof(int) * (size_t)e->as.call.kwcount);
+                e->as.call.kwcache->decl = NULL;
+            }
             left = e;
         } else {
             P->links -= links;
