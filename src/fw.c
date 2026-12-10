@@ -3626,8 +3626,10 @@ static bool ask_watcher(Ctx *C, Paths *P, const char *cmd, char *buf, size_t siz
 static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *why, char *error, size_t size) {
     SabfState *S = C->S;
     jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
         close_socket(C->F);  // it's tried again
         if (S->guard.pending) audit_failed(S);
         snprintf(error, size, "%s", S->err_message);
@@ -3639,6 +3641,7 @@ static bool watcher_rollback(Ctx *C, int line, const char *tables, const char *w
         audit_arg(S, tables, strlen(tables));
     }
     roll_back(C);
+    S->error_jmp = outer;
     if (why) audit_end(S, AUDIT_NO_CODE);
     return true;
 }
