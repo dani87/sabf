@@ -19,9 +19,15 @@ ERROR db
 
 ## What's different from Python
 
-**Linear time.** SABF's regex engine never backtracks without limit, so the time a search takes grows only with the
-length of the text, whatever the pattern and the text. A pattern such as `(a+)+$` can't hang a script on a crafted
-log line, as it can in Python. The price is that the few features that need backtracking aren't there:
+**Linear time.** SABF's regex engine never backtracks without limit, so the time one search takes grows only with
+the length of the text, whatever the pattern and the text. A pattern such as `(a+)+$` can't hang a script on a crafted
+log line, as it can in Python. The calls that find every match (`findall()`, `finditer()`, `sub()`, `split()`) run
+one search after another, each from the end of the last match, so their time can grow with the length of the text
+times the number of matches: quadratic at worst, never exponential. That happens when a pattern matches almost
+everywhere but has to look ahead to the end of the text first, as `x.*y|x` does on a long run of `x`s. If a text from
+outside may meet such a pattern, or a pattern from outside, limit the text's length before finding every match in it.
+
+The price of linear time is that the few features that need backtracking aren't there:
 backreferences (`\1`, `(?P=name)`), lookahead and lookbehind (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), atomic
 groups, possessive quantifiers and conditionals. Using one is an error that says so.
 
