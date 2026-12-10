@@ -4,5 +4,5 @@
 print(fs.glob("test/zoneinfo/*/../../*"))                   # []: test/ isn't listed
 print(fs.glob("test/zoneinfo/*/../../glob_sandbox.sab"))    # []: nor looked into, so nothing tells whether it exists
 print(len(fs.glob("test/zoneinfo/*/../*/")))                # 25: test/zoneinfo itself may be read (5 x 5)
-print(fs.glob("test/zoneinfo/Test/*"))                      # ["test/zoneinfo/Test/BadAbbr", "test/zoneinfo/Test/NoAbbr"]
+print(fs.glob("test/zoneinfo/Test/*"))                      # the three files in Test/: BadAbbr LongAbbr NoAbbr
 fs.glob("test/*")  # NotAllowedError: the directory before the first wildcard still raises
