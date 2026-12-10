@@ -1275,8 +1275,10 @@ static void watch_close(Watch *w) {
 static bool guarded(Watch *w, void (*fn)(Watch *w, void *arg), void *arg) {
     SabfState *S = w->S;
     jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
     S->error_jmp = &on_error;
     if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
         watch_close(w);
         return false;
     }
@@ -1290,6 +1292,7 @@ static bool guarded(Watch *w, void (*fn)(Watch *w, void *arg), void *arg) {
     }
     w->nl = nl;
     fn(w, arg);
+    S->error_jmp = outer;
     watch_close(w);
     return true;
 }
