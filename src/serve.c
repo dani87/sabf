@@ -8,10 +8,11 @@
 // hooks run one at a time, so globals and window() counters are shared between requests.
 //
 // A hook gets `timeout` seconds. The interpreter checks the time between statements and loop steps
-// (DEADLINE_TICK), and blocking built-ins (sleep, run, wait_for, http, net.tcp_check, fs.follow,
-// fw.packets) wait no longer than the time left (limit_seconds / limit_deadline). Once past, a
-// TimeoutError is raised that no except clause catches. An error or a timeout denies the request (500),
-// or allows it (200) with on_error="allow", and is reported on stderr; the server carries on.
+// (DEADLINE_TICK) and between regex matches (re.c scan_next), and blocking built-ins (sleep, run, wait_for,
+// http, net.tcp_check, fs.follow, fw.packets) wait no longer than the time left (limit_seconds /
+// limit_deadline). Once past, a TimeoutError is raised that no except clause catches. An error or a timeout
+// denies the request (500), or allows it (200) with on_error="allow", and is reported on stderr; the server
+// carries on.
 //
 // SIGTERM and SIGINT are blocked and read from a signalfd (no handlers, no globals): the server stops
 // accepting, finishes the requests it has, and serve.auth() returns nil. Children started meanwhile get

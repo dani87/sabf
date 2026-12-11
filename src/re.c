@@ -179,6 +179,9 @@ static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern,
 
 static bool scan_next(Scan *sc, int mode) {
     if (sc->pos > sc->end) return false;
+    // A serve hook's time limit, checked before every search: one is linear, but findall(), sub(), split() and
+    // finditer() search again after each match, which can take time quadratic in the text's length
+    if (sc->S->deadline != 0) deadline_check(sc->S, sc->line);
     if (!regex_exec(sc->re, AS_STRING(sc->subject)->chars, sc->end, sc->pos, mode, sc->not_empty, sc->work, sc->caps))
         return false;
     sc->pos = sc->caps[1];
