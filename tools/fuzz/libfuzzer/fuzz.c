@@ -37,7 +37,7 @@
 #include "lang.h"
 #include "sabf.h"
 
-#define MEMORY_LIMIT (256u << 20)
+#define MEMORY_LIMIT (32u << 20)  // small enough that one built-in call on all of it stays under -timeout=10
 #define TIME_LIMIT   2.0  // seconds; the TimeoutError is an ordinary outcome
 
 enum { MODE_CALL, MODE_PARSE, MODE_SCRIPT, MODE_TZIF };

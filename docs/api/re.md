@@ -26,6 +26,7 @@ one search after another, each from the end of the last match, so their time can
 times the number of matches: quadratic at worst, never exponential. That happens when a pattern matches almost
 everywhere but has to look ahead to the end of the text first, as `x.*y|x` does on a long run of `x`s. If a text from
 outside may meet such a pattern, or a pattern from outside, limit the text's length before finding every match in it.
+In a [serve hook](serve.md#errors-and-time-limits), the time limit is checked between matches.
 
 The price of linear time is that the few features that need backtracking aren't there:
 backreferences (`\1`, `(?P=name)`), lookahead and lookbehind (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), atomic
