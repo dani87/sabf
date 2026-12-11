@@ -51,8 +51,10 @@ def hook(r):
             n = i
     if p == "/regex":  # each search is quick, but finding every match is quadratic: checked between matches
         return len(re.findall(r"x.*y|x", "x" * 200000)) > 0
+    if p == "/search":  # one search takes the program's size times the text's length: checked during it
+        return re.search(r"(?:[a-z]?){33000}[0-9]", "x" * 200000) != nil
 
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
-print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 39 requests; the socket was removed: true
+print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 40 requests; the socket was removed: true
 print(fs.read(out), end="")
 # needs: full (left out of MODULES=core builds)

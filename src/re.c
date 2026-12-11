@@ -177,12 +177,21 @@ static void scan_begin(Scan *sc, SabfState *S, const char *fname, Value pattern,
     sc->work = (char *)sc->caps + caps;
 }
 
+static void scan_tick(void *ctx) {
+    Scan *sc = ctx;
+    deadline_check(sc->S, sc->line);
+}
+
 static bool scan_next(Scan *sc, int mode) {
     if (sc->pos > sc->end) return false;
-    // A serve hook's time limit, checked before every search: one is linear, but findall(), sub(), split() and
-    // finditer() search again after each match, which can take time quadratic in the text's length
-    if (sc->S->deadline != 0) deadline_check(sc->S, sc->line);
-    if (!regex_exec(sc->re, AS_STRING(sc->subject)->chars, sc->end, sc->pos, mode, sc->not_empty, sc->work, sc->caps))
+    // A serve hook's time limit, checked before every search and during a long one: one search takes time linear in
+    // the text's length (times the program's size, up to 100,000 instructions), but findall(), sub(), split() and
+    // finditer() search again after each match, which can take time quadratic in it. A TimeoutError out of
+    // regex_exec() leaves nothing behind: the work memory is a bytes value.
+    bool timed = sc->S->deadline != 0;
+    if (timed) deadline_check(sc->S, sc->line);
+    if (!regex_exec(sc->re, AS_STRING(sc->subject)->chars, sc->end, sc->pos, mode, sc->not_empty, sc->work, sc->caps,
+                    timed ? scan_tick : NULL, sc))
         return false;
     sc->pos = sc->caps[1];
     sc->not_empty = sc->caps[0] == sc->caps[1] ? sc->caps[1] : (size_t)-1;

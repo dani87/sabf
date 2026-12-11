@@ -166,3 +166,7 @@ print(m.span(), m[1])  # [90000, 90003] b
 p = re.compile(r"(\w)(\w*)")
 print(p.sub(lambda m: p.sub(lambda k: k[1].upper() + k[2], m[0]), "nested scans here"))  # Nested Scans Here
 print(p.search("xx ab cd", 3, 5).span(), p.findall("one two three", 4, 11))  # [3, 5] [["t", "wo"], ["t", "hr"]]
+# A counted repeat unrolls into one instruction per copy, all sharing one class: compiled in milliseconds.
+print(re.fullmatch(r"(?i)[a-c]{4,43918}", "AbCa" * 5000) != nil)  # true
+print(re.search(rb"[^\s]{2,40000}", b"  xy z").span())  # [2, 4]
+print(len(re.match(r"(?:[a-z]?){20000}!", "ab" * 30 + "!")[0]))  # 61
