@@ -41,7 +41,8 @@ typedef struct {
 
 typedef struct {
     int32_t first, count;   // ranges[first .. first + count)
-    uint8_t negated, builtins, ascii, pad;
+    uint8_t negated, builtins, ascii;
+    uint8_t mapped;         // map is filled (in the compiled program)
     uint8_t map[16];        // in the compiled program: the answer for each ASCII character, case and
                             // negation included (a class is used with one fold setting)
 } Class;
@@ -955,7 +956,8 @@ static bool may_start(const Regex *re, const Inst *in, unsigned b) {
     return fold_char(b, in->fold == FOLD_ASCII || re->bytes ? FOLD_ASCII : FOLD_UNICODE) == (uint32_t)in->x;
 }
 
-// Fills each class's map of ASCII answers, so matching an ASCII character is a bit test.
+// Fills each class's map of ASCII answers, so matching an ASCII character is a bit test. Once per class: a counted
+// repeat such as [a-z]{1,40000} unrolls into many instructions that share one class (and its fold setting).
 // Not inlined: regex_compile() calls setjmp, and gcc would then warn about these locals.
 static NOINLINE void ascii_maps(Regex *re) {
     const Inst *prog = insts_of(re);
@@ -963,6 +965,8 @@ static NOINLINE void ascii_maps(Regex *re) {
     for (int pc = 0; pc < re->ninst; ++pc) {
         if (prog[pc].op != OP_CLASS) continue;
         Class *cl = &classes[prog[pc].x];
+        if (cl->mapped) continue;
+        cl->mapped = 1;
         memset(cl->map, 0, sizeof(cl->map));
         for (uint32_t c = 0; c < 0x80; ++c)
             if (class_match(re, cl, c, prog[pc].fold)) cl->map[c >> 3] |= (uint8_t)(1 << (c & 7));
@@ -1540,7 +1544,7 @@ static int onepass(const VM *vm, size_t start, int mode, size_t not_empty_at, si
 }
 
 bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mode, size_t not_empty_at,
-                void *work, size_t *caps) {
+                void *work, size_t *caps, RegexTick tick, void *ctx) {
     size_t ncap = 2 * (size_t)(re->ngroups + 1), n = (size_t)re->ninst;
     unsigned char *w = (unsigned char *)(((uintptr_t)work + 15) & ~(uintptr_t)15);
     List lists[2];
@@ -1575,7 +1579,7 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
 
     List *clist = &lists[0], *nlist = &lists[1];
     bool matched = false;
-    size_t pos = start;
+    size_t pos = start, steps = 0;
     for (;;) {
         if (!matched && (mode == RE_SEARCH || pos == start)) {
             if (clist->count == 0 && mode == RE_SEARCH && re->lit_prefix && lit_len > 1) {
@@ -1595,6 +1599,10 @@ bool regex_exec(const Regex *re, const char *s, size_t len, size_t start, int mo
             add_thread(&vm, clist, 0, pos);
         }
         if (clist->count == 0) break;
+        if (tick && (steps += (size_t)clist->count) >= REGEX_TICK_STEPS) {  // one-pass is O(n), the backtracker bounded
+            steps = 0;
+            tick(ctx);
+        }
         size_t next = pos;
         uint32_t c = 0, folded = UINT32_MAX;  // c case-folded, made when first needed
         bool have = pos < len;

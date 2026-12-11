@@ -214,9 +214,11 @@ by failing loudly: data that isn't what it should be stops the script with an er
 value.
 
 - Text is always valid UTF-8, an integer that overflows is an error, and [JSON](api/json.md) is parsed strictly.
-- A [regular expression](api/re.md) search runs in linear time, so a pattern or a line from outside can't make it
-  run for hours. Finding every match (`findall()`, `sub()`, `split()`) can take time quadratic in the text's length
-  with some patterns, so limit the length of a line from outside before doing that.
+- A [regular expression](api/re.md) search runs in linear time: the line's length times the pattern's size, never
+  exponential, so a crafted line can't make it backtrack for hours. A counted repeat such as `x{1,30000}` makes a
+  pattern large, and finding every match (`findall()`, `sub()`, `split()`) can take time quadratic in the text's
+  length with some patterns, so limit the length of a line from outside.
+  [serve hooks](api/serve.md#errors-and-time-limits) stop a search at their time limit.
 - HTTP responses have a size limit (`max_size=`, 100 MB by default) and a time limit (`timeout=`, 30 seconds). A
   redirect to another host doesn't take tokens and passwords along, and one from https to http is refused.
 - In [serve.auth()](api/serve.md#serveauth), `r.client` is the address the proxy added, not one the client wrote,
