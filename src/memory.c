@@ -6,7 +6,7 @@
 // GC roots are the evaluator's temporary stack (S->stack) and the globals. Any Value that is
 // only held in a C local must be push()ed before the next allocation, or the collector may free
 // it. Build with -DSABF_GC_STRESS to collect on every allocation, which turns such mistakes into
-// immediate use-after-free errors under AddressSanitizer.
+// immediate use-after-free errors under AddressSanitizer (until a time limit has passed, then as usual).
 
 #define _POSIX_C_SOURCE 200809L  // posix_memalign
 
@@ -268,7 +268,10 @@ void *sabf_realloc(SabfState *S, void *ptr, size_t old_size, size_t new_size) {
     if (new_size > old_size) {
         size_t grow = new_size - old_size;
 #ifdef SABF_GC_STRESS
-        sabf_collect(S);
+        // Past a time limit (a serve hook's, the fuzz harness's), as without stress: one built-in call that makes
+        // thousands of objects would otherwise take a minute under ASan, long after the limit
+        if (S->deadline == 0 || (S->deadline > 0 && monotonic_seconds() < S->deadline)) sabf_collect(S);
+        else if (S->bytes_allocated + grow > S->next_gc) sabf_collect(S);
 #else
         if (S->bytes_allocated + grow > S->next_gc) sabf_collect(S);
 #endif
