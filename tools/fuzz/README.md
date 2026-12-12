@@ -133,6 +133,7 @@ clang and libFuzzer, e.g. Debian/Ubuntu `clang libclang-rt-dev`). `SABF_FUZZ` pi
 ```sh
 tools/fuzz/libfuzzer/build.sh                                    # fuzz-out/libfuzzer/sabf-fuzz
 tools/fuzz/libfuzzer/build.sh fuzz-out/gc -DSABF_GC_STRESS        # a second build that collects on every allocation
+                                                                 # (until the 2 s time limit, then as usual)
 mkdir -p corpus/json
 SABF_FUZZ=tools/fuzz/libfuzzer/targets/json.sab fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/json
 SABF_FUZZ=script fuzz-out/libfuzzer/sabf-fuzz -max_total_time=60 corpus/script test/   # seeds from the tests
