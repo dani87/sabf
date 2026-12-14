@@ -64,11 +64,12 @@ export interface RunnerStackProps extends StackProps {
 
 /** The pools `bin/runners.ts` deploys. */
 export const RUNNER_POOLS: readonly RunnerPool[] = [
-  /* Every job a CI run has in flight at once, on one machine: ci.yml's jobs plus fuzz.yml's, and the test derives
-     that number from the workflows. A run then takes about as long as its longest job (the GC-stress one), and the
-     instance is up for no longer than that. 8 vCPUs: seven jobs at once took 4.5 minutes for the longest in a local
-     run on 8 cores. The account's Spot vCPU quota is 32, so a 2xlarge leaves room for a second burst and the arm64
-     pool. Spot can run out of one type in a zone, so it is asked for the other x86 types with 8 vCPUs too.
+  /* Every job a CI run had in flight at once, on one machine: ci.yml's six jobs plus fuzz.yml's, as they were when
+     the workflows ran here (until 2026-12-14; they now run on GitHub's hosted runners, see README.md). A run then
+     takes about as long as its longest job (the GC-stress one), and the instance is up for no longer than that.
+     8 vCPUs: seven jobs at once took 4.5 minutes for the longest in a local run on 8 cores. The account's Spot vCPU
+     quota is 32, so a 2xlarge leaves room for a second burst and the arm64 pool. Spot can run out of one type in a
+     zone, so it is asked for the other x86 types with 8 vCPUs too.
      Ubuntu 26.04 like GitHub's ubuntu-latest (gcc 15, clang 21), so the warnings CI enforces are the same. */
   {
     label: "sabf-x64",

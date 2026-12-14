@@ -9,7 +9,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -142,66 +142,6 @@ describe("the runner stack", () => {
     expect(withAlternatives(["c7g.2xlarge"])).toThrow(/architecture and size/);
     expect(withAlternatives(["c6a.2xlarge", "c6a.2xlarge"])).toThrow(/distinct/);
     expect(withAlternatives(["c7a.2xlarge"])).toThrow(/distinct/);
-  });
-});
-
-/* ------------------------------------------------------------------------------------------------------------ */
-
-/** The repository's workflows, as `label → jobs that start together on a pull request`. Only what the pools need:
- *  each job's `runs-on` label and how many jobs its matrix makes. */
-function pullRequestJobs(): Map<string, string[]> {
-  const dir = new URL("../../../.github/workflows/", import.meta.url);
-  const byLabel = new Map<string, string[]>();
-  for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).sort()) {
-    const text = readFileSync(new URL(file, dir), "utf8");
-    const on = text.slice(text.indexOf("\non:\n"), text.indexOf("\njobs:\n"));
-    if (!/^ {2}pull_request:/m.test(on)) continue;
-    const blocks = text.slice(text.indexOf("\njobs:\n")).split(/^ {2}(?=[a-z][\w-]*:$)/m).slice(1);
-    for (const block of blocks) {
-      const name = block.slice(0, block.indexOf(":"));
-      const label = /^ {4}runs-on: \[self-hosted, ([\w-]+)\]$/m.exec(block)?.[1];
-      if (label === undefined) throw new Error(`${file}: job ${name} does not run on a self-hosted pool`);
-      // A matrix is as many jobs as its `include` entries, or the product of its lists' lengths.
-      const entries = block.includes("        include:") ? block.match(/^ {10}- /gm)?.length : undefined;
-      const lists = [...block.matchAll(/^ {8}\w+: \[(.+)\]$/gm)].map((match) => match[1]!.split(",").length);
-      const width = entries ?? lists.reduce((product, length) => product * length, 1);
-      const jobs = byLabel.get(label) ?? [];
-      for (let index = 0; index < width; index += 1) jobs.push(`${file}:${name}`);
-      byLabel.set(label, jobs);
-    }
-  }
-  return byLabel;
-}
-
-describe("the pools against the workflows", () => {
-  it("gives sabf-x64 a slot for every job a pull request starts, so they all run at once", () => {
-    // A CI job added without a slot would queue behind the others on every pull request.
-    const jobs = pullRequestJobs();
-    expect(jobs.get("sabf-x64")).toEqual([
-      "ci.yml:build-test",
-      "ci.yml:build-test",
-      "ci.yml:sanitizers",
-      "ci.yml:sanitizers",
-      "ci.yml:static-musl",
-      "ci.yml:core",
-      "fuzz.yml:fuzz",
-    ]);
-    expect(pool("sabf-x64").slots).toBe(jobs.get("sabf-x64")!.length);
-    expect([...jobs.keys()]).toEqual(["sabf-x64"]);
-  });
-
-  it("serves every label a workflow asks for, releases included", () => {
-    const dir = new URL("../../../.github/workflows/", import.meta.url);
-    const asked = new Set<string>();
-    for (const file of readdirSync(dir)) {
-      const text = readFileSync(new URL(file, dir), "utf8");
-      for (const match of text.matchAll(/^\s+runs-on: (.+)$/gm)) {
-        expect(match[1], `${file}: ${match[0].trim()}`).toMatch(/^\[self-hosted, /);
-        for (const label of match[1]!.matchAll(/sabf-[\w-]+/g)) asked.add(label[0]);
-      }
-      for (const label of text.matchAll(/runner: (sabf-[\w-]+)/g)) asked.add(label[1]!);
-    }
-    expect([...asked].sort()).toEqual(RUNNER_POOLS.map((entry) => entry.label).sort());
   });
 });
 

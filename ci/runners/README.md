@@ -1,7 +1,16 @@
 # CI runners
 
-Every job in `.github/workflows/` runs on self-hosted runners in AWS (eu-west-1), not on GitHub's hosted runners. This
-directory is the AWS CDK app that builds them: one stack, `SabfRunners`.
+Self-hosted runners in AWS (eu-west-1). This directory is the AWS CDK app that builds them: one stack,
+`SabfRunners`.
+
+**Not in use.** Since 2026-12-14 every workflow runs on GitHub's hosted runners, and the stack is destroyed. The
+repository is public, and a fork's pull request runs the workflows from its own merge commit, so it can name these
+pools in its `runs-on`. It would then get passwordless sudo on a machine shared with the release job. Don't deploy the
+stack for a public repository unless workflow runs from all outside contributors need approval, and approve only
+after reading the PR's changes to `.github/`. To use it again, set the jobs' `runs-on` back to
+`[self-hosted, sabf-x64]` (release's aarch64 build: `sabf-arm64`).
+
+What follows describes the pools as they ran.
 
 | Pool | Instance | Runs | Why that shape |
 |---|---|---|---|
@@ -15,11 +24,10 @@ instance installs the toolchain, registers its runners, takes jobs, and **termin
 without a job, or after 6 hours whatever it is doing. The first job of a burst starts a minute or two after it is
 queued.
 
-**At most one instance per pool.** A pull request's jobs fit the x64 machine whole. A test
-(`tests/runners.test.ts`) holds the slot count to the jobs the workflows start on a pull request, so **a new CI job
-needs a slot**: raise `slots` in `lib/runner-stack.ts`. Jobs beyond the slots wait for one; no second machine is
-launched. The jobs share the machine, so a test must not write a fixed path outside its checkout. A Spot
-interruption fails the job it hits, so re-run that job.
+**At most one instance per pool.** A pull request's jobs fit the x64 machine whole. `slots` in `lib/runner-stack.ts`
+was the number of jobs the workflows started on a pull request, so **a new CI job needs a slot**. Jobs beyond the slots
+wait for one; no second machine is launched. The jobs share the machine, so a test must not write a fixed path outside
+its checkout. A Spot interruption fails the job it hits, so re-run that job.
 
 What the machines have: the packages in `RUNNER_POOLS` plus Docker, git, gh, jq and build-essential, passwordless
 sudo for the `runner` user (the `# needs: root` and network-namespace tests use it), and an apt lock wrapper so
@@ -58,8 +66,7 @@ aws ec2 describe-instances --region eu-west-1 --filters Name=tag-key,Values=sabf
   patch or redeploy for either.
 - Runners are named `<label>-<instance id>-<slot>`. They show under Settings → Actions → Runners while their
   instance lives, and the function deletes them once it has gone.
-- Before the repository goes public, require approval for workflow runs from outside contributors. Otherwise a fork's
-  pull request runs its code on these machines.
+- While the repository is public, workflow runs from all outside contributors must need approval (see the top).
 
 ## Development
 
