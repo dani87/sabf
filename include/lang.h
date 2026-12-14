@@ -485,6 +485,10 @@ void define_journal(SabfState *S);  // journal.c: the journal namespace
 void unified_diff(SabfState *S, const char *from, const char *to, const char *a, size_t alen, const char *b,
                   size_t blen);     // diff.c: appends to S->scratch; nothing if a and b are the same
 void define_binary(SabfState *S);   // binary.c: bytes() chr ord hex bin oct, int.from_bytes, bytes.fromhex, struct
+size_t base64_encode(const unsigned char *in, size_t n, char *out, bool urlsafe, bool pad);  // binary.c
+size_t base64_length(size_t n, bool pad);  // what base64_encode writes for n bytes
+void define_crypto(SabfState *S);   // crypto.c: the crypto namespace
+int  crypto_random(unsigned char *out, size_t size);  // crypto.c: getrandom(), blocking; 0 or an errno
 Value call_int_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                       const char *const *kwnames, int kwcount, int line);  // n.to_bytes()
 #ifndef SABF_CORE
@@ -758,6 +762,7 @@ extern const char *const link_del_params[1];   // confirm
 extern const char *const neighbor_add_params[1];  // confirm
 extern const char *const neighbor_del_params[1];  // confirm
 ObjString  *fs_read_file(SabfState *S, const char *path, size_t *used, int line);  // pushes the buffer
+int         fs_open_read(SabfState *S, const char *path, int line);  // read-checked; the caller closes it
 void        fs_write_atomic(SabfState *S, const char *path, ObjString *data, int mode, int line);  // mode -1: keep
 int         fs_mode_arg(SabfState *S, const char *fname, Value v, int fallback, int line);  // mode= (nil: fallback)
 // An OSError (or the child errno picks) "<what>: <strerror>"

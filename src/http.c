@@ -22,10 +22,10 @@
 // body) unless readonly=true; so is http.download, which needs --allow-write for its file. A unix socket
 // needs --allow-net=/its/path. Proxies come from proxy= or from env's https_proxy / http_proxy (either case)
 // and no_proxy; https goes through CONNECT. CA certificates: ca=, else env's SSL_CERT_FILE / SSL_CERT_DIR,
-// else the distribution's bundle; loaded once per state. Randomness for TLS comes straight from getrandom(),
-// so a forked parallel() worker shares no generator state with its parent.
+// else the distribution's bundle; loaded once per state. Randomness for TLS comes straight from getrandom()
+// (crypto_random), so a forked parallel() worker shares no generator state with its parent.
 
-#define _GNU_SOURCE  // getrandom, memmem, SOCK_NONBLOCK
+#define _GNU_SOURCE  // memmem, SOCK_NONBLOCK
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -43,7 +43,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -155,31 +154,18 @@ struct HttpCa {
 // ---------------------------------------------------------------------------------------------------------
 // Randomness
 
-static bool random_bytes(unsigned char *out, size_t size) {
-    while (size > 0) {
-        ssize_t n = getrandom(out, size, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        out += n;
-        size -= (size_t)n;
-    }
-    return true;
-}
-
 // Mbed TLS's PSA crypto takes its random numbers from here (MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG)
 psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context_t *context, uint8_t *output,
                                              size_t output_size, size_t *output_length) {
     (void)context;
-    if (!random_bytes(output, output_size)) return PSA_ERROR_INSUFFICIENT_ENTROPY;
+    if (crypto_random(output, output_size)) return PSA_ERROR_INSUFFICIENT_ENTROPY;  // crypto.c
     *output_length = output_size;
     return PSA_SUCCESS;
 }
 
 static int ssl_random(void *context, unsigned char *out, size_t size) {
     (void)context;
-    return random_bytes(out, size) ? 0 : -1;
+    return crypto_random(out, size) ? -1 : 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------

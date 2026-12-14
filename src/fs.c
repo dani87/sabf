@@ -168,6 +168,20 @@ ObjString *fs_read_file(SabfState *S, const char *path, size_t *used, int line) 
     return read_whole(S, path, used, line);
 }
 
+// A file opened for reading by a caller that streams it (crypto.hash_file), after the read check: the fd, which
+// the caller closes. A directory is an IsADirectoryError, as fs.read gives.
+int fs_open_read(SabfState *S, const char *path, int line) {
+    guard_read(S, path, true, line);
+    int fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);
+    if (fd < 0) os_error(S, line, errno, "%s", path);
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        close(fd);
+        os_error(S, line, EISDIR, "%s", path);
+    }
+    return fd;
+}
+
 // The file's bytes, without a permission check; pushes the buffer
 static ObjString *read_whole(SabfState *S, const char *path, size_t *used, int line) {
     int fd = at_open(S, GUARD_READ, path, O_RDONLY, 0, line);

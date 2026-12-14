@@ -67,7 +67,8 @@ packages = [
             refs=[("PACKAGE-MANAGER", "purl", "pkg:github/Mbed-TLS/mbedtls@mbedtls-" + mbedtls),
                   ("SECURITY", "cpe23Type", "cpe:2.3:a:arm:mbed_tls:%s:*:*:*:*:*:*:*" % mbedtls)],
             primaryPackagePurpose="LIBRARY",
-            comment="The parts an HTTPS client needs (third_party/mbedtls/README.md), unchanged."),
+            comment="The parts the HTTPS client and the crypto namespace need (third_party/mbedtls/README.md), "
+                    "unchanged."),
     package("musl", "musl", musl, "https://musl.libc.org/releases/musl-%s.tar.gz" % musl, "MIT",
             refs=[("PACKAGE-MANAGER", "purl", "pkg:apk/alpine/musl@%s%s" % (args.musl, apk)),
                   ("SECURITY", "cpe23Type", "cpe:2.3:a:musl-libc:musl:%s:*:*:*:*:*:*:*" % musl)],

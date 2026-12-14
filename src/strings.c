@@ -870,6 +870,17 @@ static Value m_hex(Call *c) {
     return string_value(out);
 }
 
+// b.base64(urlsafe=false, pad=true): a string, as Python's b64encode / urlsafe_b64encode (which give bytes)
+static Value m_base64(Call *c) {
+    bool urlsafe = given(c, 0) && is_truthy(c->args[0]), pad = !given(c, 1) || is_truthy(c->args[1]);
+    size_t n = c->s->len;
+    if (n > SIZE_MAX / 2) too_large(c);
+    size_t len = base64_length(n, pad);
+    ObjString *out = new_string(c->S, VAL_STRING, len, len);
+    base64_encode((const unsigned char *)c->s->chars, n, out->chars, urlsafe, pad);
+    return string_value(out);
+}
+
 // ---- dispatch ----
 
 enum { FOR_STR = 1, FOR_BYTES = 2, FOR_BOTH = 3 };
@@ -897,6 +908,7 @@ static const struct {
     {"rjust", m_rjust, 1, 2, FOR_BOTH},           {"center", m_center, 1, 2, FOR_BOTH},
     {"zfill", m_zfill, 1, 1, FOR_BOTH},           {"encode", m_encode, 0, 2, FOR_STR},
     {"decode", m_decode, 0, 2, FOR_BYTES},        {"hex", m_hex, 0, 2, FOR_BYTES},
+    {"base64", m_base64, 0, 2, FOR_BYTES},
 };
 
 // The methods that take keyword arguments, as in Python; the others take none.
@@ -906,7 +918,7 @@ static const struct {
 } keyword_methods[] = {
     {"split", {"sep", "maxsplit"}},       {"rsplit", {"sep", "maxsplit"}}, {"splitlines", {"keepends", NULL}},
     {"encode", {"encoding", "errors"}}, {"decode", {"encoding", "errors"}},
-    {"hex", {"sep", "bytes_per_sep"}},
+    {"hex", {"sep", "bytes_per_sep"}},  {"base64", {"urlsafe", "pad"}},
 };
 
 // Every string and bytes method with its keyword parameters, for each_method() (interp.c)

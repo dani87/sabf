@@ -3159,6 +3159,7 @@ void define_builtins(SabfState *S) {
     define_time(S);
     define_net(S);
     define_binary(S);
+    define_crypto(S);
     define_http(S);
     define_systemd(S);
     define_journal(S);

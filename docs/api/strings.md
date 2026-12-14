@@ -546,3 +546,23 @@ print(mac.hex(), mac.hex(":"), mac.hex(" ", 2))
 ```output
 525400123456 52:54:00:12:34:56 5254 0012 3456
 ```
+
+### bytes.base64
+
+`b.base64(urlsafe=false, pad=true)`
+
+The bytes as base64 text ([RFC 4648](https://www.rfc-editor.org/rfc/rfc4648)), a string. `urlsafe=true` uses `-`
+and `_` instead of `+` and `/`, as URLs, file names and JWTs need; `pad=false` leaves out the `=` at the end.
+[`bytes.frombase64()`](builtins.md#bytesfrombase64) reads it back. A string has no `base64()`: encode it first, which
+says which encoding the bytes are in.
+
+```sabf
+print(b"\xfb\xff\xfe".base64(), b"\xfb\xff\xfe".base64(urlsafe=true), b"ab".base64(), b"ab".base64(pad=false))
+auth = "Basic " + "admin:s3cret".encode().base64()
+print(auth)
+```
+
+```output
++//+ -__- YWI= YWI
+Basic YWRtaW46czNjcmV0
+```

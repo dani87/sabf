@@ -242,6 +242,30 @@ print(bytes.fromhex("de ad be ef"), bytes.fromhex("00ff"))
 b"\xde\xad\xbe\xef" b"\x00\xff"
 ```
 
+### bytes.frombase64
+
+`bytes.frombase64(text, urlsafe=false)`
+
+The bytes that base64 text (a string, or bytes) holds. Whitespace anywhere in it is skipped, so text wrapped over
+lines, or taken from between PEM `-----BEGIN` lines, reads as it is. Any other character outside the base64
+alphabet, and padding (`=`) that's missing, misplaced or too long, is a ValueError that says where. (Python's
+`b64decode` skips the wrong characters too, unless given `validate=True`, which refuses even a newline.)
+`urlsafe=true` takes `-` and `_` instead of `+` and `/`, and lets the padding be left out, as in a JWT.
+
+```sabf
+print(bytes.frombase64("YWRtaW46\nczNjcmV0\n"))
+print(bytes.frombase64("eyJhbGciOiJIUzI1NiJ9", urlsafe=true).decode())
+bytes.frombase64("YWRt*W46")
+```
+
+```output
+b"admin:s3cret"
+{"alg":"HS256"}
+[stderr]
+ValueError: bytes.frombase64(): '*' at position 4 is not base64 on line 3
+[exit 1]
+```
+
 ### chr
 
 `chr(code)`
