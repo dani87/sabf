@@ -1,0 +1,9 @@
+# bytes.frombase64 on any text (the first byte picks the alphabet); what it read must come back through b.base64(),
+# padded or not
+def target(data):
+    urlsafe = len(data) > 0 and data[0] % 2 == 1
+    b = bytes.frombase64(data[1:], urlsafe=urlsafe)
+    if bytes.frombase64(b.base64(urlsafe=urlsafe), urlsafe=urlsafe) != b:
+        sys.exit("FUZZ: frombase64/base64 round trip")
+    if bytes.frombase64(b.base64(urlsafe=true, pad=false), urlsafe=true) != b:
+        sys.exit("FUZZ: unpadded round trip")

@@ -100,6 +100,8 @@ they're compared:
 | `number` | `/ // % * + -` and comparisons near the int64 limits, `sum`, `round(int, n)`, `int` / `float` / `abs` |
 | `unicode` | `upper` / `lower` / `is*` on tricky strings, `decode` / `encode` with every error mode |
 | `strings` | every str and bytes method in `strings.c`'s table, plus indexing, slicing, `in`, `*`, `+`, ordering, `len`, `list`, `reversed`, `sorted`, on text made of awkward pieces (every kind of whitespace and line break, combining marks, non-ASCII digits, final sigma, emoji, `\xff` bytes) |
+| `hash` | `crypto.md5` ... `crypto.sha512` and `crypto.hmac` (every algo, `binary=`) on str and bytes of lengths around the block sizes, against `hashlib` and `hmac` |
+| `base64` | `b.base64(urlsafe, pad)` against `b64encode` / `urlsafe_b64encode`; `bytes.frombase64` on valid and mutated text (whitespace, padding, stray characters, cuts) against `b64decode(validate=True)` after taking out whitespace |
 | `tables` | every code point: case maps, `is*` and `int()` of digits (not random) |
 | `casefold` | every pair of code points related by case: does `re.I` match one with the other, as a literal and in a class (not random) |
 
@@ -159,7 +161,7 @@ inputs as the `fuzz-failures` artifact. To reproduce one, run `sabf-fuzz INPUT` 
 - `tzif`: the input is a zone file, zone `Fuzz` in a `TZDIR` of the driver's own; a fresh state per input (zones
   are cached by name) shows times in it from year 1 to 9999 and converts local times around DST changes.
 - `targets/NAME.sab`: defines `target(data)`, which gets each input as bytes: json, re, template, struct (and
-  int.from_bytes), time, ip, args, hex, http, dbus.
+  int.from_bytes), time, ip, args, hex, base64, http, dbus.
 
 For the targets the driver also plays a server on a unix socket (`FUZZ_SOCKET` in the script): each connection
 gets what follows the input's first NUL byte (all of it when there is none). `http` sends a GET for the URL before

@@ -7,7 +7,10 @@
 #
 #   python3 -I tools/fuzz/difffuzz.py [--sabf PATH] [--seed N] [-n CASES] [--out DIR] [AREA...]
 
+import base64
 import datetime
+import hashlib
+import hmac
 import ipaddress
 import json
 import math
@@ -928,7 +931,7 @@ BYTES_TOKENS = [b"a", b"b", b"ab", b"A", b"x", b" ", b"\t", b"\n", b"\r", b"\r\n
 
 
 def gen_strings(R, n):
-    """Every str and bytes method in strings.c's table, plus indexing, slicing, in, *, +, ordering, len, list."""
+    """Every str and bytes method in strings.c's table (base64: its own area), plus indexing, slicing, in, *, +, ordering, len, list."""
     def text(tokens, most=8):
         return tokens[0][:0].join(R.choice(tokens) for _ in range(R.randint(0, most)))
 
@@ -1026,9 +1029,99 @@ def gen_strings(R, n):
     return "", cases
 
 
+HASHES = ["md5", "sha1", "sha224", "sha256", "sha384", "sha512"]
+
+
+def gen_hash(R, n):
+    """crypto's hashes and hmac against hashlib and hmac: str (as UTF-8) and bytes, lengths around the block sizes."""
+    def data():
+        k = R.random()
+        size = R.choice([0, 1, 3, 55, 56, 63, 64, 65, 111, 112, 127, 128, 129, 200, R.randint(0, 1000)])
+        if k < 0.4:
+            return R.getrandbits(8 * size).to_bytes(size, "big") if size else b""
+        if k < 0.7:
+            return "".join(R.choice(["a", "é", "😀", "\x00", " ", "Z"]) for _ in range(size))
+        return R.choice(["", "abc", "Hi There", "what do ya want for nothing?", "a" * 1000])
+
+    def raw(v):
+        return v.encode() if isinstance(v, str) else v
+
+    cases = []
+    for _ in range(n):
+        algo, binary = R.choice(HASHES), R.random() < 0.3
+        flag = ", binary=true" if binary else (", binary=false" if R.random() < 0.1 else "")
+        out = (lambda d: d.digest()) if binary else (lambda d: d.hexdigest())
+        if R.random() < 0.5:
+            d = data()
+            cases.append(Case("crypto.%s(%s%s)" % (algo, lit(d), flag),
+                              lambda d=d, a=algo, o=out: o(hashlib.new(a, raw(d)))))
+        else:
+            key, d = data(), data()
+            given = ", algo=%s" % lit(algo) if algo != "sha256" or R.random() < 0.5 else ""
+            cases.append(Case("crypto.hmac(%s, %s%s%s)" % (lit(key), lit(d), given, flag),
+                              lambda k=key, d=d, a=algo, o=out: o(hmac.new(raw(k), raw(d), a))))
+    return "", cases
+
+
+B64_SPACE = re.compile(rb"[ \t\n\r\x0b\x0c]")
+
+
+def b64_python(text, urlsafe):
+    """bytes.frombase64's rules from Python's: b64decode(validate=True) after taking out ASCII whitespace; with
+    urlsafe, - and _ instead of + and /, and the padding may be left out."""
+    t = text.encode("ascii") if isinstance(text, str) else text  # non-ASCII text: UnicodeEncodeError, a ValueError
+    t = B64_SPACE.sub(b"", t)
+    if urlsafe:
+        if b"+" in t or b"/" in t:
+            raise ValueError("not URL-safe")
+        t = t.translate(bytes.maketrans(b"-_", b"+/"))
+        if b"=" not in t and len(t) % 4 in (2, 3):
+            t += b"=" * (4 - len(t) % 4)
+    return base64.b64decode(t, validate=True)
+
+
+def gen_base64(R, n):
+    """b.base64(urlsafe, pad) against b64encode / urlsafe_b64encode; bytes.frombase64 on valid and mutated text."""
+    cases = []
+    for _ in range(n):
+        size = R.choice([0, 1, 2, 3, 4, 5, R.randint(0, 40)])
+        b = R.getrandbits(8 * size).to_bytes(size, "big") if size else b""
+        urlsafe = R.random() < 0.4
+        if R.random() < 0.35:
+            pad = R.random() < 0.7
+            kw = ([("urlsafe", urlsafe)] if urlsafe or R.random() < 0.2 else []) + \
+                 ([("pad", pad)] if not pad or R.random() < 0.2 else [])
+            call = ", ".join("%s=%s" % (k, lit(v)) for k, v in kw)
+            cases.append(Case("%s.base64(%s)" % (lit(b), call),
+                              lambda b=b, u=urlsafe, p=pad: (base64.urlsafe_b64encode(b) if u else base64.b64encode(b))
+                              .decode().rstrip("" if p else "=")))
+            continue
+        t = (base64.urlsafe_b64encode(b) if urlsafe else base64.b64encode(b)).decode()
+        for _ in range(R.choice([0, 0, 1, 1, 2, 3])):  # mutations
+            i = R.randint(0, len(t))
+            m = R.random()
+            if m < 0.3:
+                t = t[:i] + R.choice([" ", "\n", "\r\n", "\t", "\x0b", "\x0c", "  \n"]) + t[i:]
+            elif m < 0.45:
+                t = t.rstrip("=") if R.random() < 0.7 else t + "="
+            elif m < 0.6:
+                t = t[:i] + "=" + t[i:]
+            elif m < 0.75:
+                t = t[:i] + R.choice(["*", "+", "/", "-", "_", ".", "é", "\x00", "\xa0", "A", "Ag=="]) + t[i:]
+            elif m < 0.9:
+                t = t[:i] + t[i + 1:]
+            else:
+                t = t[:i]
+        text = t.encode("utf-8") if R.random() < 0.3 else t
+        flag = ", urlsafe=true" if urlsafe else (", urlsafe=false" if R.random() < 0.1 else "")
+        cases.append(Case("bytes.frombase64(%s%s)" % (lit(text), flag),
+                          lambda t=text, u=urlsafe: b64_python(t, u)))
+    return "", cases
+
+
 AREAS = {"re": gen_re, "ip": gen_ip, "struct": gen_struct, "time": gen_time, "json": gen_json,
          "format": gen_format, "float": gen_float, "number": gen_number, "unicode": gen_unicode,
-         "strings": gen_strings}
+         "strings": gen_strings, "hash": gen_hash, "base64": gen_base64}
 
 # Every code point at once, outside the batch machinery: properties and case maps from SABF's tables against Python's.
 TABLES_SAB = r'''

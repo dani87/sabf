@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
-// Bytes and binary data, as in Python: bytes() chr() ord() hex() bin() oct(), n.to_bytes(),
-// int.from_bytes(), bytes.fromhex(), and the struct namespace (pack, unpack, unpack_from, iter_unpack,
-// calcsize) with Python's format codes. One difference: a struct format must start with its byte order
-// (@ = < > !), since Python's default, native order with C alignment, surprises anyone reading network
-// data. unpack gives a list (there are no tuples), and a 'Q' value past the largest int is an OverflowError.
+// Bytes and binary data, as in Python: bytes() chr() ord() hex() bin() oct(), n.to_bytes(), int.from_bytes(),
+// bytes.fromhex(), bytes.frombase64() (and the base64 encoder that b.base64() and crypto.token() use), and the
+// struct namespace (pack, unpack, unpack_from, iter_unpack, calcsize) with Python's format codes. One difference:
+// a struct format must start with its byte order (@ = < > !), since Python's default, native order with C
+// alignment, surprises anyone reading network data. unpack gives a list (there are no tuples), and a 'Q' value
+// past the largest int is an OverflowError.
 
 #include <float.h>
 #include <math.h>
@@ -265,6 +266,116 @@ static Value native_fromhex(SabfState *S, int argc, Value *args, int line) {
         }
         out->chars[i++] = (char)(hex_digit(q[0]) << 4 | hex_digit(q[1]));
         q += 2;
+    }
+    return bytes_of(out);
+}
+
+// ---- base64 (RFC 4648) ----
+
+// n bytes as base64 into out (base64_length(n, pad) bytes): the standard alphabet, or the URL-safe one, which has
+// - and _ for + and /. Without pad, the last group has no = after it (JWT, crypto.token).
+size_t base64_encode(const unsigned char *in, size_t n, char *out, bool urlsafe, bool pad) {
+    const char *a = urlsafe ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                            : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *o = out;
+    size_t i = 0;
+    for (; n - i >= 3; i += 3) {
+        uint32_t v = (uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8 | in[i + 2];
+        *o++ = a[v >> 18];
+        *o++ = a[v >> 12 & 63];
+        *o++ = a[v >> 6 & 63];
+        *o++ = a[v & 63];
+    }
+    if (i < n) {
+        uint32_t v = (uint32_t)in[i] << 16 | (n - i == 2 ? (uint32_t)in[i + 1] << 8 : 0);
+        *o++ = a[v >> 18];
+        *o++ = a[v >> 12 & 63];
+        if (n - i == 2) *o++ = a[v >> 6 & 63];
+        else if (pad) *o++ = '=';
+        if (pad) *o++ = '=';
+    }
+    return (size_t)(o - out);
+}
+
+size_t base64_length(size_t n, bool pad) {
+    return pad ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 ? n % 3 + 1 : 0);
+}
+
+static int base64_value(unsigned char c, bool urlsafe) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == (urlsafe ? '-' : '+')) return 62;
+    if (c == (urlsafe ? '_' : '/')) return 63;
+    return -1;
+}
+
+// bytes.frombase64(s, urlsafe=false): as Python's b64decode(validate=True), but whitespace anywhere is skipped
+// (wrapped and PEM-style text), and with urlsafe the padding may be left out (JWT parts have none). Like Python,
+// the unused bits of the last character needn't be zero.
+static Value native_frombase64(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "bytes.frombase64", argc, 1, 2, line);
+    Value x = args[0];
+    if (x.type != VAL_STRING && x.type != VAL_BYTES)
+        sabf_raise(S, ERR_TYPE, line, "bytes.frombase64() takes a string or bytes, not %s", type_name(x));
+    bool urlsafe = argc > 1 && is_truthy(args[1]);
+    ObjString *s = AS_STRING(x);
+    const unsigned char *p = (const unsigned char *)s->chars, *end = p + s->len;
+    size_t data = 0, pads = 0;  // data characters and = seen
+    const char *why = NULL;
+    const unsigned char *q = p;
+    for (; q < end; ++q) {
+        if (hex_space(*q)) continue;
+        if (*q == '=') {
+            if (pads == 0 && data % 4 < 2) {
+                why = "padding where data belongs";
+                break;
+            }
+            if (data % 4 + pads == 4) {
+                why = "too much padding";
+                break;
+            }
+            pads++;
+        } else if (base64_value(*q, urlsafe) < 0) {
+            why = "";
+            break;
+        } else if (pads) {
+            why = "data after the padding";
+            break;
+        } else {
+            data++;
+        }
+    }
+    if (why) {
+        size_t at = (size_t)(q - p), position = x.type == VAL_STRING ? utf8_count(s->chars, at) : at;
+        if (*why)
+            sabf_raise(S, ERR_VALUE, line, "bytes.frombase64(): %s at position %zu", why, position);
+        const char *alphabet = urlsafe ? "URL-safe base64" : "base64";
+        if (*q > ' ' && *q < 0x7f)
+            sabf_raise(S, ERR_VALUE, line, "bytes.frombase64(): '%c' at position %zu is not %s", *q, position,
+                       alphabet);
+        sabf_raise(S, ERR_VALUE, line, "bytes.frombase64(): the character at position %zu is not %s", position,
+                   alphabet);
+    }
+    size_t rest = data % 4;
+    if (rest == 1)
+        sabf_raise(S, ERR_VALUE, line, "bytes.frombase64(): the last group has one character (%zu in all)", data);
+    if (rest && (pads ? rest + pads != 4 : !urlsafe))
+        sabf_raise(S, ERR_VALUE, line, "bytes.frombase64(): missing padding at the end");
+    size_t count = data / 4 * 3 + (rest ? rest - 1 : 0);
+    ObjString *out = new_string(S, VAL_BYTES, count, count);
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t i = 0;
+    for (q = p; q < end && i < count; ++q) {
+        int v = base64_value(*q, urlsafe);
+        if (v < 0) continue;  // whitespace or padding: checked above
+        acc = (acc << 6 | (uint32_t)v) & 0xffffff;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out->chars[i++] = (char)(acc >> bits & 0xff);
+        }
     }
     return bytes_of(out);
 }
@@ -693,11 +804,11 @@ static Value struct_calcsize(SabfState *S, int argc, Value *args, int line) {
 // ---- registration ----
 
 // A namespace of members for the built-in function named name (int.from_bytes)
-static void add_members(SabfState *S, const char *name, const BuiltinSpec *spec) {
+static void add_members(SabfState *S, const char *name, const BuiltinSpec *specs, int count) {
     Value fn = S->globals[global_slot(S, name, strlen(name))];
     if (fn.type != VAL_NATIVE) return;
     // define_namespace replaces the global (fn stays rooted there until then); put fn back
-    define_namespace(S, name, spec, 1, NULL, 0);
+    define_namespace(S, name, specs, count, NULL, 0);
     int slot = global_slot(S, name, strlen(name));
     AS_NATIVE(fn)->members = S->globals[slot];
     S->globals[slot] = fn;
@@ -713,9 +824,13 @@ void define_binary(SabfState *S) {
     define_builtin(S, "oct", native_oct, NULL, 0, false);
     static const char *const from_bytes_params[] = {NULL, "byteorder", "signed"};
     static const BuiltinSpec from_bytes = {"from_bytes", native_from_bytes, from_bytes_params, 3, false};
-    static const BuiltinSpec fromhex = {"fromhex", native_fromhex, NULL, 0, false};
-    add_members(S, "int", &from_bytes);
-    add_members(S, "bytes", &fromhex);
+    static const char *const frombase64_params[] = {NULL, "urlsafe"};
+    static const BuiltinSpec bytes_members[] = {
+        {"fromhex", native_fromhex, NULL, 0, false},
+        {"frombase64", native_frombase64, frombase64_params, 2, false},
+    };
+    add_members(S, "int", &from_bytes, 1);
+    add_members(S, "bytes", bytes_members, 2);
     static const char *const unpack_from_params[] = {NULL, NULL, "offset"};
     static const BuiltinSpec specs[] = {
         {"pack", struct_pack, NULL, 0, true},

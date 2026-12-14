@@ -1,0 +1,141 @@
+# The crypto namespace: hashes, hash_file, hmac, equal, random_bytes, token, uuid4; and b.base64() / bytes.frombase64()
+
+def show(f):
+    try:
+        print(repr(f()))
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# Hashes: FIPS 180-4 and RFC 1321 vectors. A string is hashed as its UTF-8 bytes; binary=true gives bytes
+print(crypto.md5(""))  # d41d8cd98f00b204e9800998ecf8427e
+print(crypto.md5("abc"))  # 900150983cd24fb0d6963f7d28e17f72
+print(crypto.md5("12345678901234567890123456789012345678901234567890123456789012345678901234567890"))  # 57edf4a22be3c955ac49da2e2107b67a
+print(crypto.sha1("abc"))  # a9993e364706816aba3e25717850c26c9cd0d89d
+print(crypto.sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))  # 84983e441c3bd26ebaae4aa1f95129e5e54670f1
+print(crypto.sha224("abc"))  # 23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7
+print(crypto.sha256("abc"))  # ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+print(crypto.sha256(""))  # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+print(crypto.sha384("abc"))  # cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+print(crypto.sha512("abc"))  # ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+print(crypto.sha512("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))  # 8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909
+print(crypto.sha256("a" * 1000000))  # cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+print(crypto.sha256("é") == crypto.sha256(b"\xc3\xa9"))  # true
+show(lambda: crypto.sha256("abc", binary=true))  # b"\xbax\x16\xbf\x8f\x01\xcf\xeaAA@\xde]\xae\"#\xb0\x03a\xa3\x96\x17z\x9c\xb4\x10\xffa\xf2\x00\x15\xad"
+show(lambda: crypto.md5(b"\x00\xff", binary=false))  # "d07d34efac6328007ad67c7e0a985e00"
+show(lambda: crypto.sha1(42))  # TypeError: crypto.sha1() data must be a string or bytes, not int
+show(lambda: crypto.sha256())  # TypeError
+show(lambda: crypto.sha256("a", true, 1))  # TypeError
+
+# hash_file: read in 64 KB pieces (this file is 1,000,000 bytes); the same digest as the data
+tmp = run("mktemp", "-d").out.strip()
+path = fs.join(tmp, "data")
+fs.write(path, "a" * 1000000)
+print(crypto.hash_file(path))  # cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+print(crypto.hash_file(path, "md5"))  # 7707d6ae4e027c70eea2a935c2296f21
+print(crypto.hash_file(path, algo="sha512", binary=true) == crypto.sha512("a" * 1000000, binary=true))  # true
+fs.write(path, "")
+print(crypto.hash_file(path, "sha1"))  # da39a3ee5e6b4b0d3255bfef95601890afd80709
+def show_path(f):  # errors name the temporary directory: shown as TMP
+    try:
+        print(repr(f()))
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(tmp, "TMP"))
+show_path(lambda: crypto.hash_file(fs.join(tmp, "missing")))  # FileNotFoundError: TMP/missing: No such file or directory
+show_path(lambda: crypto.hash_file(tmp))  # IsADirectoryError: TMP: Is a directory
+show(lambda: crypto.hash_file(path, "sha3"))  # ValueError: crypto.hash_file() algo must be md5, sha1, sha224, sha256, sha384 or sha512, not 'sha3'
+show(lambda: crypto.hash_file(path, algo=256))  # TypeError
+show(lambda: crypto.hash_file(5))  # TypeError
+
+# hash_file needs read permission, as fs.read does
+def child(flags, code):
+    fs.write(fs.join(tmp, "s.sab"), code)
+    r = run(["./sabf"] + flags + [fs.join(tmp, "s.sab")], check=false)
+    return (r.out + r.err).replace(tmp, "TMP").strip()
+print(child(["--allow-read=/nonexistent"], "print(crypto.hash_file(" + repr(path) + "))"))  # NotAllowedError: Not allowed to read TMP/data (see --allow-read) on line 1
+print(child(["--allow-read=" + tmp], "print(crypto.hash_file(" + repr(path) + "))"))  # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+fs.rm(tmp, recursive=true)
+
+# HMAC: RFC 4231 test cases 1, 2, 6 and 7 (SHA-2), RFC 2202 (MD5, SHA-1); a key longer than the block is hashed
+key20 = bytes.fromhex("0b" * 20)
+print(crypto.hmac(key20, "Hi There", "sha224"))  # 896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22
+print(crypto.hmac(key20, "Hi There"))  # b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+print(crypto.hmac(key20, "Hi There", "sha384"))  # afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6
+print(crypto.hmac(key20, "Hi There", "sha512"))  # 87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854
+print(crypto.hmac("Jefe", "what do ya want for nothing?"))  # 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+long_key = b"\xaa" * 131
+print(crypto.hmac(long_key, "Test Using Larger Than Block-Size Key - Hash Key First"))  # 60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54
+print(crypto.hmac(long_key, "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.", "sha512"))  # e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58
+print(crypto.hmac("Jefe", "what do ya want for nothing?", "md5"))  # 750c783e6ab0b503eaa86e310a5db738
+print(crypto.hmac("Jefe", "what do ya want for nothing?", "sha1"))  # effcdf6ae5eb2fa2d27416d5f184df9c259a7c79
+print(crypto.hmac("", ""))  # b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad
+# chained, binary keys: AWS SigV4's signing key
+k = crypto.hmac("AWS4" + "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", binary=true)
+k = crypto.hmac(k, "us-east-1", binary=true)
+k = crypto.hmac(k, "iam", binary=true)
+print(crypto.hmac(k, "aws4_request", binary=true).hex())  # c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9
+show(lambda: crypto.hmac("k"))  # TypeError
+show(lambda: crypto.hmac(1, "x"))  # TypeError: crypto.hmac() key must be a string or bytes, not int
+show(lambda: crypto.hmac("k", nil))  # TypeError: crypto.hmac() data must be a string or bytes, not nil
+show(lambda: crypto.hmac("k", "x", algo="SHA256"))  # ValueError: names are lower case
+
+# equal: constant time; false for different lengths; strings with strings, bytes with bytes
+print(crypto.equal("secret", "secret"), crypto.equal("secret", "secreT"), crypto.equal("", ""))  # true false true
+print(crypto.equal(b"\x00\x01", b"\x00\x01"), crypto.equal(b"ab", b"abc"), crypto.equal("é", "e"))  # true false false
+show(lambda: crypto.equal("a", b"a"))  # TypeError: crypto.equal() compares two strings or two bytes, not string and bytes
+show(lambda: crypto.equal(1, 1))  # TypeError
+show(lambda: crypto.equal("a"))  # TypeError
+
+# random_bytes, token, uuid4
+r = crypto.random_bytes(32)
+print(type(r), len(r), r != crypto.random_bytes(32), len(crypto.random_bytes(0)))  # bytes 32 true 0
+print(len(crypto.random_bytes(1048576)))  # 1048576
+show(lambda: crypto.random_bytes(1048577))  # ValueError: crypto.random_bytes() takes 0 to 1048576 bytes, not 1048577
+show(lambda: crypto.random_bytes(-1))  # ValueError
+show(lambda: crypto.random_bytes("8"))  # TypeError: crypto.random_bytes() n must be an int, not string
+show(lambda: crypto.random_bytes())  # TypeError
+t = crypto.token()
+print(type(t), len(t), len(crypto.token(16)), len(crypto.token(n=1)), repr(crypto.token(0)))  # string 43 22 2 ""
+print(re.fullmatch(r"[A-Za-z0-9_-]+", t + crypto.token(1000)) != nil)  # true
+print(len(bytes.frombase64(crypto.token(100), urlsafe=true)))  # 100
+show(lambda: crypto.token(1048577))  # ValueError
+u = crypto.uuid4()
+print(len(u), re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", u) != nil)  # 36 true
+print(u != crypto.uuid4())  # true
+show(lambda: crypto.uuid4(4))  # TypeError
+
+# b.base64(urlsafe=false, pad=true): RFC 4648 vectors
+for s in [b"", b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar"]:
+    print(repr(s.base64()), repr(s.base64(pad=false)), repr(bytes.frombase64(s.base64())))
+# "" "" b""
+# "Zg==" "Zg" b"f"
+# "Zm8=" "Zm8" b"fo"
+# "Zm9v" "Zm9v" b"foo"
+# "Zm9vYg==" "Zm9vYg" b"foob"
+# "Zm9vYmE=" "Zm9vYmE" b"fooba"
+# "Zm9vYmFy" "Zm9vYmFy" b"foobar"
+print(b"\xfb\xff\xfe".base64(), b"\xfb\xff\xfe".base64(urlsafe=true), b"\xfb\xff".base64(true, false))  # +//+ -__- -_8
+print("héllo".encode().base64())  # aMOpbGxv
+show(lambda: "abc".base64())  # AttributeError: strings have none (encode first)
+
+# bytes.frombase64(s, urlsafe=false): whitespace is skipped, anything else outside the alphabet is an error
+show(lambda: bytes.frombase64("aGVs\nbG8g\r\n d29y bGQ=\n"))  # b"hello world"
+show(lambda: bytes.frombase64(b"Zm9v"))  # b"foo"
+show(lambda: bytes.frombase64("YR=="))  # b"a": unused bits needn't be zero, as in Python
+show(lambda: bytes.frombase64("-_-_", urlsafe=true))  # b"\xfb\xff\xbf"
+show(lambda: bytes.frombase64("Zm9vYg", urlsafe=true))  # b"foob": padding may be left out
+show(lambda: bytes.frombase64("Zm9vYg==", urlsafe=true))  # b"foob"
+show(lambda: bytes.frombase64("aGVs*bG8="))  # ValueError: bytes.frombase64(): '*' at position 4 is not base64
+show(lambda: bytes.frombase64("ab+/", urlsafe=true))  # ValueError: '+' at position 2 is not URL-safe base64
+show(lambda: bytes.frombase64("-_-_"))  # ValueError: '-' at position 0
+show(lambda: bytes.frombase64("Zm9é"))  # ValueError: the character at position 3 is not base64
+show(lambda: bytes.frombase64(b"Zm\x009v"))  # ValueError: the character at position 2 is not base64
+show(lambda: bytes.frombase64("Zg"))  # ValueError: missing padding at the end
+show(lambda: bytes.frombase64("Zg="))  # ValueError: missing padding at the end
+show(lambda: bytes.frombase64("Zg=", urlsafe=true))  # ValueError: missing padding at the end
+show(lambda: bytes.frombase64("Zg==="))  # ValueError: too much padding at position 4
+show(lambda: bytes.frombase64("Zm9v="))  # ValueError: padding where data belongs at position 4
+show(lambda: bytes.frombase64("="))  # ValueError: padding where data belongs at position 0
+show(lambda: bytes.frombase64("Zg==Zg=="))  # ValueError: data after the padding at position 4
+show(lambda: bytes.frombase64("Zm9vY"))  # ValueError: the last group has one character (5 in all)
+show(lambda: bytes.frombase64(5))  # TypeError
+show(lambda: bytes.frombase64())  # TypeError
