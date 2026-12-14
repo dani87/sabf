@@ -4,8 +4,8 @@ name: Release
 # aarch64, runs the tests with each, checks that a second build gives the same bytes, and publishes them with an
 # SPDX SBOM each, the man page sabf.1 and SHA256SUMS as a GitHub release.
 #
-# On the self-hosted pools (ci.yml says where they come from): each binary is built natively on a machine of its
-# own architecture, x86_64 on `sabf-x64` and aarch64 on `sabf-arm64`, which is up only for a tag.
+# On GitHub's hosted runners (ci.yml says why not self-hosted): each binary is built natively on a machine of its own
+# architecture, x86_64 on ubuntu-latest and aarch64 on ubuntu-26.04-arm.
 
 on:
   push:
@@ -17,15 +17,15 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.arch }})
-    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
       matrix:
         include:
           - arch: x86_64
-            runner: sabf-x64
+            runner: ubuntu-latest
           - arch: aarch64
-            runner: sabf-arm64
+            runner: ubuntu-26.04-arm
     steps:
       - name: Check the tag
         run: |
@@ -85,13 +85,13 @@ jobs:
   release:
     name: Publish
     needs: build
-    runs-on: [self-hosted, sabf-x64]
+    runs-on: ubuntu-latest
     permissions:
       contents: write       # create the release
       id-token: write       # sign the provenance attestation
       attestations: write
-    # A self-hosted slot keeps its work directory between jobs, so the release is assembled in a directory made empty
-    # here: nothing but the two binaries, their SBOMs and the man page just built can end up in it.
+    # The release is assembled in a directory made empty here: nothing but the two binaries, their SBOMs and the man
+    # page just built can end up in it.
     defaults:
       run:
         working-directory: dist
