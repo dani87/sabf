@@ -1,8 +1,9 @@
 # needs: root
 # A setuid or setgid sabf refuses to run: whoever may run it could run any script with its owner's privileges.
 # Runs as root: a copy of ./sabf owned by root is run as nobody through su.
-# In build/, not /tmp: a nosuid /tmp (a tmpfs on Ubuntu 26.04) ignores the bits, and the copy would just run.
-d = run("mktemp", "-d", fs.join(fs.abspath("build"), "setuid.XXXXXX")).out.strip()
+# In /var/tmp: nobody must reach the copy (GitHub's runners keep the checkout in a home directory closed to others),
+# and a nosuid /tmp (a tmpfs on Ubuntu 26.04) would ignore the bits, so the copy would just run.
+d = run("mktemp", "-d", "/var/tmp/sabf-setuid.XXXXXX").out.strip()
 run("chmod", "755", d)
 copy = fs.join(d, "sabf")
 run("cp", "./sabf", copy)

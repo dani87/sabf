@@ -20,7 +20,7 @@ on:
         options: [both, normal, gc]
         default: both
       timeout_minutes:
-        description: Job time limit (a runner instance ends after 6 hours, whatever it runs)
+        description: Job time limit (GitHub stops a hosted job after 6 hours)
         default: "150"
 
 # A new push to a pull request cancels that PR's run still in progress
@@ -34,8 +34,8 @@ permissions:
 jobs:
   fuzz:
     name: Fuzz (${{ github.event_name == 'pull_request' && 'smoke' || 'long' }})
-    # The self-hosted CI pool (ci.yml says where it comes from); the targets run side by side on its cores
-    runs-on: [self-hosted, sabf-x64]
+    # GitHub's hosted runner, as ci.yml; the targets run side by side on its cores
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '150') }}
     env:

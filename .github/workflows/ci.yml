@@ -14,16 +14,12 @@ concurrency:
 permissions:
   contents: read
 
-# Where it runs: every job on the self-hosted `sabf-x64` pool, one x86-64 machine (Ubuntu 26.04, as GitHub's
-# ubuntu-latest) launched when a job waits and terminated when idle; the pool is defined in ci/runners/. It has a
-# runner slot for each job a pull request starts at once, these six and fuzz.yml's one, so they all run together: a
-# job added here needs a slot in the pool (ci/runners/lib/runner-stack.ts; its tests check the count).
-# The jobs share the machine, so a test must not write a fixed path outside its checkout (use mktemp, build/ or
-# SABF_RUNTIME_DIR). nft, clang and `file` come with the pool.
+# Where it runs: GitHub's hosted ubuntu-latest (Ubuntu 26.04), a fresh machine for each job. Not self-hosted: the
+# repository is public, and a fork's pull request can name any runner in its own copy of a workflow.
 jobs:
   build-test:
     name: Build & test (${{ matrix.cc }})
-    runs-on: [self-hosted, sabf-x64]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install nft (the fw tests compare against it in a network namespace)
+        run: sudo apt-get update -qq && sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=${{ matrix.cc }} CFLAGS="-Wall -Wextra -Werror -std=c99 -O2"
       # Every built-in function, method, constant and error kind must be used by some test
@@ -48,7 +46,7 @@ jobs:
 
   sanitizers:
     name: Sanitizers (${{ matrix.name }})
-    runs-on: [self-hosted, sabf-x64]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +63,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install nft (the fw tests compare against it in a network namespace)
+        run: sudo apt-get update -qq && sudo apt-get install -yq nftables
       - name: Build & test
         run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
@@ -72,7 +72,7 @@ jobs:
   # fuzz.yml) says when Alpine has a newer release, and then all three pins change together.
   static-musl:
     name: Static binary (Alpine/musl)
-    runs-on: [self-hosted, sabf-x64]
+    runs-on: ubuntu-latest
     container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     steps:
       - name: Install toolchain
@@ -94,7 +94,7 @@ jobs:
 
   core:
     name: Core build (MODULES=core, Alpine/musl)
-    runs-on: [self-hosted, sabf-x64]
+    runs-on: ubuntu-latest
     container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     steps:
       - name: Install toolchain
