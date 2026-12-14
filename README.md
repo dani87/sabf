@@ -73,7 +73,7 @@ The process is iterative and feedback-driven, where each feature is refined unti
 SABF is dual-licensed.
 
 - **Open source:** [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`). You can use SABF to write and run scripts of any kind, including commercial and proprietary ones. Scripts run by the interpreter are not affected by the GPL. If you distribute SABF itself, or a modified version of it, you must do so under the GPL.
-- **Commercial:** if you want to embed SABF in, or ship it with, a proprietary product (for example closed-source software, appliances or firmware) without the GPL's obligations, a commercial license is available from ByteFlowTech. Contact Daniel Smilevski at [daniel.smilevski@byteflowtech.com](mailto:daniel.smilevski@byteflowtech.com).
+- **Commercial:** if you want to embed SABF in, or ship it with, a proprietary product (for example closed-source software, appliances or firmware) without the GPL's obligations, a commercial license is available from [ByteFlowTech](https://byteflowtech.com). Contact Daniel Smilevski at [daniel.smilevski@byteflowtech.com](mailto:daniel.smilevski@byteflowtech.com).
 
 Copyright (C) 2025-2026 Daniel Smilevski.
 
