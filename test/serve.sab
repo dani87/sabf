@@ -53,6 +53,8 @@ def hook(r):
         return len(re.findall(r"x.*y|x", "x" * 200000)) > 0
     if p == "/search":  # one search takes the program's size times the text's length: checked during it
         return re.search(r"(?:[a-z]?){33000}[0-9]", "x" * 200000) != nil
+    if p == "/bcrypt": return crypto.password_hash("x", cost=20)  # minutes of work: checked between rounds
+    if p == "/shacrypt": return crypto.password_verify("x", "$6$rounds=999999999$salt$" + "a" * 86)
 
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
 print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 40 requests; the socket was removed: true

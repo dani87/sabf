@@ -254,7 +254,9 @@ serve.auth: GET /b: TimeoutError: the serve.auth() hook ran past its time limit 
 The time limit can't be caught: a `try` in the function doesn't stop it, and a `finally` runs but its result
 doesn't count. It's checked between statements and loop steps, during a [regex](re.md) search, and between the
 matches that [`re.findall()`](re.md#refindall), `re.finditer()`, `re.sub()` and `re.split()` find, which can take
-time quadratic in the length of the text. Waits that SABF does itself end at the limit: [`sleep()`](run.md#sleep),
+time quadratic in the length of the text. [`crypto.hash_file()`](crypto.md#cryptohash_file) checks it between the
+pieces it reads, and [`crypto.password_hash()`](crypto.md#cryptopassword_hash) and `crypto.password_verify()` between
+their rounds. Waits that SABF does itself end at the limit: [`sleep()`](run.md#sleep),
 [`run()`](run.md#run), [`wait_for()`](run.md#wait_for), [`net.tcp_check()`](net.md#nettcp_check), [http](http.md)
 requests, [`fs.follow()`](fs.md#fsfollow) and [`fw.packets()`](fw.md#fwpackets). A call to systemd, the journal, DNS or
 [`parallel()`](run.md#parallel) can't be cut short: the request still waits for it, and is then denied as too late.

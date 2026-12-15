@@ -7,7 +7,7 @@
 #   tools/fuzz/libfuzzer/run.sh SECONDS BIN CORPUS OUT [TARGET...]
 #
 # BIN is a sabf-fuzz from build.sh. CORPUS holds one directory per target (created as needed, new inputs go
-# there); the seeds (test/*.sab for parse and script, seeds.py's for tzif, http and dbus) are read beside it.
+# there); the seeds (test/*.sab for parse and script, seeds.py's for tzif, http, dbus, password) are read beside it.
 # OUT gets TARGET.log, and TARGET-crash-* (or -timeout-, -oom-) for an input that failed. Without TARGETs, all of
 # them. Exits 1 if any target failed.
 set -e

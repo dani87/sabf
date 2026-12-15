@@ -8,6 +8,8 @@
 #   python3 -I tools/fuzz/difffuzz.py [--sabf PATH] [--seed N] [-n CASES] [--out DIR] [AREA...]
 
 import base64
+import ctypes
+import ctypes.util
 import datetime
 import hashlib
 import hmac
@@ -1119,9 +1121,72 @@ def gen_base64(R, n):
     return "", cases
 
 
+def libxcrypt():
+    """The system's crypt() (libxcrypt) through ctypes, or None: Python no longer has a crypt module."""
+    name = ctypes.util.find_library("crypt")
+    if not name:
+        return None
+    lib = ctypes.CDLL(name)
+    lib.crypt.restype, lib.crypt.argtypes = ctypes.c_char_p, [ctypes.c_char_p, ctypes.c_char_p]
+
+    def crypt(password, setting):
+        r = lib.crypt(password, setting.encode())
+        if not r or r.startswith(b"*"):
+            raise ValueError("crypt() refused %r" % setting)
+        return r.decode()
+    return crypt
+
+
+def gen_password(R, n):
+    """crypto.password_verify against libxcrypt's crypt(): hashes it made, checked with the right password, a wrong one
+    and a mutated hash (a ValueError where crypt() refuses the setting)."""
+    crypt = libxcrypt()
+    if not crypt:
+        print("password: no libcrypt here, skipped", flush=True)
+        return "", []
+    bc = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    sha = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+    def password():
+        size = R.choice([0, 1, 8, 31, 32, 63, 64, 65, 71, 72, 73, 100, R.randint(0, 150)])
+        if R.random() < 0.5:
+            return bytes(R.randint(1, 255) for _ in range(size))
+        return "".join(R.choice(["a", "Z", "7", " ", "é", "😀", "$"]) for _ in range(size))
+
+    def raw(v):
+        return v.encode() if isinstance(v, str) else v
+
+    cases = []
+    while len(cases) < n:
+        pw = password()
+        if R.random() < 0.5:
+            setting = "$2%s$%02d$%s" % (R.choice("aby"), R.choice([4, 4, 5]),
+                                         "".join(R.choice(bc) for _ in range(21)) + R.choice(".Oeu"))
+        else:
+            rounds = R.choice([None, None, 1000, 5000, R.randint(1000, 2000)])
+            setting = "$%s$%s%s" % (R.choice("56"), "" if rounds is None else "rounds=%d$" % rounds,
+                                    "".join(R.choice(sha) for _ in range(R.randint(0, 16))))
+        try:
+            h = crypt(raw(pw), setting)
+        except ValueError:
+            continue
+        k = R.random()
+        if k < 0.2:  # a wrong password
+            pw = raw(pw)[:-1] if pw and R.random() < 0.5 else raw(pw) + b"x"
+        elif k < 0.4:  # a changed hash character
+            i = R.randrange(len(h) - 10, len(h))
+            h = h[:i] + R.choice(bc) + h[i + 1:]
+        elif k < 0.5:  # a changed cost or rounds
+            h = re.sub(r"^(\$2.\$)\d\d", lambda m: m.group(1) + R.choice(["03", "32", "4", "x5"]), h)
+            h = re.sub(r"rounds=\d+", lambda m: R.choice(["rounds=999", "rounds=01000", "rounds=", "rounds=1e3"]), h)
+        cases.append(Case("crypto.password_verify(%s, %s)" % (lit(pw), lit(h)),
+                          lambda pw=raw(pw), h=h: crypt(pw, h) == h))
+    return "", cases
+
+
 AREAS = {"re": gen_re, "ip": gen_ip, "struct": gen_struct, "time": gen_time, "json": gen_json,
          "format": gen_format, "float": gen_float, "number": gen_number, "unicode": gen_unicode,
-         "strings": gen_strings, "hash": gen_hash, "base64": gen_base64}
+         "strings": gen_strings, "hash": gen_hash, "base64": gen_base64, "password": gen_password}
 
 # Every code point at once, outside the batch machinery: properties and case maps from SABF's tables against Python's.
 TABLES_SAB = r'''

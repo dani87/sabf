@@ -1,5 +1,5 @@
 nil
-40 requests; the socket was removed: true
+42 requests; the socket was removed: true
 200 text/plain; charset=utf-8 [] "[\"GET\", \"/info/a/./b/../c//d?x=1&x=2&y=a+b&z&%41=%e2%82%ac\", \"/info/a/c/d\", {\"x\": \"1\", \"y\": \"a b\", \"z\": \"\", \"A\": \"€\"}, \"auth\", \"http\", nil, b\"\", nil]"
 200 text/plain; charset=utf-8 [] "[\"POST\", \"/info/app/%2E%2E/admin/?q=1\", \"/info/admin/\", {\"q\": \"1\"}, \"example.com\", \"https\", 10.1.2.3, b\"\", nil]"
 200 text/plain; charset=utf-8 [] "[\"GET\", \"/info/admin/x\", \"/info/admin/x\", {}, \"auth\", \"http\", nil, b\"\", nil]"
@@ -39,22 +39,26 @@ nil
 500 nil [] ""
 500 nil [] ""
 500 nil [] ""
+500 nil [] ""
+500 nil [] ""
 200 nil [] ""
 [stderr]
 serve.auth: GET /error: ZeroDivisionError: Floor division by zero on line 24 (denied)
 serve.auth: G\x1bT /error\x1b[31m: ZeroDivisionError: Floor division by zero on line 24 (denied)
-serve.auth: GET /nil: TypeError: serve.auth(): the hook must return true, false, a status or a dict, not nil on line 57 (denied)
-serve.auth: GET /badstatus: ValueError: serve.auth(): the hook returned status 99; it must be 200 to 599 on line 57 (denied)
-serve.auth: GET /badkey: ValueError: serve.auth(): the hook's dict has an unknown key "stauts" (status, headers and body are known) on line 57 (denied)
-serve.auth: GET /badheader: ValueError: serve.auth(): header "X-A" has a line break or NUL in its value on line 57 (denied)
-serve.auth: GET /setlength: ValueError: serve.auth(): the server sets the Content-Length header itself on line 57 (denied)
-serve.auth: GET /nocontentbody: ValueError: serve.auth(): a 204 response can't have a body on line 57 (denied)
+serve.auth: GET /nil: TypeError: serve.auth(): the hook must return true, false, a status or a dict, not nil on line 59 (denied)
+serve.auth: GET /badstatus: ValueError: serve.auth(): the hook returned status 99; it must be 200 to 599 on line 59 (denied)
+serve.auth: GET /badkey: ValueError: serve.auth(): the hook's dict has an unknown key "stauts" (status, headers and body are known) on line 59 (denied)
+serve.auth: GET /badheader: ValueError: serve.auth(): header "X-A" has a line break or NUL in its value on line 59 (denied)
+serve.auth: GET /setlength: ValueError: serve.auth(): the server sets the Content-Length header itself on line 59 (denied)
+serve.auth: GET /nocontentbody: ValueError: serve.auth(): a 204 response can't have a body on line 59 (denied)
 serve.auth: GET /loop: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 33 (denied)
 serve.auth: GET /sleep: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 34 (denied)
 serve.auth: GET /catch: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 37 (denied)
 serve.auth: GET /run: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 40 (denied)
-serve.auth: GET /finally: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 57 (denied)
+serve.auth: GET /finally: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 59 (denied)
 serve.auth: GET /spin: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 48 (denied)
 serve.auth: GET /count: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 51 (denied)
 serve.auth: GET /regex: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 53 (denied)
 serve.auth: GET /search: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 55 (denied)
+serve.auth: GET /bcrypt: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 56 (denied)
+serve.auth: GET /shacrypt: TimeoutError: the serve.auth() hook ran past its time limit (1s) on line 57 (denied)
