@@ -3,10 +3,10 @@
 # Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 """Writes seed inputs for the libFuzzer targets that need a shape random bytes rarely hit.
 
-    python3 -I tools/fuzz/libfuzzer/seeds.py DIR      # DIR/http, DIR/dbus, DIR/tzif, DIR/password
+    python3 -I tools/fuzz/libfuzzer/seeds.py DIR      # DIR/http, DIR/dbus, DIR/tzif, DIR/password, DIR/age
 
 Each input is what the target expects: for http and dbus, what the driver's server sends follows the first NUL; for
-password, the hash string does.
+password, the hash string does. The age seeds are the age files of the CCTV vectors in test/age_vectors.
 """
 import os
 import struct
@@ -183,10 +183,20 @@ def tzif():
     return out
 
 
+def age():
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "test", "age_vectors")
+    seeds = {}
+    for name in sorted(os.listdir(d)):
+        if name != "README.md":
+            with open(os.path.join(d, name), "rb") as f:
+                seeds[name] = f.read().partition(b"\n\n")[2]
+    return seeds
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: seeds.py DIR")
-    for target, seeds in (("http", HTTP), ("dbus", DBUS), ("tzif", tzif()), ("password", PASSWORD)):
+    for target, seeds in (("http", HTTP), ("dbus", DBUS), ("tzif", tzif()), ("password", PASSWORD), ("age", age())):
         d = os.path.join(sys.argv[1], target)
         os.makedirs(d, exist_ok=True)
         for name, data in seeds.items():

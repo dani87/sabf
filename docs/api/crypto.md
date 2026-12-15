@@ -1,7 +1,7 @@
 # crypto
 
 The `crypto` namespace hashes data, files and passwords, signs and checks messages with HMAC, compares secrets
-safely, and makes random bytes, tokens and UUIDs. Base64 is a bytes method,
+safely, makes random bytes, tokens and UUIDs, and encrypts data and files in the age format. Base64 is a bytes method,
 [`b.base64()`](strings.md#bytesbase64), read back with [`bytes.frombase64()`](builtins.md#bytesfrombase64).
 
 Data is a string or bytes everywhere: a string counts as its UTF-8 bytes, so `crypto.sha256("é")` and
@@ -301,4 +301,148 @@ print(allowed("Basic " + b"alice:s3cret".base64()), allowed("Basic " + b"alice:g
 
 ```output
 true false
+```
+
+## Encryption
+
+Encrypted data and files in the [age](https://age-encryption.org) format (`age-encryption.org/v1`). The `age` and
+`rage` tools and the age libraries for Go, Rust, Python and others read what these functions write, and these
+functions read what they write. Data is encrypted either to recipients, public keys of the form `age1...` whose
+identities (secret keys, `AGE-SECRET-KEY-1...`) can decrypt it, or to a passphrase. The payload is encrypted with
+ChaCha20-Poly1305 in 64 KiB chunks. Any change to the data, or data cut short, is a ValueError, and no part of the
+plaintext comes back.
+
+Keys are X25519 keys, as `age-keygen` makes them. Post-quantum keys (`age1pq1...`), SSH keys and plugin keys
+(`age1yubikey1...` and other `age1...1...` forms) are a ValueError that names the kind of key.
+
+### crypto.age_keygen
+
+`crypto.age_keygen()`
+
+A new key pair, as a dict: `identity` is the secret key, `recipient` the public key to encrypt to. Keep the identity
+as secret as a password. A file in `age-keygen`'s form, with the public key in a comment, works with `age -i` and
+with [`crypto.decrypt`](#cryptodecrypt).
+
+```sabf
+key = crypto.age_keygen()
+print(key["identity"][:16], len(key["identity"]), key["recipient"][:4], len(key["recipient"]))
+fs.write("key.txt", "# public key: " + key["recipient"] + "\n" + key["identity"] + "\n", mode=0o600)
+```
+
+```output
+AGE-SECRET-KEY-1 74 age1 62
+```
+
+### crypto.encrypt
+
+`crypto.encrypt(data, recipients=nil, passphrase=nil, armor=false)`
+
+The data (a string or bytes) encrypted, as bytes. Give exactly one of the two keyword arguments:
+
+- `recipients`: one `age1...` string or a list of up to 1024. Anyone with the identity of any of them can decrypt.
+- `passphrase`: a string or bytes. The key is derived from it with scrypt at a work factor of 2^18, as `age -p` does,
+  which takes about a second and 256 MiB of memory each way.
+
+`armor=true` returns a string instead: the same file in PEM-style base64 between `-----BEGIN AGE ENCRYPTED
+FILE-----` and `-----END AGE ENCRYPTED FILE-----` lines, for a config file, a ticket or a terminal. Each call uses a
+new random file key, so encrypting the same data twice gives different results. The result is the data plus about
+200 bytes, and 16 more per 64 KiB.
+
+```sabf
+backup_key = crypto.age_keygen()
+secret = crypto.encrypt("db_password = hunter2\n", recipients=backup_key["recipient"], armor=true)
+print(secret.split("\n")[0])
+print(crypto.decrypt(secret, identities=backup_key["identity"]).decode(), end="")
+```
+
+```output
+-----BEGIN AGE ENCRYPTED FILE-----
+db_password = hunter2
+```
+
+### crypto.decrypt
+
+`crypto.decrypt(data, identities=nil, passphrase=nil)`
+
+The plaintext of an age file (bytes, or a string), as bytes. Armored data is recognized, with whitespace before and
+after it. Give exactly one of:
+
+- `identities`: one string or a list. Each string is either an identity or the text of an identities file, as
+  `age-keygen` writes it: one identity per line, with empty lines and lines starting with `#` left out. So
+  `identities=fs.read("key.txt")` works.
+- `passphrase`: for data encrypted with one. scrypt work factors above 2^22 (4 GiB of memory) are a ValueError, as in
+  `age`.
+
+Every failure is a ValueError, whose message says which it is:
+
+- none of the identities fits;
+- the passphrase is wrong;
+- the data is for a passphrase and identities were given, or the reverse;
+- the header or the payload was changed or cut short;
+- the data isn't an age file at all.
+
+The message never shows a key. Both functions stop with a TimeoutError when a [`serve.auth`](serve.md) hook's time
+limit runs out, in scrypt as well as between recipients and chunks.
+
+```sabf
+ops = crypto.age_keygen()
+oncall = crypto.age_keygen()
+c = crypto.encrypt("rotate the TLS key", recipients=[ops["recipient"], oncall["recipient"]])
+print(crypto.decrypt(c, identities=oncall["identity"]))
+other = crypto.age_keygen()
+try:
+    crypto.decrypt(c, identities=other["identity"])
+except ValueError as e:
+    print(e)
+```
+
+```output
+b"rotate the TLS key"
+crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+```
+
+### crypto.encrypt_file
+
+`crypto.encrypt_file(src, dst, recipients=nil, passphrase=nil, armor=false, mode=nil)`
+
+Encrypts the file src into dst, as [`crypto.encrypt`](#cryptoencrypt) would, and returns `nil`. It reads and writes
+64 KiB at a time, so a file of any size needs little memory. dst is written as [`fs.write`](fs.md#fswrite) writes: to
+a new file beside it that's renamed over it at the end, so a failure leaves dst as it was. An existing dst keeps its
+permission bits, a new one gets `0o666` minus the umask; `mode` sets them.
+
+It needs `--allow-read` for src and `--allow-write` for dst. Under `--dry-run` it's recorded and nothing is read or
+written; `--audit` records it with both paths.
+
+```sabf
+fs.write("app.db", "pretend this is a database\n")
+key = crypto.age_keygen()
+crypto.encrypt_file("app.db", "app.db.age", recipients=key["recipient"])
+print(fs.read_bytes("app.db.age")[:22])
+```
+
+```output
+b"age-encryption.org/v1\n"
+```
+
+### crypto.decrypt_file
+
+`crypto.decrypt_file(src, dst, identities=nil, passphrase=nil, mode=nil)`
+
+Decrypts the age file src into dst, as [`crypto.decrypt`](#cryptodecrypt) would, and returns `nil`. It reads 64 KiB
+at a time; an armored file is read whole. As in `encrypt_file`, dst is replaced only at the end. Every chunk is
+checked before that, so a file that was changed or cut short leaves no plaintext behind, not even part of it. A new
+dst gets `0o600`, since what's in it was secret, unless `mode` says otherwise; an existing one keeps its bits.
+Permissions, `--dry-run` and `--audit` work as for `encrypt_file`.
+
+```sabf
+key = crypto.age_keygen()
+fs.write("key.txt", key["identity"] + "\n", mode=0o600)
+fs.write("notes.txt", "the vault code is 4711\n")
+crypto.encrypt_file("notes.txt", "notes.txt.age", recipients=key["recipient"])
+crypto.decrypt_file("notes.txt.age", "notes.out", identities=fs.read("key.txt"))
+print(repr(fs.read("notes.out")), oct(fs.stat("notes.out").mode))
+```
+
+```output
+"the vault code is 4711\n" 0o600
 ```

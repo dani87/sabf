@@ -797,6 +797,8 @@ typedef struct {
 // A namespace of built-ins and int constants (re.I).
 void define_namespace(SabfState *S, const char *name, const BuiltinSpec *specs, int count,
                       const NamedInt *constants, int nconstants);
+#define AGE_SPECS 5
+extern const BuiltinSpec age_specs[AGE_SPECS];  // age.c: crypto.encrypt, decrypt, ... (the age format)
 
 // value.c
 static inline Value make_int(int64_t i) { Value v; v.type = VAL_INT; v.as.i = i; return v; }

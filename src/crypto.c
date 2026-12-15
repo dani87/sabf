@@ -2,10 +2,11 @@
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
 // The crypto namespace: hashes (MD5, SHA-1, SHA-2) of data and of files, HMAC, a constant-time compare, random
-// bytes, tokens and UUIDs from getrandom(), and password hashes (bcrypt, SHA-crypt). The hashes are Mbed TLS's
-// (third_party/mbedtls), which the core build links for them alone; the password schemes are our own code. Digests
-// are lower-case hex by default, bytes with binary=true. Key material held in C buffers here is wiped before
-// returning; nothing in between can raise.
+// bytes, tokens and UUIDs from getrandom(), and password hashes (bcrypt, SHA-crypt). Encryption (the age format) is
+// in age.c, whose functions define_crypto() adds. The hashes are Mbed TLS's (third_party/mbedtls), which the core
+// build links for them and for age.c alone; the password schemes are our own code. Digests are lower-case hex by
+// default, bytes with binary=true. Key material held in C buffers here is wiped before returning; nothing in between
+// can raise.
 
 #define _GNU_SOURCE  // getrandom
 
@@ -734,5 +735,9 @@ void define_crypto(SabfState *S) {
         {"password_hash", native_password_hash, password_hash_params, 3, false},
         {"password_verify", native_password_verify, NULL, 0, false},
     };
-    define_namespace(S, "crypto", specs, (int)(sizeof(specs) / sizeof(specs[0])), NULL, 0);
+    enum { OWN = sizeof(specs) / sizeof(specs[0]) };
+    BuiltinSpec all[OWN + AGE_SPECS];
+    memcpy(all, specs, sizeof(specs));
+    memcpy(all + OWN, age_specs, sizeof(age_specs));
+    define_namespace(S, "crypto", all, OWN + AGE_SPECS, NULL, 0);
 }

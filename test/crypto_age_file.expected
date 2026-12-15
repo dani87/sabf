@@ -1,0 +1,37 @@
+nil
+b"age-encryption.org/v1\n"
+true
+nil
+true
+0 200
+-----BEGIN AGE ENCRYPTED FILE-----
+true
+from encrypt()
+from encrypt() b"from encrypt()"
+0o600
+0o640
+0o644
+0o600
+ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 3 doesn't authenticate)
+ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 3 doesn't authenticate)
+ValueError: crypto.decrypt_file() none of the identities can decrypt it (its recipient stanzas: X25519)
+ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 1 doesn't authenticate)
+old ["cut.age", "kept"]
+FileNotFoundError: TMP/missing: No such file or directory
+IsADirectoryError: TMP: Is a directory
+IsADirectoryError: TMP: Is a directory
+FileNotFoundError: TMP/nodir/x: No such file or directory
+ValueError: crypto.decrypt_file() the data isn't an age file (no age-encryption.org/v1 line)
+ValueError: crypto.decrypt_file() wrong passphrase
+TypeError: crypto.encrypt_file() needs recipients= or passphrase=
+TypeError: crypto.decrypt_file() takes identities or passphrase, not both
+ValueError: crypto.encrypt_file() recipient is too short
+TypeError: crypto.encrypt_file() mode must be an int, like 0o644
+TypeError: crypto.encrypt_file() path must be a string, not int
+TypeError: crypto.decrypt_file() takes 2 to 5 arguments, got 1
+TypeError: crypto.decrypt_file() takes 2 to 5 arguments, got 6
+false
+NotAllowedError: Not allowed to read TMP/plain.age (see --allow-read) on line 1
+NotAllowedError: Not allowed to write TMP/child (see --allow-write) on line 1
+true
+false true
