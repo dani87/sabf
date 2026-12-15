@@ -1,6 +1,12 @@
 # needs: netns
 # fw.list, fw.diff and fw.apply's answer, in a new network namespace
 
+# first, while nothing has kept a set element or a rule yet: a table with only an empty set and a chain without
+# rules reads back as it was built
+e = fw.table("e", [fw.set("s", type="ipv4_addr"), fw.chain("c")])
+print(fw.apply([e]), fw.render([fw.list("inet e")]) == fw.render([e]))  # true true
+run("nft", "delete", "table", "inet", "e")
+
 admins = fw.set("admins", ["10.0.0.0/8", "192.168.1.5", "192.168.1.6"])
 ports = fw.set("ports", [22, range(8000, 8100)])
 t = fw.table("filter", [
