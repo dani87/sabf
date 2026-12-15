@@ -1,0 +1,78 @@
+["identity", "recipient"]
+AGE-SECRET-KEY- 74 true
+age1 62 true
+true
+b"to the spec's key"
+bytes true
+héllo
+true
+0 true true
+1 true true
+65535 true true
+65536 true true
+65537 true true
+131072 true true
+131073 true true
+b"for two" b"for two"
+2
+b"from a key file"
+b"x"
+string -----BEGIN AGE ENCRYPTED FILE----- -----END AGE ENCRYPTED FILE----- true
+64 true
+true true
+true
+ValueError: crypto.decrypt() the armor's first line isn't -----BEGIN AGE ENCRYPTED FILE-----
+b"-> scrypt " true
+b"by passphrase" b"by passphrase"
+ValueError: crypto.decrypt() wrong passphrase
+ValueError: crypto.decrypt() the data is encrypted with a passphrase: use passphrase=
+ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+ValueError: crypto.decrypt() the data isn't encrypted with a passphrase (its recipient stanzas: X25519)
+ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+ValueError: crypto.decrypt() the age header is cut short
+ValueError: crypto.decrypt() the data ends before the payload's nonce
+ValueError: crypto.decrypt() the age header has CRLF line ends; age's are LF only
+ValueError: crypto.decrypt() the data is empty: no age header
+ValueError: crypto.decrypt() the data isn't an age file (no age-encryption.org/v1 line)
+ValueError: crypto.decrypt() the age format version isn't one it reads (v1)
+ValueError: crypto.decrypt() the data is an age identity (a secret key), not an encrypted file
+ValueError: crypto.decrypt() the data isn't an age file: it's PEM, but not -----BEGIN AGE ENCRYPTED FILE-----
+ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+ValueError: crypto.decrypt() the armor has data after its END line
+ValueError: crypto.encrypt() recipient has a bad checksum (a typo?)
+ValueError: crypto.encrypt() recipient doesn't start with age1
+ValueError: crypto.encrypt() recipient mixes upper and lower case
+ValueError: crypto.encrypt() recipient is too short (recipients[1])
+ValueError: crypto.encrypt() recipient doesn't start with age1
+ValueError: crypto.encrypt() recipient is an SSH key, which it can't encrypt to; use an age1... key
+ValueError: crypto.encrypt() recipient is a post-quantum one (age1pq1...), which it can't encrypt to yet
+ValueError: crypto.encrypt() recipient is a plugin or hardware key (age1...1...), which it can't encrypt to
+ValueError: crypto.encrypt() recipient isn't 32 bytes
+ValueError: crypto.encrypt() recipient is too long
+ValueError: crypto.encrypt() recipient 0 isn't a usable X25519 key (a low-order point)
+ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+ValueError: crypto.decrypt() identities holds no identity (AGE-SECRET-KEY-1...)
+ValueError: crypto.decrypt() identity has a bad checksum (a typo?) (identities line 2)
+ValueError: crypto.decrypt() identity is a post-quantum one (AGE-SECRET-KEY-PQ-1...), which it can't use yet
+ValueError: crypto.decrypt() identity is an age plugin's (AGE-PLUGIN-...), which it can't use
+ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+TypeError: crypto.encrypt() needs recipients= or passphrase=
+TypeError: crypto.encrypt() takes recipients or passphrase, not both
+ValueError: crypto.encrypt() passphrase is empty
+TypeError: crypto.encrypt() passphrase must be a string or bytes, not int
+TypeError: crypto.encrypt() data must be a string or bytes, not int
+ValueError: crypto.encrypt() recipients is an empty list
+TypeError: crypto.encrypt() recipients must be a string or a list of strings, not bytes
+TypeError: crypto.encrypt() recipients must be strings, not int
+ValueError: crypto.encrypt() takes at most 1024 recipients
+TypeError: crypto.decrypt() needs identities= or passphrase=
+ValueError: crypto.decrypt() identities holds no identity (AGE-SECRET-KEY-1...)
+TypeError: crypto.decrypt() identities must be a string or a list of strings, not int
+TypeError: crypto.decrypt() identities must be strings, not int
+TypeError: crypto.decrypt() data must be a string or bytes, not int
+TypeError: crypto.decrypt() takes identities or passphrase, not both
+TypeError: crypto.age_keygen() takes 0 argument(s), got 1

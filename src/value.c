@@ -38,6 +38,7 @@ Value make_text(SabfState *S, const char *s, size_t len, size_t length) {
 // Text from outside (sys.args, error messages, decoded files) may not be valid UTF-8: each
 // invalid sequence becomes U+FFFD, the way Python's errors="replace" does it.
 Value make_string(SabfState *S, const char *s, size_t len) {
+    if (len == 0) return make_text(S, "", 0, 0);  // s may be NULL then (an empty scratch buffer): no p + 0
     const unsigned char *p = (const unsigned char *)s, *end = p + len;
     size_t length = 0, out_len = 0;
     bool valid = true;

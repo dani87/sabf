@@ -3,7 +3,21 @@
  * Mbed TLS configuration for SABF: an HTTPS client only. TLS 1.2 and 1.3, ECDHE key exchange (X25519, P-256,
  * P-384), AES-GCM and ChaCha20-Poly1305, RSA and ECDSA certificates. Randomness comes from getrandom() through
  * mbedtls_psa_external_get_random() in src/http.c, so there is no DRBG state to share between forked processes.
+ * The core build (SABF_CORE: no TLS) takes only what the crypto namespace uses: hashes, ChaCha20-Poly1305, X25519.
  */
+#if defined(SABF_CORE)
+#define MBEDTLS_HAVE_ASM
+#define MBEDTLS_SHA224_C
+#define MBEDTLS_SHA256_C
+#define MBEDTLS_SHA384_C
+#define MBEDTLS_SHA512_C
+#define MBEDTLS_CHACHA20_C
+#define MBEDTLS_POLY1305_C
+#define MBEDTLS_CHACHAPOLY_C
+#define MBEDTLS_BIGNUM_C
+#define MBEDTLS_ECP_C
+#define MBEDTLS_ECP_DP_CURVE25519_ENABLED
+#else
 #define MBEDTLS_HAVE_ASM
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
@@ -71,3 +85,4 @@
 #define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 #define MBEDTLS_ERROR_STRERROR_DUMMY
+#endif

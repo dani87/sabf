@@ -1,0 +1,26 @@
+# crypto.decrypt on any data, an age file or its armor: only a ValueError may come back. The keys are the ones the
+# CCTV vectors use (the seeds are those vectors), so they get past the header. Passphrase work factors over 2^10 are
+# skipped: scrypt's time and memory double with each step. In an armored input the work factor isn't visible, so
+# those inputs get the identities only, which can't run scrypt. One input in eight also checks that it encrypts to a
+# key, with and without armor, and decrypts back (encrypting to a passphrase costs 2^18: too slow here).
+identities = ["AGE-SECRET-KEY-1EGTZVFFV20835NWYV6270LXYVK2VKNX2MMDKWYKLMGR48UAWX40Q2P2LM0",
+              "AGE-SECRET-KEY-143WN7DCXU4G8R5AXQSSYD9AEPYDNT3HXSLWSPK36CDU6E8M59SSSAGZ3KG"]
+key = crypto.age_keygen()
+def target(data):
+    factors = re.findall(r"\n-> scrypt [^ \n]* ([0-9]{1,9})\n", data.decode("utf-8", "replace"))
+    try:
+        if factors and max([int(f) for f in factors]) > 10:
+            return
+        elif factors:
+            crypto.decrypt(data, passphrase="password")
+        else:
+            crypto.decrypt(data, identities=identities)
+    except Error as e:
+        if e.kind.name != "ValueError":
+            sys.exit("FUZZ: decrypt raised " + e.kind.name + ": " + str(e))
+    if len(data) % 8 != 0:
+        return
+    for armor in [false, true]:
+        c = crypto.encrypt(data, recipients=[key["recipient"]], armor=armor)
+        if crypto.decrypt(c, identities=key["identity"]) != data:
+            sys.exit("FUZZ: X25519 round trip")

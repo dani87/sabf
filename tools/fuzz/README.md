@@ -162,14 +162,15 @@ inputs as the `fuzz-failures` artifact. To reproduce one, run `sabf-fuzz INPUT` 
 - `tzif`: the input is a zone file, zone `Fuzz` in a `TZDIR` of the driver's own; a fresh state per input (zones
   are cached by name) shows times in it from year 1 to 9999 and converts local times around DST changes.
 - `targets/NAME.sab`: defines `target(data)`, which gets each input as bytes: json, re, template, struct (and
-  int.from_bytes), time, ip, args, hex, base64, password, http, dbus.
+  int.from_bytes), time, ip, args, hex, base64, password, age (crypto.decrypt, and encrypt round trips), http, dbus.
 
 For the targets the driver also plays a server on a unix socket (`FUZZ_SOCKET` in the script): each connection
 gets what follows the input's first NUL byte (all of it when there is none). `http` sends a GET for the URL before
 the NUL with `unix=FUZZ_SOCKET`, so every redirect comes back to the input. `dbus` runs `systemd.unit()` or
 `systemd.units()` with `user=true` against it: the driver points `DBUS_SESSION_BUS_ADDRESS` there and allows
 reading units. These two and tzif need the seeds from `seeds.py`; random bytes rarely make a D-Bus reply.
-`password` gets seeds there too: a password, a NUL, then a bcrypt or SHA-crypt hash.
+`password` gets seeds there too: a password, a NUL, then a bcrypt or SHA-crypt hash. `age` gets the age files of
+the CCTV vectors in `test/age_vectors`, and decrypts with their keys.
 
 An error the script raises is an ordinary outcome. A target reports a broken property (a round trip that
 changes the value) with `sys.exit("FUZZ: ...")`, which aborts like a crash. Use `-close_fd_mask=3` to keep

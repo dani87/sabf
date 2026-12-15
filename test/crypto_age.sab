@@ -1,0 +1,124 @@
+# crypto.age_keygen(), crypto.encrypt() and crypto.decrypt(): the age format (age-encryption.org/v1) with X25519
+# keys and passphrases, binary and armored. The published test vectors are in crypto_age_vectors.sab.
+
+def show(f):
+    try:
+        print(repr(f()))
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+# A new key: an identity (secret) and its recipient (public), as age-keygen makes them
+k = crypto.age_keygen()
+print(sorted(k.keys()))  # ["identity", "recipient"]
+print(k["identity"][:15], len(k["identity"]), k["identity"] == k["identity"].upper())  # AGE-SECRET-KEY- 74 true
+print(k["recipient"][:4], len(k["recipient"]), k["recipient"] == k["recipient"].lower())  # age1 62 true
+print(crypto.age_keygen()["identity"] != k["identity"])  # true
+
+# The key of the age specification's example: the recipient it gives is the one the specification shows
+spec_id = "AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX"
+spec_rec = "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj"
+print(crypto.decrypt(crypto.encrypt("to the spec's key", recipients=spec_rec), identities=spec_id))  # b"to the spec's key"
+
+# Round trips: a str is encrypted as its UTF-8 bytes; decrypt gives bytes. Sizes around the 64 KiB chunks.
+c = crypto.encrypt("héllo", recipients=k["recipient"])
+print(type(c), c.startswith(b"age-encryption.org/v1\n-> X25519 "))  # bytes true
+print(crypto.decrypt(c, identities=k["identity"]).decode())  # héllo
+print(c != crypto.encrypt("héllo", recipients=k["recipient"]))  # true: a new file key, nonce and share every time
+for n in [0, 1, 65535, 65536, 65537, 131072, 131073]:
+    data = crypto.random_bytes(n)
+    c = crypto.encrypt(data, recipients=[k["recipient"]])
+    # the header (22 + 54 + 44 + 48 bytes), the nonce, then a 16-byte tag per chunk (one at least)
+    chunks = max(1, (n + 65535) // 65536)
+    print(n, crypto.decrypt(c, identities=[k["identity"]]) == data, len(c) == 168 + 16 + n + 16 * chunks)
+# 0 true true
+# 1 true true
+# 65535 true true
+# 65536 true true
+# 65537 true true
+# 131072 true true
+# 131073 true true
+
+# Several recipients: each identity decrypts it
+k2 = crypto.age_keygen()
+c = crypto.encrypt(b"for two", recipients=[k["recipient"], k2["recipient"]])
+print(crypto.decrypt(c, identities=k2["identity"]), crypto.decrypt(c, identities=[k2["identity"], k["identity"]]))  # b"for two" b"for two"
+print(c.count(b"\n-> X25519 "))  # 2
+
+# Identities as an identities file's text (what age-keygen writes): comments, blank lines, CRLF
+keyfile = "# created: 2026-12-15T10:00:00Z\r\n# public key: " + k["recipient"] + "\r\n\r\n" + k["identity"] + "\r\n"
+print(crypto.decrypt(crypto.encrypt("from a key file", recipients=k["recipient"]), identities=keyfile))  # b"from a key file"
+print(crypto.decrypt(crypto.encrypt("x", recipients=k2["recipient"]), identities=[keyfile, k2["identity"] + "\n"]))  # b"x"
+
+# Armor: PEM-style text, 64 columns; decrypt takes armored data (str or bytes) as well
+a = crypto.encrypt(b"\x00" * 100, recipients=k["recipient"], armor=true)
+lines = a.splitlines()
+print(type(a), lines[0], lines[-1], a.endswith("\n"))  # string -----BEGIN AGE ENCRYPTED FILE----- -----END AGE ENCRYPTED FILE----- true
+print(max([len(l) for l in lines[1:-1]]), len(lines[-2]) < 64)  # 64 true
+print(crypto.decrypt(a, identities=k["identity"]) == b"\x00" * 100, crypto.decrypt(a.encode(), identities=k["identity"]) == b"\x00" * 100)  # true true
+print(crypto.decrypt("\n \t\n" + a + "\n\n", identities=k["identity"]) == b"\x00" * 100)  # true: whitespace around it is fine
+show(lambda: crypto.decrypt("  " + a, identities=k["identity"]))  # ValueError: crypto.decrypt() the armor's first line isn't -----BEGIN AGE ENCRYPTED FILE----- (as age)
+
+# Passphrases: scrypt with age's work factor (2^18, 256 MiB of memory, under a second)
+p = crypto.encrypt("by passphrase", passphrase="correct horse")
+print(p.split(b"\n")[1][:10], p.split(b"\n")[1].endswith(b" 18"))  # b"-> scrypt " true
+print(crypto.decrypt(p, passphrase="correct horse"), crypto.decrypt(p, passphrase=b"correct horse"))  # b"by passphrase" b"by passphrase"
+show(lambda: crypto.decrypt(p, passphrase="wrong horse"))  # ValueError: crypto.decrypt() wrong passphrase
+show(lambda: crypto.decrypt(p, identities=k["identity"]))  # ValueError: crypto.decrypt() the data is encrypted with a passphrase: use passphrase=
+
+# Decrypting with the wrong key, or data that was changed
+c = crypto.encrypt("secret", recipients=k["recipient"])
+show(lambda: crypto.decrypt(c, identities=k2["identity"]))  # ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+show(lambda: crypto.decrypt(c, passphrase="x"))  # ValueError: crypto.decrypt() the data isn't encrypted with a passphrase (its recipient stanzas: X25519)
+show(lambda: crypto.decrypt(c[:-1], identities=k["identity"]))  # ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+show(lambda: crypto.decrypt(c + b"x", identities=k["identity"]))  # ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+show(lambda: crypto.decrypt(c[:-22] + bytes([c[-22] ^ 1]) + c[-21:], identities=k["identity"]))  # ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate): a flipped bit
+at = c.index(b"\n---") - 1
+show(lambda: crypto.decrypt(c[:at] + (b"A" if c[at] != 65 else b"Q") + c[at + 1:], identities=k["identity"]))  # ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519): the body changed
+show(lambda: crypto.decrypt(c[:c.index(b"\n---") + 1], identities=k["identity"]))  # ValueError: crypto.decrypt() the age header is cut short
+show(lambda: crypto.decrypt(c[:c.index(b"\n---") + 49], identities=k["identity"]))  # ValueError: crypto.decrypt() the data ends before the payload's nonce
+show(lambda: crypto.decrypt(c.replace(b"\n", b"\r\n"), identities=k["identity"]))  # ValueError: crypto.decrypt() the age header has CRLF line ends; age's are LF only
+show(lambda: crypto.decrypt(b"", identities=k["identity"]))  # ValueError: crypto.decrypt() the data is empty: no age header
+show(lambda: crypto.decrypt("hello", identities=k["identity"]))  # ValueError: crypto.decrypt() the data isn't an age file (no age-encryption.org/v1 line)
+show(lambda: crypto.decrypt(b"age-encryption.org/v2\n", identities=k["identity"]))  # ValueError: crypto.decrypt() the age format version isn't one it reads (v1)
+show(lambda: crypto.decrypt(k["identity"], identities=k["identity"]))  # ValueError: crypto.decrypt() the data is an age identity (a secret key), not an encrypted file
+show(lambda: crypto.decrypt("-----BEGIN PGP MESSAGE-----\n", identities=k["identity"]))  # ValueError: crypto.decrypt() the data isn't an age file: it's PEM, but not -----BEGIN AGE ENCRYPTED FILE-----
+show(lambda: crypto.decrypt(a.replace("-----END", "-----End"), identities=k["identity"]))  # ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+show(lambda: crypto.decrypt(a + "x", identities=k["identity"]))  # ValueError: crypto.decrypt() the armor has data after its END line
+
+# Keys that aren't age X25519 keys
+show(lambda: crypto.encrypt("x", recipients=k["recipient"][:-1] + ("q" if k["recipient"][-1] != "q" else "p")))  # ValueError: crypto.encrypt() recipient has a bad checksum (a typo?)
+show(lambda: crypto.encrypt("x", recipients=k["recipient"].upper()))  # ValueError: crypto.encrypt() recipient doesn't start with age1
+show(lambda: crypto.encrypt("x", recipients="age1" + k["recipient"][4:8].upper() + k["recipient"][8:]))  # ValueError: crypto.encrypt() recipient mixes upper and lower case
+show(lambda: crypto.encrypt("x", recipients=[k2["recipient"], "age1qqqq"]))  # ValueError: crypto.encrypt() recipient is too short (recipients[1])
+show(lambda: crypto.encrypt("x", recipients=k["identity"]))  # ValueError: crypto.encrypt() recipient doesn't start with age1
+show(lambda: crypto.encrypt("x", recipients="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"))  # ValueError: crypto.encrypt() recipient is an SSH key, which it can't encrypt to; use an age1... key
+show(lambda: crypto.encrypt("x", recipients="age1pq1x34nzsvr0rxjsgdn8zgyhfe8j7ceq5r9rdelkjuh3y235jzxshfg87pzf5zrqt"))  # ValueError: crypto.encrypt() recipient is a post-quantum one (age1pq1...), which it can't encrypt to yet
+show(lambda: crypto.encrypt("x", recipients="age1yubikey1qwt50d05nh5vutpdzmlg5wn80xq5negm4uj9ghv0snvdd3yysf5yw3rhl3t"))  # ValueError: crypto.encrypt() recipient is a plugin or hardware key (age1...1...), which it can't encrypt to
+show(lambda: crypto.encrypt("x", recipients="age1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc535lh4"))  # ValueError: crypto.encrypt() recipient isn't 32 bytes (31)
+show(lambda: crypto.encrypt("x", recipients="age1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0jqtdny4t"))  # ValueError: crypto.encrypt() recipient is too long (33 bytes)
+show(lambda: crypto.encrypt("x", recipients="age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5cu47z"))  # ValueError: crypto.encrypt() recipient 0 isn't a usable X25519 key (a low-order point)
+show(lambda: crypto.decrypt(c, identities=k["recipient"]))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+show(lambda: crypto.decrypt(c, identities=k["identity"].lower()))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+show(lambda: crypto.decrypt(c, identities="# only a comment\n\n"))  # ValueError: crypto.decrypt() identities holds no identity (AGE-SECRET-KEY-1...)
+show(lambda: crypto.decrypt(c, identities="# key\n" + k["identity"][:-1] + "Q\n"))  # ValueError: crypto.decrypt() identity has a bad checksum (a typo?) (identities line 2)
+show(lambda: crypto.decrypt(c, identities="AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR"))  # ValueError: crypto.decrypt() identity is a post-quantum one (AGE-SECRET-KEY-PQ-1...), which it can't use yet
+show(lambda: crypto.decrypt(c, identities="AGE-PLUGIN-YUBIKEY-1XXXX"))  # ValueError: crypto.decrypt() identity is an age plugin's (AGE-PLUGIN-...), which it can't use
+show(lambda: crypto.decrypt(c, identities=" " + k["identity"]))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
+
+# Arguments
+show(lambda: crypto.encrypt("x"))  # TypeError: crypto.encrypt() needs recipients= or passphrase=
+show(lambda: crypto.encrypt("x", recipients=k["recipient"], passphrase="p"))  # TypeError: crypto.encrypt() takes recipients or passphrase, not both
+show(lambda: crypto.encrypt("x", passphrase=""))  # ValueError: crypto.encrypt() passphrase is empty
+show(lambda: crypto.encrypt("x", passphrase=5))  # TypeError: crypto.encrypt() passphrase must be a string or bytes, not int
+show(lambda: crypto.encrypt(5, recipients=k["recipient"]))  # TypeError: crypto.encrypt() data must be a string or bytes, not int
+show(lambda: crypto.encrypt("x", recipients=[]))  # ValueError: crypto.encrypt() recipients is an empty list
+show(lambda: crypto.encrypt("x", recipients=b"age1"))  # TypeError: crypto.encrypt() recipients must be a string or a list of strings, not bytes
+show(lambda: crypto.encrypt("x", recipients=[k["recipient"], 5]))  # TypeError: crypto.encrypt() recipients must be strings, not int
+show(lambda: crypto.encrypt("x", recipients=[k["recipient"]] * 1025))  # ValueError: crypto.encrypt() takes at most 1024 recipients
+show(lambda: crypto.decrypt(c))  # TypeError: crypto.decrypt() needs identities= or passphrase=
+show(lambda: crypto.decrypt(c, identities=[]))  # ValueError: crypto.decrypt() identities holds no identity (AGE-SECRET-KEY-1...)
+show(lambda: crypto.decrypt(c, identities=5))  # TypeError: crypto.decrypt() identities must be a string or a list of strings, not int
+show(lambda: crypto.decrypt(c, identities=[5]))  # TypeError: crypto.decrypt() identities must be strings, not int
+show(lambda: crypto.decrypt(5, identities=k["identity"]))  # TypeError: crypto.decrypt() data must be a string or bytes, not int
+show(lambda: crypto.decrypt(c, k["identity"], "p"))  # TypeError: crypto.decrypt() takes identities or passphrase, not both
+show(lambda: crypto.age_keygen(1))  # TypeError: crypto.age_keygen() takes 0 argument(s), got 1

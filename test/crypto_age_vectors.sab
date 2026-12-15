@@ -1,0 +1,40 @@
+# crypto.decrypt on the age test vectors from C2SP/CCTV (test/age_vectors/README.md): each vector says whether it
+# decrypts (and the SHA-256 of what it decrypts to) or which kind of failure it is. One line per vector: the
+# expectation, then what decrypt() did; "UNEXPECTED" marks a vector that didn't go as it says.
+# tools/age_cctv.py runs this on the whole set, in the directory AGE_VECTORS names.
+dir = env.get("AGE_VECTORS", "test/age_vectors")
+counts = {"as expected": 0, "UNEXPECTED": 0}
+for name in fs.listdir(dir):
+    if name == "README.md":
+        continue
+    raw = fs.read_bytes(fs.join(dir, name))
+    at = raw.index(b"\n\n")
+    meta = {}
+    identities = []
+    passphrase = nil
+    for line in raw[:at].decode().split("\n"):
+        key, value = line.split(": ", 1)
+        if key == "identity":
+            identities.append(value)
+        elif key == "passphrase":
+            passphrase = value
+        else:
+            meta[key] = value
+    if identities == [] and passphrase == nil:  # a vector that fails before any key is used: give it one
+        identities = [crypto.age_keygen()["identity"]]
+    try:
+        if passphrase != nil:
+            got = "ok " + crypto.sha256(crypto.decrypt(raw[at + 2:], passphrase=passphrase))
+        else:
+            got = "ok " + crypto.sha256(crypto.decrypt(raw[at + 2:], identities=identities))
+    except Error as e:
+        got = e.kind.name + ": " + str(e)
+    if meta["expect"] == "success":
+        good = got == "ok " + meta["payload"]
+    else:
+        good = got.startswith("ValueError: ")
+    counts["as expected" if good else "UNEXPECTED"] += 1
+    shown = "ok" if got.startswith("ok ") else got
+    print(name + ": " + meta["expect"] + " -> " + shown + ("" if good else " UNEXPECTED"))
+print(counts)  # {"as expected": 108, "UNEXPECTED": 0}
+sys.exit(1 if counts["UNEXPECTED"] else 0)

@@ -1,0 +1,90 @@
+# crypto.encrypt_file / decrypt_file: age files, streamed 64 KiB at a time and written atomically
+tmp = run("mktemp", "-d").out.strip()
+def p(name):
+    return fs.join(tmp, name)
+def show(f):  # errors name the temporary directory: shown as TMP
+    try:
+        print(repr(f()))
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(tmp, "TMP"))
+k = crypto.age_keygen()
+k2 = crypto.age_keygen()
+
+# A round trip over several chunks; the encrypted file is what decrypt() reads too
+data = bytes([i % 251 for i in range(200000)])
+fs.write(p("plain"), data)
+print(crypto.encrypt_file(p("plain"), p("plain.age"), recipients=k["recipient"]))  # nil
+print(fs.read_bytes(p("plain.age"))[:22])  # b"age-encryption.org/v1\n"
+print(crypto.decrypt(fs.read_bytes(p("plain.age")), identities=k["identity"]) == data)  # true
+print(crypto.decrypt_file(p("plain.age"), p("out"), identities=[k2["identity"], k["identity"]]))  # nil
+print(fs.read_bytes(p("out")) == data)  # true
+fs.write(p("empty"), "")
+crypto.encrypt_file(p("empty"), p("empty.age"), k["recipient"])
+crypto.decrypt_file(p("empty.age"), p("empty.out"), k["identity"])
+print(fs.stat(p("empty.out")).size, len(fs.read_bytes(p("empty.age"))))  # 0 200
+
+# Armor, and data from encrypt(): decrypt_file finds the armor itself
+crypto.encrypt_file(p("plain"), p("plain.asc"), recipients=[k["recipient"]], armor=true)
+print(fs.read(p("plain.asc"))[:34])  # -----BEGIN AGE ENCRYPTED FILE-----
+crypto.decrypt_file(p("plain.asc"), p("out2"), identities=k["identity"])
+print(fs.read_bytes(p("out2")) == data)  # true
+fs.write(p("small.age"), crypto.encrypt("from encrypt()", recipients=k2["recipient"]))
+crypto.decrypt_file(p("small.age"), p("small"), identities=k2["identity"])
+print(fs.read(p("small")))  # from encrypt()
+
+# A passphrase (scrypt)
+crypto.encrypt_file(p("small"), p("pass.age"), passphrase="correct horse")
+crypto.decrypt_file(p("pass.age"), p("pass.out"), passphrase="correct horse")
+print(fs.read(p("pass.out")), crypto.decrypt(fs.read_bytes(p("pass.age")), passphrase="correct horse"))  # from encrypt() b"from encrypt()"
+
+# Modes: decrypted text in a new file is the owner's only; an existing file keeps its mode; mode= sets one
+print(oct(fs.stat(p("out")).mode))  # 0o600
+fs.chmod(p("out"), 0o640)
+crypto.decrypt_file(p("plain.age"), p("out"), identities=k["identity"])
+print(oct(fs.stat(p("out")).mode))  # 0o640
+crypto.decrypt_file(p("plain.age"), p("out3"), identities=k["identity"], mode=0o644)
+print(oct(fs.stat(p("out3")).mode))  # 0o644
+crypto.encrypt_file(p("plain"), p("plain2.age"), k["recipient"], mode=0o600)
+print(oct(fs.stat(p("plain2.age")).mode))  # 0o600
+
+# A failed decryption writes nothing: no output, no temporary file, an existing file unchanged
+c = fs.read_bytes(p("plain.age"))
+fs.write(p("bad.age"), c[:-1] + bytes([c[-1] ^ 1]))  # the last of four chunks doesn't authenticate
+before = fs.listdir(tmp)
+show(lambda: crypto.decrypt_file(p("bad.age"), p("new"), identities=k["identity"]))  # ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 3 doesn't authenticate)
+fs.write(p("kept"), "old")
+show(lambda: crypto.decrypt_file(p("bad.age"), p("kept"), identities=k["identity"]))  # ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 3 doesn't authenticate)
+show(lambda: crypto.decrypt_file(p("plain.age"), p("kept"), identities=k2["identity"]))  # ValueError: crypto.decrypt_file() none of the identities can decrypt it (its recipient stanzas: X25519)
+fs.write(p("cut.age"), c[:100000])
+show(lambda: crypto.decrypt_file(p("cut.age"), p("kept"), identities=k["identity"]))  # ValueError: crypto.decrypt_file() the payload was changed or cut short (chunk 1 doesn't authenticate)
+print(fs.read(p("kept")), [n for n in fs.listdir(tmp) if n not in before])  # old ["cut.age", "kept"]
+
+# Errors
+show(lambda: crypto.encrypt_file(p("missing"), p("x"), k["recipient"]))  # FileNotFoundError: TMP/missing: No such file or directory
+show(lambda: crypto.decrypt_file(tmp, p("x"), k["identity"]))  # IsADirectoryError: TMP: Is a directory
+show(lambda: crypto.encrypt_file(p("plain"), tmp, k["recipient"]))  # IsADirectoryError: TMP: Is a directory
+show(lambda: crypto.encrypt_file(p("plain"), p("nodir/x"), k["recipient"]))  # FileNotFoundError: TMP/nodir/x: No such file or directory
+show(lambda: crypto.decrypt_file(p("plain"), p("x"), k["identity"]))  # ValueError: crypto.decrypt_file() the data isn't an age file (no age-encryption.org/v1 line)
+show(lambda: crypto.decrypt_file(p("pass.age"), p("x"), passphrase="wrong"))  # ValueError: crypto.decrypt_file() wrong passphrase
+show(lambda: crypto.encrypt_file(p("plain"), p("x")))  # TypeError: crypto.encrypt_file() needs recipients= or passphrase=
+show(lambda: crypto.decrypt_file(p("plain.age"), p("x"), k["identity"], "p"))  # TypeError: crypto.decrypt_file() takes identities or passphrase, not both
+show(lambda: crypto.encrypt_file(p("plain"), p("x"), "age1x"))  # ValueError: crypto.encrypt_file() recipient is too short
+show(lambda: crypto.encrypt_file(p("plain"), p("x"), k["recipient"], mode="rw"))  # TypeError
+show(lambda: crypto.encrypt_file(p("plain"), 5, k["recipient"]))  # TypeError
+show(lambda: crypto.decrypt_file(p("plain.age")))  # TypeError
+show(lambda: crypto.decrypt_file(p("plain.age"), p("x"), k["identity"], nil, 0o600, 1))  # TypeError
+print(fs.exists(p("x")))  # false
+
+# They read src and write dst: --allow-read / --allow-write, and --dry-run does neither
+def child(flags, code):
+    fs.write(p("s.sab"), code)
+    r = run(["./sabf"] + flags + [p("s.sab")], check=false)
+    return (r.out + r.err).replace(tmp, "TMP").strip()
+code = "crypto.decrypt_file(" + repr(p("plain.age")) + ", " + repr(p("child")) + ", " + repr(k["identity"]) + ")\nprint(fs.exists(" + repr(p("child")) + "))"
+print(child(["--allow-read=/nonexistent"], code))  # NotAllowedError: Not allowed to read TMP/plain.age (see --allow-read) on line 1
+print(child(["--allow-read=" + tmp, "--allow-write=/nonexistent"], code))  # NotAllowedError: Not allowed to write TMP/child (see --allow-write) on line 1
+print(child(["--allow-read=" + tmp, "--allow-write=" + tmp], code))  # true
+fs.rm(p("child"))
+out = child(["--dry-run"], code)  # recorded as a dry run (on stderr), not done
+print(out.split("\n")[0], '"action":"crypto.decrypt_file","args":["TMP/plain.age","TMP/child"],"dry_run":true' in out)  # false true
+fs.rm(tmp, recursive=true)

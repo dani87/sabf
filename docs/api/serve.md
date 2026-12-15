@@ -256,7 +256,8 @@ doesn't count. It's checked between statements and loop steps, during a [regex](
 matches that [`re.findall()`](re.md#refindall), `re.finditer()`, `re.sub()` and `re.split()` find, which can take
 time quadratic in the length of the text. [`crypto.hash_file()`](crypto.md#cryptohash_file) checks it between the
 pieces it reads, and [`crypto.password_hash()`](crypto.md#cryptopassword_hash) and `crypto.password_verify()` between
-their rounds. Waits that SABF does itself end at the limit: [`sleep()`](run.md#sleep),
+their rounds. [`crypto.encrypt()`](crypto.md#cryptoencrypt), `crypto.decrypt()` and their file forms check it between
+keys, between 64 KiB chunks and during scrypt. Waits that SABF does itself end at the limit: [`sleep()`](run.md#sleep),
 [`run()`](run.md#run), [`wait_for()`](run.md#wait_for), [`net.tcp_check()`](net.md#nettcp_check), [http](http.md)
 requests, [`fs.follow()`](fs.md#fsfollow) and [`fw.packets()`](fw.md#fwpackets). A call to systemd, the journal, DNS or
 [`parallel()`](run.md#parallel) can't be cut short: the request still waits for it, and is then denied as too late.

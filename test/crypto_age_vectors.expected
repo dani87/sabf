@@ -1,0 +1,109 @@
+armor_cr_between_padding: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_cr_in_body: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_cr_line_start: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_crlf: success -> ok
+armor_double_crlf: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_empty: header failure -> ValueError: crypto.decrypt() the data is empty: no age header
+armor_empty_last_line: armor failure -> ValueError: crypto.decrypt() the armor has an empty line
+armor_empty_line_begin: armor failure -> ValueError: crypto.decrypt() the armor has an empty line
+armor_empty_line_end: armor failure -> ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+armor_eol_between_padding: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_full_last_line: success -> ok
+armor_garbage_leading: armor failure -> ValueError: crypto.decrypt() the data isn't an age file (no age-encryption.org/v1 line)
+armor_garbage_trailing: armor failure -> ValueError: crypto.decrypt() the armor has data after its END line
+armor_header_crlf: header failure -> ValueError: crypto.decrypt() the age header has CRLF line ends; age's are LF only
+armor_headers: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_invalid_character_header: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_invalid_character_payload: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_long_line: armor failure -> ValueError: crypto.decrypt() the armor has a line over 64 characters
+armor_lowercase: armor failure -> ValueError: crypto.decrypt() the data isn't an age file: it's PEM, but not -----BEGIN AGE ENCRYPTED FILE-----
+armor_no_end_line: armor failure -> ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+armor_no_eol: success -> ok
+armor_no_match: no match -> ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+armor_no_padding: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_not_canonical: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_pgp_checksum: armor failure -> ValueError: crypto.decrypt() the armor has an empty line
+armor_scrypt: success -> ok
+armor_short_line: armor failure -> ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+armor_whitespace_begin: armor failure -> ValueError: crypto.decrypt() the data isn't an age file: it's PEM, but not -----BEGIN AGE ENCRYPTED FILE-----
+armor_whitespace_end: armor failure -> ValueError: crypto.decrypt() the armor has a short line before its end, or no END line
+armor_whitespace_eol: armor failure -> ValueError: crypto.decrypt() the armor has a line over 64 characters
+armor_whitespace_last_line: armor failure -> ValueError: crypto.decrypt() the armor has a line that isn't canonical base64
+armor_whitespace_line_start: armor failure -> ValueError: crypto.decrypt() the armor has a line over 64 characters
+armor_whitespace_outside: success -> ok
+armor_wrong_type: armor failure -> ValueError: crypto.decrypt() the data isn't an age file: it's PEM, but not -----BEGIN AGE ENCRYPTED FILE-----
+armor_x25519: success -> ok
+empty: header failure -> ValueError: crypto.decrypt() the data is empty: no age header
+header_crlf: header failure -> ValueError: crypto.decrypt() the age header has CRLF line ends; age's are LF only
+hmac_bad: HMAC failure -> ValueError: crypto.decrypt() the age header was changed: its MAC doesn't match
+hmac_extra_space: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_garbage: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_missing: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_no_space: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_not_canonical: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_trailing_space: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+hmac_truncated: header failure -> ValueError: crypto.decrypt() the age header's MAC line is malformed
+scrypt: success -> ok
+scrypt_and_x25519: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza next to others (age refuses that)
+scrypt_bad_tag: no match -> ValueError: crypto.decrypt() wrong passphrase
+scrypt_double: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza next to others (age refuses that)
+scrypt_extra_argument: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with 3 arguments, not 2
+scrypt_long_file_key: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza whose body isn't 32 bytes
+scrypt_no_match: no match -> ValueError: crypto.decrypt() wrong passphrase
+scrypt_not_canonical_body: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+scrypt_not_canonical_salt: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza whose salt isn't 16 bytes of base64
+scrypt_salt_long: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza whose salt isn't 16 bytes of base64
+scrypt_salt_missing: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with 1 argument, not 2
+scrypt_salt_short: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza whose salt isn't 16 bytes of base64
+scrypt_uppercase: no match -> ValueError: crypto.decrypt() the data isn't encrypted with a passphrase (its recipient stanzas: Scrypt)
+scrypt_work_factor_23: header failure -> ValueError: crypto.decrypt() the passphrase's work factor is 2^23; the most it takes is 2^22
+scrypt_work_factor_hex: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_leading_garbage: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_leading_plus: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_leading_zero_decimal: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_leading_zero_octal: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_missing: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with 1 argument, not 2
+scrypt_work_factor_negative: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_overflow: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_trailing_garbage: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+scrypt_work_factor_wrong: no match -> ValueError: crypto.decrypt() wrong passphrase
+scrypt_work_factor_zero: header failure -> ValueError: crypto.decrypt() the age header has a passphrase stanza with a malformed work factor
+stanza_bad_start: header failure -> ValueError: crypto.decrypt() the age header has a malformed line where a stanza should start
+stanza_base64_padding: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_empty_argument: header failure -> ValueError: crypto.decrypt() the age header has a stanza with a malformed argument
+stanza_empty_body: success -> ok
+stanza_empty_last_line: success -> ok
+stanza_invalid_character: header failure -> ValueError: crypto.decrypt() the age header has a stanza with a malformed argument
+stanza_long_line: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_missing_body: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_missing_final_line: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_multiple_short_lines: header failure -> ValueError: crypto.decrypt() the age header has a malformed line where a stanza should start
+stanza_no_arguments: header failure -> ValueError: crypto.decrypt() the age header has a malformed line where a stanza should start
+stanza_not_canonical: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_spurious_cr: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+stanza_valid_characters: success -> ok
+stream_bad_tag: payload failure -> ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+stream_empty_payload: success -> ok
+stream_missing_tag: payload failure -> ValueError: crypto.decrypt() the payload is cut short
+stream_no_chunks: payload failure -> ValueError: crypto.decrypt() the payload is cut short
+stream_no_final: payload failure -> ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+stream_no_nonce: header failure -> ValueError: crypto.decrypt() the data ends before the payload's nonce
+stream_short_chunk: payload failure -> ValueError: crypto.decrypt() the payload is cut short
+stream_short_nonce: header failure -> ValueError: crypto.decrypt() the data ends before the payload's nonce
+stream_two_final_chunks_short: payload failure -> ValueError: crypto.decrypt() the payload was changed or cut short (chunk 0 doesn't authenticate)
+version_unsupported: header failure -> ValueError: crypto.decrypt() the age format version isn't one it reads (v1)
+x25519: success -> ok
+x25519_bad_tag: no match -> ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+x25519_extra_argument: header failure -> ValueError: crypto.decrypt() the age header has an X25519 stanza with 2 arguments, not 1
+x25519_grease: success -> ok
+x25519_identity: header failure -> ValueError: crypto.decrypt() the X25519 share is a low-order point
+x25519_long_file_key: header failure -> ValueError: crypto.decrypt() the age header has an X25519 stanza whose body isn't 32 bytes
+x25519_long_share: header failure -> ValueError: crypto.decrypt() the age header has an X25519 stanza whose share isn't 32 bytes of base64
+x25519_low_order: header failure -> ValueError: crypto.decrypt() the X25519 share is a low-order point
+x25519_lowercase: no match -> ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: x25519)
+x25519_multiple_recipients: success -> ok
+x25519_no_match: no match -> ValueError: crypto.decrypt() none of the identities can decrypt it (its recipient stanzas: X25519)
+x25519_not_canonical_body: header failure -> ValueError: crypto.decrypt() the age header has a malformed stanza body line
+x25519_not_canonical_share: header failure -> ValueError: crypto.decrypt() the age header has an X25519 stanza whose share isn't 32 bytes of base64
+x25519_short_share: header failure -> ValueError: crypto.decrypt() the age header has an X25519 stanza whose share isn't 32 bytes of base64
+{"as expected": 108, "UNEXPECTED": 0}
