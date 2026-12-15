@@ -59,8 +59,8 @@ moving the uplink into a bridge, forward auth for nginx and Traefik, banning log
 - [json](api/json.md): `json.parse`, `json.text`, `json.read`, `json.write`
 - [args: command-line arguments](api/args.md): `args.parse`, `args.positional`, `args.option`, `args.flag`
 - [struct: binary data](api/struct.md): `struct.pack`, `struct.unpack` and the rest
-- [crypto: hashes, HMAC and random values](api/crypto.md): `crypto.sha256`, `crypto.hash_file`, `crypto.hmac`,
-  `crypto.equal`, `crypto.token` and the rest
+- [crypto: hashes, HMAC, passwords and random values](api/crypto.md): `crypto.sha256`, `crypto.hash_file`,
+  `crypto.hmac`, `crypto.equal`, `crypto.password_hash`, `crypto.token` and the rest
 - [template: text from templates](api/template.md): `template.render`, `template.file`
 - [re: regular expressions](api/re.md): `re.search`, `re.findall`, `re.sub`, patterns, matches and flags
 - [time: dates, times and zones](api/time.md): `time.now`, `time.at`, `time.parse`, Time values

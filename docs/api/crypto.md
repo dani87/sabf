@@ -1,8 +1,8 @@
 # crypto
 
-The `crypto` namespace hashes data and files, signs and checks messages with HMAC, compares secrets safely, and makes
-random bytes, tokens and UUIDs. Base64 is a bytes method, [`b.base64()`](strings.md#bytesbase64), read back with
-[`bytes.frombase64()`](builtins.md#bytesfrombase64).
+The `crypto` namespace hashes data, files and passwords, signs and checks messages with HMAC, compares secrets
+safely, and makes random bytes, tokens and UUIDs. Base64 is a bytes method,
+[`b.base64()`](strings.md#bytesbase64), read back with [`bytes.frombase64()`](builtins.md#bytesfrombase64).
 
 Data is a string or bytes everywhere: a string counts as its UTF-8 bytes, so `crypto.sha256("é")` and
 `crypto.sha256(b"\xc3\xa9")` are the same. Digests are lower-case hex strings, the form `sha256sum` prints and vendors
@@ -229,4 +229,76 @@ print(len(u), u[14], u != crypto.uuid4())
 
 ```output
 36 4 true
+```
+
+## Passwords
+
+Password hashes in the crypt(3) form that `/etc/shadow`, htpasswd files and most applications keep: one string with
+the scheme, the cost, a random salt and the hash, such as `$2b$12$` followed by 53 more characters. Hashing is slow on
+purpose, so that whoever steals the hashes can only try a few guesses a second on each core.
+
+### crypto.password_hash
+
+`crypto.password_hash(password, scheme="bcrypt", cost=nil)`
+
+A hash string for password (a string or bytes), with a new random salt each time: the same password gives a
+different string every call. Keep the string, and check a password against it with
+[`crypto.password_verify`](#cryptopassword_verify).
+
+| scheme | gives | cost | read by |
+|---|---|---|---|
+| `"bcrypt"` | `$2b$12$...` | 4 to 31 (2^cost rounds), default 12 | htpasswd files for nginx and Apache, web apps |
+| `"sha512crypt"` | `$6$rounds=656000$...` | rounds, 1000 to 999,999,999, default 656,000 | `/etc/shadow` on any Linux |
+
+At the default costs either takes about a quarter of a second on a current x86 core. Each step of bcrypt's cost
+doubles its time; sha512crypt's time grows with its rounds, and at the standard 5000 the string leaves `rounds=` out.
+`usermod -p`, `chpasswd -e` and `openssl passwd -6` take and make sha512crypt hashes.
+
+bcrypt reads only the first 72 bytes of a password, so a longer one is a ValueError instead of being cut without a
+word. A password with a NUL byte, or longer than 511 bytes, is a ValueError for both schemes, as it is for the
+system's `crypt()`.
+
+```sabf
+line = "deploy:" + crypto.password_hash("s3cret")  # a line for an htpasswd file
+print(line[:14], len(line))
+h = crypto.password_hash("s3cret", scheme="sha512crypt")  # for usermod -p or chpasswd -e
+print(h[:17])
+```
+
+```output
+deploy:$2b$12$ 67
+$6$rounds=656000$
+```
+
+### crypto.password_verify
+
+`crypto.password_verify(password, hash)`
+
+Whether password gives hash. It reads the scheme, cost and salt from the hash: bcrypt (`$2b$`, and `$2a$` and
+`$2y$`, which hash the same; `htpasswd -B` writes `$2y$`), sha512crypt (`$6$`) and sha256crypt (`$5$`). The final
+comparison takes as long wherever the hashes differ.
+
+A hash it can't read is a ValueError. That includes yescrypt (`$y$`), which Debian, Ubuntu and Fedora write to
+`/etc/shadow` by default today, and a locked account's `!` or `*`. The message names what's wrong but never shows the
+hash. A password no hash can come from, one with a NUL byte or longer than 511 bytes, is simply false: the password
+usually comes from a client, and a client shouldn't be able to make a check fail with an error. A bcrypt hash is
+checked against the first 72 bytes of the password, as every bcrypt does.
+
+Both functions stop with a TimeoutError when a [`serve.auth`](serve.md) hook's time limit runs out, however high the
+cost.
+
+```sabf
+users = {"alice": crypto.password_hash("s3cret", cost=10)}
+
+def allowed(header):  # a request's Authorization header
+    if not header.startswith("Basic "):
+        return false
+    user, _, password = bytes.frombase64(header[6:]).decode().partition(":")
+    return user in users and crypto.password_verify(password, users[user])
+
+print(allowed("Basic " + b"alice:s3cret".base64()), allowed("Basic " + b"alice:guess".base64()))
+```
+
+```output
+true false
 ```

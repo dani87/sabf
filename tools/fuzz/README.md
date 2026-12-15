@@ -102,6 +102,7 @@ they're compared:
 | `strings` | every str and bytes method in `strings.c`'s table, plus indexing, slicing, `in`, `*`, `+`, ordering, `len`, `list`, `reversed`, `sorted`, on text made of awkward pieces (every kind of whitespace and line break, combining marks, non-ASCII digits, final sigma, emoji, `\xff` bytes) |
 | `hash` | `crypto.md5` ... `crypto.sha512` and `crypto.hmac` (every algo, `binary=`) on str and bytes of lengths around the block sizes, against `hashlib` and `hmac` |
 | `base64` | `b.base64(urlsafe, pad)` against `b64encode` / `urlsafe_b64encode`; `bytes.frombase64` on valid and mutated text (whitespace, padding, stray characters, cuts) against `b64decode(validate=True)` after taking out whitespace |
+| `password` | `crypto.password_verify` against libxcrypt's `crypt()` (through ctypes; skipped without libcrypt): bcrypt ($2a$, $2b$, $2y$) and SHA-crypt ($5$, $6$) hashes it made, with the right password, a wrong one, a changed hash character, or a cost or rounds it refuses (a ValueError) |
 | `tables` | every code point: case maps, `is*` and `int()` of digits (not random) |
 | `casefold` | every pair of code points related by case: does `re.I` match one with the other, as a literal and in a class (not random) |
 
@@ -161,13 +162,14 @@ inputs as the `fuzz-failures` artifact. To reproduce one, run `sabf-fuzz INPUT` 
 - `tzif`: the input is a zone file, zone `Fuzz` in a `TZDIR` of the driver's own; a fresh state per input (zones
   are cached by name) shows times in it from year 1 to 9999 and converts local times around DST changes.
 - `targets/NAME.sab`: defines `target(data)`, which gets each input as bytes: json, re, template, struct (and
-  int.from_bytes), time, ip, args, hex, base64, http, dbus.
+  int.from_bytes), time, ip, args, hex, base64, password, http, dbus.
 
 For the targets the driver also plays a server on a unix socket (`FUZZ_SOCKET` in the script): each connection
 gets what follows the input's first NUL byte (all of it when there is none). `http` sends a GET for the URL before
 the NUL with `unix=FUZZ_SOCKET`, so every redirect comes back to the input. `dbus` runs `systemd.unit()` or
 `systemd.units()` with `user=true` against it: the driver points `DBUS_SESSION_BUS_ADDRESS` there and allows
 reading units. These two and tzif need the seeds from `seeds.py`; random bytes rarely make a D-Bus reply.
+`password` gets seeds there too: a password, a NUL, then a bcrypt or SHA-crypt hash.
 
 An error the script raises is an ordinary outcome. A target reports a broken property (a round trip that
 changes the value) with `sys.exit("FUZZ: ...")`, which aborts like a crash. Use `-close_fd_mask=3` to keep

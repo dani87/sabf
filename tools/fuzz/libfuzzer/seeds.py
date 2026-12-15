@@ -3,9 +3,10 @@
 # Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 """Writes seed inputs for the libFuzzer targets that need a shape random bytes rarely hit.
 
-    python3 -I tools/fuzz/libfuzzer/seeds.py DIR      # DIR/http, DIR/dbus, DIR/tzif
+    python3 -I tools/fuzz/libfuzzer/seeds.py DIR      # DIR/http, DIR/dbus, DIR/tzif, DIR/password
 
-Each input is what the target expects: for http and dbus, what the driver's server sends follows the first NUL.
+Each input is what the target expects: for http and dbus, what the driver's server sends follows the first NUL; for
+password, the hash string does.
 """
 import os
 import struct
@@ -20,6 +21,17 @@ HTTP = {
     "close": b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 404 Not Found\r\nX: a\r\nX: b\r\n\r\nbody until close",
     "url": b"https://user:pw@fuzz:8443/p%20q#f\0HTTP/1.1 200 OK\r\n\r\n",
     "elsewhere": b"http://[::1]:80/\0HTTP/1.1 301 Moved\r\nLocation: https://other.example/x\r\n\r\n",
+}
+
+# ---- password: password NUL hash (low costs: the target skips high ones) ----
+
+PASSWORD = {
+    "bcrypt": b"\0$2b$04$abcdefghijklmnopqrstuubyCG3zY1GIXMyxfivm.ClDiInHzxjiq",
+    "bcrypt-2y": b"aaaaaaaa\0$2y$04$abcdefghijklmnopqrstuuBzzIgyKkz7xMWYSzkIjUSnxEQFQ0WNe",
+    "sha512": b"secret\0$6$rounds=1000$$ItXvd09GbF48UthMn1jgF27i.UiFK6lQrMQFgQ..At.nPPv1mKG8frk6rDmddXVUHVAV"
+              b".2.X7lBqxtKoTwrXx0",
+    "sha256": b"secret\0$5$saltstring$C3o4O1TC6aRHF4FI.QSZMXtHbaj2gSXr4sUc/3NcUi.",
+    "yescrypt": b"x\0$y$j9T$abcdefgh$9WNEpu8Mx2S4KNGvbVWKM6clOSoY6.YEl7AYF4DGV04",
 }
 
 # ---- dbus: WHAT NUL bus bytes ----
@@ -174,7 +186,7 @@ def tzif():
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: seeds.py DIR")
-    for target, seeds in (("http", HTTP), ("dbus", DBUS), ("tzif", tzif())):
+    for target, seeds in (("http", HTTP), ("dbus", DBUS), ("tzif", tzif()), ("password", PASSWORD)):
         d = os.path.join(sys.argv[1], target)
         os.makedirs(d, exist_ok=True)
         for name, data in seeds.items():
