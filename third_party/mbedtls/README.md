@@ -13,8 +13,8 @@ available as GPL-2.0-or-later).
   `include/` and `library/` only the headers they include, plus `md5.c` and `sha1.c` for `crypto.md5()` and
   `crypto.sha1()`. The configuration leaves MD5 and SHA-1 out, so TLS can't use them; the Makefile builds these two
   files with `MBEDTLS_MD5_C` / `MBEDTLS_SHA1_C` defined for them alone.
-- The core build (`make MODULES=core`) links only the hashes: `sha256.c`, `sha512.c`, `sha1.c`, `md5.c` and
-  `platform_util.c` (`TLS_HASHES` in the Makefile).
+- The core build (`make MODULES=core`, no TLS) links only what the crypto namespace uses: the hashes, ChaCha20-Poly1305
+  and X25519 (`TLS_CORE` in the Makefile, and the `SABF_CORE` part of the configuration).
 
 The Makefile builds `library/*.c` with SABF's compiler flags minus the warning flags and links the objects
 directly. To update: unpack the new release, compile every `library/*.c` with this configuration, keep those whose
