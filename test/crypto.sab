@@ -93,6 +93,7 @@ show(lambda: crypto.random_bytes(1048577))  # ValueError: crypto.random_bytes() 
 show(lambda: crypto.random_bytes(-1))  # ValueError
 show(lambda: crypto.random_bytes("8"))  # TypeError: crypto.random_bytes() n must be an int, not string
 show(lambda: crypto.random_bytes())  # TypeError
+show(lambda: crypto.random_bytes(nil))  # TypeError: crypto.random_bytes() n must be an int, not nil (a missing setting)
 t = crypto.token()
 print(type(t), len(t), len(crypto.token(16)), len(crypto.token(n=1)), repr(crypto.token(0)))  # string 43 22 2 ""
 print(re.fullmatch(r"[A-Za-z0-9_-]+", t + crypto.token(1000)) != nil)  # true

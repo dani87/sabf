@@ -187,7 +187,8 @@ numbers at all (a seccomp filter that blocks `getrandom`), it's an OSError, neve
 
 `crypto.random_bytes(n)`
 
-n random bytes, from 0 to 1 MB (1048576). Other sizes are a ValueError.
+n random bytes, from 0 to 1 MB (1048576). Other sizes are a ValueError, and `nil` is a TypeError, so a missing
+setting can't become an empty key.
 
 ```sabf
 key = crypto.random_bytes(32)
@@ -276,7 +277,9 @@ $6$rounds=656000$
 
 Whether password gives hash. It reads the scheme, cost and salt from the hash: bcrypt (`$2b$`, and `$2a$` and
 `$2y$`, which hash the same; `htpasswd -B` writes `$2y$`), sha512crypt (`$6$`) and sha256crypt (`$5$`). The final
-comparison takes as long wherever the hashes differ.
+comparison takes as long wherever the hashes differ. One exception: for some passwords containing the byte `0xff`,
+a `$2a$` hash from a system using crypt_blowfish (libxcrypt, Ruby's bcrypt gem) doesn't verify here, as SABF hashes
+`$2a$` the way OpenBSD does. It fails closed, and a string password can't hold that byte, only a bytes one.
 
 A hash it can't read is a ValueError. That includes yescrypt (`$y$`), which Debian, Ubuntu and Fedora write to
 `/etc/shadow` by default today, and a locked account's `!` or `*`. The message names what's wrong but never shows the
@@ -341,7 +344,9 @@ The data (a string or bytes) encrypted, as bytes. Give exactly one of the two ke
 
 - `recipients`: one `age1...` string or a list of up to 1024. Anyone with the identity of any of them can decrypt.
 - `passphrase`: a string or bytes. The key is derived from it with scrypt at a work factor of 2^18, as `age -p` does,
-  which takes about a second and 256 MiB of memory each way.
+  which takes about a second and 256 MiB of memory each way. Under a
+  [memory limit](../embedding.md#sabf_set_memory_limit) that memory counts: a limit that can't hold it is a
+  MemoryError.
 
 `armor=true` returns a string instead: the same file in PEM-style base64 between `-----BEGIN AGE ENCRYPTED
 FILE-----` and `-----END AGE ENCRYPTED FILE-----` lines, for a config file, a ticket or a terminal. Each call uses a
@@ -371,7 +376,7 @@ after it. Give exactly one of:
   `age-keygen` writes it: one identity per line, with empty lines and lines starting with `#` left out. So
   `identities=fs.read("key.txt")` works.
 - `passphrase`: for data encrypted with one. scrypt work factors above 2^22 (4 GiB of memory) are a ValueError, as in
-  `age`.
+  `age`; under a memory limit, the memory a work factor needs counts against it.
 
 Every failure is a ValueError, whose message says which it is:
 
@@ -429,7 +434,8 @@ b"age-encryption.org/v1\n"
 `crypto.decrypt_file(src, dst, identities=nil, passphrase=nil, mode=nil)`
 
 Decrypts the age file src into dst, as [`crypto.decrypt`](#cryptodecrypt) would, and returns `nil`. It reads 64 KiB
-at a time; an armored file is read whole. As in `encrypt_file`, dst is replaced only at the end. Every chunk is
+at a time; an armored file is read whole, and counts against a memory limit as [`fs.read`](fs.md#fsread) does. As
+in `encrypt_file`, dst is replaced only at the end. Every chunk is
 checked before that, so a file that was changed or cut short leaves no plaintext behind, not even part of it. A new
 dst gets `0o600`, since what's in it was secret, unless `mode` says otherwise; an existing one keeps its bits.
 Permissions, `--dry-run` and `--audit` work as for `encrypt_file`.

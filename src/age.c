@@ -72,18 +72,26 @@ static int fail_os(AgeErr *e, int err, const char *what) {
 
 static int fail_memory(AgeErr *e) {
     e->kind = AGE_MEMORY;
+    e->msg[0] = 0;
+    return -1;
+}
+
+// Out of memory because what's needed doesn't fit in the memory limit, with a message that says what it was for
+static int SABF_PRINTF(2, 3) fail_limit(AgeErr *e, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(e->msg, sizeof(e->msg), fmt, ap);
+    va_end(ap);
+    e->kind = AGE_MEMORY;
     return -1;
 }
 
 static void SABF_NORETURN age_raise(SabfState *S, const char *fname, const AgeErr *e, int line) {
     if (e->kind == AGE_OS) os_error(S, line, e->err, "%s", e->what);
+    if (e->kind == AGE_MEMORY && e->msg[0]) sabf_raise(S, ERR_MEMORY, line, "Out of memory: %s(): %s", fname, e->msg);
     if (e->kind == AGE_MEMORY) sabf_raise(S, ERR_MEMORY, line, "Out of memory: %s", fname);
-    if (e->kind == AGE_DEADLINE) deadline_check(S, line);  // set only once the deadline is past: this raises
+    if (e->kind == AGE_DEADLINE) deadline_stop(S, line);
     sabf_raise(S, ERR_VALUE, line, "%s() %s", fname, e->msg);
-}
-
-static bool past_deadline(SabfState *S) {
-    return S->deadline != 0 && (S->deadline < 0 || monotonic_seconds() >= S->deadline);
 }
 
 static void *alloc(size_t n, AgeErr *e) {
@@ -226,8 +234,14 @@ static int scrypt(SabfState *S, const uint8_t *pw, size_t plen, const uint8_t *s
     uint64_t n = (uint64_t)1 << logn;
     if (n > SIZE_MAX / (SCRYPT_WORDS * 4)) return fail_memory(e);
     size_t vsize = (size_t)n * SCRYPT_WORDS * 4;
+    if (!memory_try_charge(S, vsize))  // the table counts against the memory limit
+        return fail_limit(e, "the passphrase's scrypt needs %zu MiB, more than the %zu byte memory limit leaves",
+                          vsize >> 20, S->memory_limit);
     uint32_t *v = malloc(vsize);
-    if (!v) return fail_memory(e);
+    if (!v) {
+        memory_release(S, vsize);
+        return fail_memory(e);
+    }
     uint8_t b[SCRYPT_WORDS * 4];
     uint32_t x[SCRYPT_WORDS], y[SCRYPT_WORDS];
     pbkdf2_1(pw, plen, salt, slen, b, sizeof(b));
@@ -259,6 +273,7 @@ static int scrypt(SabfState *S, const uint8_t *pw, size_t plen, const uint8_t *s
         pbkdf2_1(pw, plen, b, sizeof(b), out, 32);
     }
     wipe_free(v, vsize);
+    memory_release(S, vsize);
     mbedtls_platform_zeroize(b, sizeof(b));
     mbedtls_platform_zeroize(x, sizeof(x));
     mbedtls_platform_zeroize(y, sizeof(y));
@@ -790,7 +805,7 @@ static Identity *identities_arg(SabfState *S, const char *fname, Value v, int *c
             }
             if (past_deadline(S)) {  // each identity costs an X25519 for its public key
                 wipe_free(ids, size);
-                deadline_check(S, line);
+                deadline_stop(S, line);
             }
             if (!nl) break;
             p = nl + 1;
@@ -1255,9 +1270,22 @@ static void unseal_args(SabfState *S, const char *fname, Value ids, Value pass, 
     }
 }
 
+// The output as a value; the buffer is wiped and freed, also when making the value raises (the memory limit)
 static Value sink_value(SabfState *S, Sink *out, bool text) {
+    jmp_buf on_error, *outer = S->error_jmp;
+    int sp = S->sp, depth = S->depth;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {
+        S->error_jmp = outer;
+        S->sp = sp;
+        S->depth = depth;
+        wipe_free(out->mem, out->cap);
+        out->mem = NULL;
+        sabf_rethrow(S);
+    }
     Value v = text ? make_text(S, (const char *)out->mem, out->len, out->len)
                    : make_bytes(S, out->mem, out->len);
+    S->error_jmp = outer;
     wipe_free(out->mem, out->cap);
     out->mem = NULL;
     return v;
@@ -1319,22 +1347,29 @@ typedef struct {
     Src      src;
     uint8_t *buf;    // the start of the file (decrypting), or all of it without the armor
     size_t   cap;
+    size_t   charged;  // how much of buf counts against the memory limit (an armored file's)
     bool     opened;
     FsAtomic file;
 } Job;
 
-static void job_free(Job *j) {
+static void job_free(SabfState *S, Job *j) {
     if (j->src.fd >= 0) close(j->src.fd);
     wipe_free(j->buf, j->cap);
+    memory_release(S, j->charged);
     wipe_free(j->unseal.ids, (size_t)j->unseal.nids * sizeof(Identity));
     free(j->seal.recipients);
     if (j->opened) fs_atomic_abort(&j->file);
     free(j);
 }
 
+static int fail_armor_limit(const SabfState *S, AgeErr *e) {
+    return fail_limit(e, "an armored file is read whole, and this one doesn't fit in the %zu byte memory limit",
+                      S->memory_limit);
+}
+
 // Reads the start of the source (up to the header's limit) into j->buf for the header; an armored file is read
-// whole and its armor taken off.
-static int read_start(Job *j, AgeErr *e) {
+// whole and its armor taken off. That file and its decoded copy count against the memory limit, as fs.read's do.
+static int read_start(SabfState *S, Job *j, AgeErr *e) {
     Src *s = &j->src;
     j->cap = HEADER_MAX;
     if (!(j->buf = alloc(j->cap, e))) return -1;
@@ -1346,11 +1381,21 @@ static int read_start(Job *j, AgeErr *e) {
     for (;;) {
         if (len == j->cap) {
             if (j->cap > SIZE_MAX / 2) return fail_memory(e);
-            uint8_t *bigger = malloc(j->cap * 2);
-            if (!bigger) return fail_memory(e);
+            size_t cap = j->cap * 2;
+            if (!memory_try_charge(S, cap)) return fail_armor_limit(S, e);
+            uint8_t *bigger = malloc(cap);
+            if (!bigger) {
+                memory_release(S, cap);
+                return fail_memory(e);
+            }
             memcpy(bigger, j->buf, len);
             wipe_free(j->buf, j->cap);
-            j->buf = bigger, j->cap *= 2;
+            memory_release(S, j->charged);
+            j->buf = bigger, j->cap = cap, j->charged = cap;
+        }
+        if (past_deadline(S)) {
+            e->kind = AGE_DEADLINE;
+            return -1;
         }
         ssize_t r = read(s->fd, j->buf + len, j->cap - len);
         if (r < 0 && errno == EINTR) continue;
@@ -1361,10 +1406,15 @@ static int read_start(Job *j, AgeErr *e) {
     close(s->fd);
     s->fd = -1;
     uint8_t *raw;
-    size_t rlen;
-    if (dearmor(j->buf, len, &raw, &rlen, e)) return -1;
+    size_t rlen, need = len / 4 * 3 + 3;  // what dearmor allocates
+    if (!memory_try_charge(S, need)) return fail_armor_limit(S, e);
+    if (dearmor(j->buf, len, &raw, &rlen, e)) {
+        memory_release(S, need);
+        return -1;
+    }
     wipe_free(j->buf, j->cap);
-    j->buf = raw, j->cap = rlen;
+    memory_release(S, j->charged);
+    j->buf = raw, j->cap = rlen, j->charged = need;
     s->mem = raw, s->len = rlen, s->pos = 0;
     return 0;
 }
@@ -1389,12 +1439,15 @@ static Value file_op(SabfState *S, const char *fname, bool decrypting, int argc,
         S->error_jmp = outer;
         S->sp = sp;
         S->depth = depth;
-        job_free(job);
+        job_free(S, job);
         sabf_rethrow(S);
     }
-    Value k = argc > 2 ? args[2] : make_nil(), pass = argc > 3 ? args[3] : make_nil();
-    if (decrypting) unseal_args(S, fname, k, pass, &job->unseal, line);
-    else seal_args(S, fname, k, pass, argc > 4 ? args[4] : make_nil(), &job->seal, line);
+    // (args read in place: Value locals set after the setjmp make gcc -O3 warn they may be clobbered)
+    if (decrypting)
+        unseal_args(S, fname, argc > 2 ? args[2] : make_nil(), argc > 3 ? args[3] : make_nil(), &job->unseal, line);
+    else
+        seal_args(S, fname, argc > 2 ? args[2] : make_nil(), argc > 3 ? args[3] : make_nil(),
+                  argc > 4 ? args[4] : make_nil(), &job->seal, line);
     audit_begin(S, fname, line);
     audit_arg_value(S, args[0]);
     audit_arg_value(S, args[1]);
@@ -1402,12 +1455,12 @@ static Value file_op(SabfState *S, const char *fname, bool decrypting, int argc,
     guard_write(S, dst_path, true, line);
     if (dry_run_skip(S)) {
         S->error_jmp = outer;
-        job_free(job);
+        job_free(S, job);
         return make_nil();
     }
     job->src.fd = fs_open_read(S, src_path, line);
     AgeErr e = {0};
-    if (decrypting && read_start(job, &e)) age_raise(S, fname, &e, line);
+    if (decrypting && read_start(S, job, &e)) age_raise(S, fname, &e, line);
     fs_atomic_open(S, dst_path, mode, &job->file, line);
     job->opened = true;
     if (decrypting && mode < 0 && !job->file.exists) job->file.mode = 0600;  // new plaintext: the owner's only
@@ -1420,7 +1473,7 @@ static Value file_op(SabfState *S, const char *fname, bool decrypting, int argc,
     job->opened = false;  // the commit lets go of the file, also when it fails
     fs_atomic_commit(S, &job->file, dst_path, line);
     S->error_jmp = outer;
-    job_free(job);
+    job_free(S, job);
     audit_end(S, AUDIT_NO_CODE);
     return make_nil();
 }

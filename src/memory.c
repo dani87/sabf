@@ -554,13 +554,18 @@ void arena_free(SabfState *S) {
 // Counts n bytes held outside the heap (a cached template's arena) against the memory limit, as
 // sabf_realloc counts a heap block; memory_release gives them back.
 void memory_charge(SabfState *S, size_t n) {
+    if (!memory_try_charge(S, n))
+        sabf_raise(S, ERR_MEMORY, S->line, "Out of memory: script exceeded the %zu byte limit", S->memory_limit);
+}
+
+// memory_charge for code that mustn't raise: false, with nothing counted, if n more bytes don't fit
+bool memory_try_charge(SabfState *S, size_t n) {
     if (S->memory_limit && !S->setting_up && S->bytes_allocated + n > S->memory_limit) {
         sabf_collect(S);
-        if (S->bytes_allocated + n > S->memory_limit)
-            sabf_raise(S, ERR_MEMORY, S->line, "Out of memory: script exceeded the %zu byte limit",
-                       S->memory_limit);
+        if (S->bytes_allocated + n > S->memory_limit) return false;
     }
     S->bytes_allocated += n;
+    return true;
 }
 
 void memory_release(SabfState *S, size_t n) {

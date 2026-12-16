@@ -78,9 +78,15 @@ for `sabf` with no options: no memory limit, and a script may do whatever the pr
 
 `void sabf_set_memory_limit(SabfState *S, size_t bytes)` caps the memory the scripts' values may use, in bytes;
 `0`, the default, means no cap. It can be changed between runs. A script that goes over it gets a `MemoryError`,
-which it may catch. The output of a command run with `run()`, a file read whole and an http response count too,
-while they are read: the command is stopped before its output is past the cap. The state stays usable, and once
-the script's globals let go of what filled it, the next run has room again:
+which it may catch. Some memory held outside the values counts too, while it's in use:
+
+- the output of a command run with `run()`, which is stopped before its output is past the cap;
+- a file read whole, such as by `fs.read()` or as an armored file by `crypto.decrypt_file()`, and an http
+  response;
+- the templates `template` keeps parsed;
+- scrypt's table for a `crypto` passphrase: 256 MiB to encrypt, and up to 4 GiB to decrypt, as the file asks.
+
+The state stays usable, and once the script's globals let go of what filled it, the next run has room again:
 
 ```c
 #include <stdio.h>

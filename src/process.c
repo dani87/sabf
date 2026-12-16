@@ -908,6 +908,16 @@ void deadline_check(SabfState *S, int line) {
                limit);
 }
 
+bool past_deadline(const SabfState *S) {
+    return S->deadline != 0 && (S->deadline < 0 || monotonic_seconds() >= S->deadline);
+}
+
+void deadline_stop(SabfState *S, int line) {
+    if (S->deadline > 0) S->deadline = -1;  // past_deadline() was true: no second look at the clock
+    deadline_check(S, line);
+    sabf_raise(S, ERR_TIMEOUT, line, "past the time limit");  // not reached: deadline_check raises once it's -1
+}
+
 double limit_seconds(SabfState *S, double seconds, int line) {
     if (S->deadline == 0) return seconds;
     deadline_check(S, line);

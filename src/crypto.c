@@ -35,10 +35,10 @@ static const char *type_name(Value v) {
     return value_type_to_string(v.type);
 }
 
-// Whether a serve hook's time limit has passed: a long loop here checks it, lets go of what it holds, then calls
-// deadline_check() to raise
-static bool past_deadline(SabfState *S) {
-    return S->deadline != 0 && (S->deadline < 0 || monotonic_seconds() >= S->deadline);
+static void wipe_free(void *p, size_t n) {
+    if (!p) return;
+    mbedtls_platform_zeroize(p, n);
+    free(p);
 }
 
 // ---- hashes ----
@@ -178,7 +178,7 @@ static Value native_hash_file(SabfState *S, int argc, Value *args, int line) {
         if (n <= 0) {
             int err = n < 0 ? errno : 0;
             close(fd);
-            free(buf);
+            wipe_free(buf, FILE_CHUNK);
             if (err) {
                 unsigned char wipe[DIGEST_MAX];
                 hash_finish(&h, wipe);
@@ -189,10 +189,10 @@ static Value native_hash_file(SabfState *S, int argc, Value *args, int line) {
         hash_update(&h, buf, (size_t)n);
         if (past_deadline(S)) {
             close(fd);
-            free(buf);
+            wipe_free(buf, FILE_CHUNK);
             unsigned char wipe[DIGEST_MAX];
             hash_finish(&h, wipe);
-            deadline_check(S, line);
+            deadline_stop(S, line);
         }
     }
     unsigned char digest[DIGEST_MAX];
@@ -267,10 +267,11 @@ int crypto_random(unsigned char *out, size_t size) {
     return 0;
 }
 
+// n: an int, or nil for fallback if there is one (-1: n is required)
 static size_t count_arg(SabfState *S, const char *fname, Value v, int64_t fallback, int line) {
-    if (v.type != VAL_NIL && !int_like(v))
-        sabf_raise(S, ERR_TYPE, line, "%s() n must be an int, not %s", fname, type_name(v));
-    int64_t n = v.type == VAL_NIL ? fallback : v.as.i;
+    if (v.type == VAL_NIL && fallback >= 0) return (size_t)fallback;
+    if (!int_like(v)) sabf_raise(S, ERR_TYPE, line, "%s() n must be an int, not %s", fname, type_name(v));
+    int64_t n = v.as.i;
     if (n < 0 || n > RANDOM_MAX)
         sabf_raise(S, ERR_VALUE, line, "%s() takes 0 to %d bytes, not %lld", fname, RANDOM_MAX, (long long)n);
     return (size_t)n;
@@ -279,7 +280,7 @@ static size_t count_arg(SabfState *S, const char *fname, Value v, int64_t fallba
 // crypto.random_bytes(n): n bytes from the kernel's generator, which blocks only until it's seeded after boot
 static Value native_random_bytes(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "crypto.random_bytes", argc, 1, 1, line);
-    size_t n = count_arg(S, "crypto.random_bytes", args[0], 0, line);
+    size_t n = count_arg(S, "crypto.random_bytes", args[0], -1, line);
     ObjString *out = new_string(S, VAL_BYTES, n, n);
     int err = crypto_random((unsigned char *)out->chars, n);
     if (err) os_error(S, line, err, "crypto.random_bytes: getrandom");
@@ -608,7 +609,7 @@ static Value native_password_hash(SabfState *S, int argc, Value *args, int line)
         for (int i = 0; i < SHA_SALT_MAX; ++i) text[i] = crypt_digits[salt[i] & 63];
         done = sha_crypt(S, SHA512, pw, text, SHA_SALT_MAX, (long)cost, cost != SHA_ROUNDS_STD, out);
     }
-    if (!done) deadline_check(S, line);
+    if (!done) deadline_stop(S, line);
     size_t len = strlen(out);
     return make_text(S, out, len, len);
 }
@@ -705,7 +706,7 @@ static Value native_password_verify(SabfState *S, int argc, Value *args, int lin
     char want[CRYPT_MAX];
     bool done = set.bcrypt ? bcrypt_hash(S, pw, set.variant, set.cost, set.bsalt, want)
                            : sha_crypt(S, set.algo, pw, set.salt, set.slen, set.rounds, set.show_rounds, want);
-    if (!done) deadline_check(S, line);
+    if (!done) deadline_stop(S, line);
     size_t len = strlen(want);
     volatile unsigned char diff = len != hash->len;
     for (size_t i = 0; i < len && i < hash->len; ++i) diff |= (unsigned char)(want[i] ^ hash->chars[i]);
