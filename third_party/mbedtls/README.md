@@ -19,4 +19,5 @@ available as GPL-2.0-or-later).
 The Makefile builds `library/*.c` with SABF's compiler flags minus the warning flags and links the objects
 directly. To update: unpack the new release, compile every `library/*.c` with this configuration, keep those whose
 object defines a symbol (except `mps_reader.c`, which nothing calls), copy them, `md5.c`, `sha1.c` and the headers
-`gcc -MM` lists for them, and run `make test`.
+`gcc -MM` lists for them, and run `make test`. Do this on x86_64 and aarch64 alike: `aesni.c` (x86) and `aesce.c`
+(Arm) are empty on the other architecture, yet the AES and GCM code calls them on their own one. CI builds both.

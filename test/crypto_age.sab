@@ -88,7 +88,7 @@ show(lambda: crypto.decrypt(a + "x", identities=k["identity"]))  # ValueError: c
 # Keys that aren't age X25519 keys
 show(lambda: crypto.encrypt("x", recipients=k["recipient"][:-1] + ("q" if k["recipient"][-1] != "q" else "p")))  # ValueError: crypto.encrypt() recipient has a bad checksum (a typo?)
 show(lambda: crypto.encrypt("x", recipients=k["recipient"].upper()))  # ValueError: crypto.encrypt() recipient doesn't start with age1
-show(lambda: crypto.encrypt("x", recipients="age1" + k["recipient"][4:8].upper() + k["recipient"][8:]))  # ValueError: crypto.encrypt() recipient mixes upper and lower case
+show(lambda: crypto.encrypt("x", recipients="age1" + k["recipient"][4:].upper()))  # ValueError: crypto.encrypt() recipient mixes upper and lower case
 show(lambda: crypto.encrypt("x", recipients=[k2["recipient"], "age1qqqq"]))  # ValueError: crypto.encrypt() recipient is too short (recipients[1])
 show(lambda: crypto.encrypt("x", recipients=k["identity"]))  # ValueError: crypto.encrypt() recipient doesn't start with age1
 show(lambda: crypto.encrypt("x", recipients="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"))  # ValueError: crypto.encrypt() recipient is an SSH key, which it can't encrypt to; use an age1... key
@@ -100,7 +100,7 @@ show(lambda: crypto.encrypt("x", recipients="age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
 show(lambda: crypto.decrypt(c, identities=k["recipient"]))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
 show(lambda: crypto.decrypt(c, identities=k["identity"].lower()))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
 show(lambda: crypto.decrypt(c, identities="# only a comment\n\n"))  # ValueError: crypto.decrypt() identities holds no identity (AGE-SECRET-KEY-1...)
-show(lambda: crypto.decrypt(c, identities="# key\n" + k["identity"][:-1] + "Q\n"))  # ValueError: crypto.decrypt() identity has a bad checksum (a typo?) (identities line 2)
+show(lambda: crypto.decrypt(c, identities="# key\n" + k["identity"][:-1] + ("Q" if k["identity"][-1] != "Q" else "P") + "\n"))  # ValueError: crypto.decrypt() identity has a bad checksum (a typo?) (identities line 2)
 show(lambda: crypto.decrypt(c, identities="AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR"))  # ValueError: crypto.decrypt() identity is a post-quantum one (AGE-SECRET-KEY-PQ-1...), which it can't use yet
 show(lambda: crypto.decrypt(c, identities="AGE-PLUGIN-YUBIKEY-1XXXX"))  # ValueError: crypto.decrypt() identity is an age plugin's (AGE-PLUGIN-...), which it can't use
 show(lambda: crypto.decrypt(c, identities=" " + k["identity"]))  # ValueError: crypto.decrypt() identity doesn't start with AGE-SECRET-KEY-1
