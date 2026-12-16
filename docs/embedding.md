@@ -55,7 +55,8 @@ it. Only the functions of `include/sabf.h` are visible to the program, so the in
 with the program's. `-Wl,--gc-sections` leaves out the parts of the interpreter the program never reaches.
 
 `make MODULES=core` leaves out the modules that only a system administration tool needs (`fw`, `net`'s netlink
-functions, `systemd`, `journal`, `http`, `serve`) and Mbed TLS, for a library about half the size. A script that
+functions, `systemd`, `journal`, `http`, `serve`) and Mbed TLS's TLS code, keeping only the parts of Mbed TLS that
+`crypto` uses, for a library a little over half the size. A script that
 uses one of them gets an `ImportError`. Run `make clean` before switching between the two builds.
 
 SABF is free under the GPL 3. To embed it in a program that isn't, see the commercial license in the
