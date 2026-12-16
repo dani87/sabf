@@ -55,11 +55,13 @@ def hook(r):
         return re.search(r"(?:[a-z]?){33000}[0-9]", "x" * 200000) != nil
     if p == "/bcrypt": return crypto.password_hash("x", cost=20)  # minutes of work: checked between rounds
     if p == "/shacrypt": return crypto.password_verify("x", "$6$rounds=999999999$salt$" + "a" * 86)
-    # age: an X25519 for each identity read, and for each identity tried on each stanza; scrypt at 2^19 (seconds)
-    if p == "/age_identities": return crypto.decrypt(b"", identities=[crypto.age_keygen()["identity"]] * 5000)
-    if p == "/age_stanzas": return crypto.decrypt(crypto.encrypt("x", recipients=[crypto.age_keygen()["recipient"]] * 600), identities=[crypto.age_keygen()["identity"]] * 4)
-    if p == "/age_scrypt": return crypto.decrypt(b"age-encryption.org/v1\n-> scrypt " + b"A" * 22 + b" 19\n" + b"A" * 43 + b"\n--- " + b"A" * 43 + b"\n" + bytes(32), passphrase="p")
+    # age: an X25519 for each identity read, and for each identity tried on each stanza; scrypt at 2^21. Each is many
+    # seconds of work on a fast machine, so the time limit always comes first
+    if p == "/age_identities": return crypto.decrypt(b"", identities=[crypto.age_keygen()["identity"]] * 50000)
+    if p == "/age_stanzas": return crypto.decrypt(stanzas, identities=[crypto.age_keygen()["identity"]] * 16)
+    if p == "/age_scrypt": return crypto.decrypt(b"age-encryption.org/v1\n-> scrypt " + b"A" * 22 + b" 21\n" + b"A" * 43 + b"\n--- " + b"A" * 43 + b"\n" + bytes(32), passphrase="p")
 
+stanzas = crypto.encrypt("x", recipients=[crypto.age_keygen()["recipient"]] * 1024)  # for /age_stanzas: made here
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
 print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 45 requests; the socket was removed: true
 print(fs.read(out), end="")
