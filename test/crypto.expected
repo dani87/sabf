@@ -53,6 +53,7 @@ ValueError: crypto.random_bytes() takes 0 to 1048576 bytes, not 1048577
 ValueError: crypto.random_bytes() takes 0 to 1048576 bytes, not -1
 TypeError: crypto.random_bytes() n must be an int, not string
 TypeError: crypto.random_bytes() takes 1 argument(s), got 0
+TypeError: crypto.random_bytes() n must be an int, not nil
 string 43 22 2 ""
 true
 100

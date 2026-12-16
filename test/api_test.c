@@ -94,6 +94,51 @@ static void test_file_read_limit(void) {
     sabf_free(S);
 }
 
+// Crypto inside the memory limit: scrypt's table counts, a result that doesn't fit is a MemoryError that leaves the
+// state usable (the C copy is wiped and freed), and an armored file read whole counts as fs.read's file does.
+static void test_crypto_memory_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 32 * 1024 * 1024);
+    CHECK(sabf_run(S, "c = crypto.encrypt(b\"x\", passphrase=\"pw\")") == SABF_ERROR);  // scrypt needs 256 MiB
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: crypto.encrypt(): the passphrase's scrypt needs 256 MiB, "
+                                "more than the 33554432 byte memory limit leaves") != NULL);
+    sabf_set_memory_limit(S, 0);
+    CHECK(sabf_run(S, "k = crypto.age_keygen()\nc = crypto.encrypt(b\"x\" * 4500000, recipients=k[\"recipient\"])")
+          == SABF_OK);
+    sabf_set_memory_limit(S, 8 * 1024 * 1024);
+    CHECK(sabf_run(S, "p = crypto.decrypt(c, identities=k[\"identity\"])") == SABF_ERROR);  // c and p: over 8 MB
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: script exceeded the 8388608 byte limit") != NULL);
+    CHECK(sabf_run(S, "c = nil\np = crypto.decrypt(crypto.encrypt(b\"ok\", recipients=k[\"recipient\"]), "
+                      "identities=k[\"identity\"])\nif p != b\"ok\": boom()") == SABF_OK);
+    CHECK(sabf_run(S, "c = crypto.encrypt(b\"x\" * 4500000, recipients=k[\"recipient\"])") == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: script exceeded the 8388608 byte limit") != NULL);
+    sabf_free(S);
+
+    char dir[] = "/tmp/sabf-api-XXXXXX", src[64], dst[64];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(src, sizeof src, "%s/big.age", dir);
+    snprintf(dst, sizeof dst, "%s/out", dir);
+    S = sabf_new();
+    char code[256];
+    snprintf(code, sizeof code, "fs.write(\"%s\", \"-----BEGIN AGE ENCRYPTED FILE-----\\n\" + \"A\" * 4000000)\n"
+                                "k = crypto.age_keygen()\n", src);
+    CHECK(sabf_run(S, code) == SABF_OK);
+    sabf_set_memory_limit(S, 1024 * 1024);
+    int before = open("/dev/null", O_RDONLY);
+    close(before);
+    snprintf(code, sizeof code, "crypto.decrypt_file(\"%s\", \"%s\", identities=k[\"identity\"])", src, dst);
+    CHECK(sabf_run(S, code) == SABF_ERROR);
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: crypto.decrypt_file(): an armored file is read whole, "
+                                "and this one doesn't fit in the 1048576 byte memory limit") != NULL);
+    int after = open("/dev/null", O_RDONLY);  // the lowest free fd: the same one if nothing leaked
+    close(after);
+    CHECK(after == before);
+    CHECK(access(dst, F_OK) != 0);
+    sabf_free(S);
+    unlink(src);
+    rmdir(dir);
+}
+
 static void test_memory_limit(void) {
     SabfState *S = sabf_new();
     sabf_set_memory_limit(S, 64 * 1024);
@@ -549,6 +594,7 @@ int main(void) {
     test_template_cache_limit();
     test_command_output_limit();
     test_file_read_limit();
+    test_crypto_memory_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();
     test_permissions();

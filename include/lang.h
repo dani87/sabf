@@ -447,6 +447,7 @@ void  arena_free(SabfState *S);
 size_t arena_size(const ArenaBlock *block);
 void  arena_release(ArenaBlock *block);
 void  memory_charge(SabfState *S, size_t n);
+bool  memory_try_charge(SabfState *S, size_t n);
 void  memory_release(SabfState *S, size_t n);
 // The value stack (GC roots). Inline: every evaluation step uses them.
 static inline void push(SabfState *S, Value v) {
@@ -501,6 +502,10 @@ const char *line_file(const SabfState *S, int line);
 int         builtin_index(const SabfState *S, const char *name);  // in S->builtins, or -1
 void        set_builtin(SabfState *S, const char *name, Value v);  // a built-in global and its snapshot
 void deadline_check(SabfState *S, int line);  // process.c: TimeoutError once a hook is past its time limit
+// process.c: for a long loop in C that can't raise as it goes: past_deadline() says to stop; the loop lets go of what
+// it holds, then calls deadline_stop(), which always raises the TimeoutError
+bool past_deadline(const SabfState *S);
+void deadline_stop(SabfState *S, int line) SABF_NORETURN;
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
 #ifndef SABF_CORE
