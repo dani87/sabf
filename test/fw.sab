@@ -1,5 +1,9 @@
 # fw: building tables and rendering them as nft lists them (nothing touches the kernel here)
 
+# first, while nothing has kept a set element yet: a table whose sets are all empty, one also used by a rule
+e = fw.set("e", type="ipv4_addr")
+print(fw.render([fw.table("n", [e, fw.set("f", type="ipv6_addr", interval=true), fw.chain("c", rules=[fw.drop(src=e)])])]))
+
 admins = fw.set("admins", ["10.0.0.0/8", "192.168.1.5", "192.168.1.6"])
 ports = fw.set("ports", [22, range(8000, 8100)])
 names = fw.set("names", ["eth0", "wg0"])

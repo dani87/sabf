@@ -1,3 +1,19 @@
+table inet n {
+	comment "managed by sabf"
+	set e {
+		type ipv4_addr
+	}
+
+	set f {
+		type ipv6_addr
+		flags interval
+	}
+
+	chain c {
+		ip saddr @e drop
+	}
+}
+
 ipv4_addr true inet_service true ifname
 table inet filter {
 	comment "managed by sabf"

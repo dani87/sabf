@@ -11,13 +11,19 @@
 # SECURITY.md: a fix that applies to sabf's configuration means a sabf patch release within 7 days), when Alpine has a
 # newer patch release of the branch the workflows build on, or when ci.yml and release.yml pin different Alpine
 # images. Only warns (exit 0) when a newer Alpine branch exists. GitHub Actions are kept current by Dependabot.
-import json, re, sys, urllib.request
+#
+# With GH_TOKEN set (fuzz.yml passes the job's token), the call to GitHub's API is made with it: GitHub takes 60
+# calls an hour without one, counted per address, and its hosted runners share addresses.
+import json, os, re, sys, urllib.request
 
 failed = False
 
 
 def fetch(url):
     request = urllib.request.Request(url, headers={"User-Agent": "sabf-check-deps"})
+    token = os.environ.get("GH_TOKEN")
+    if token and url.startswith("https://api.github.com/"):  # for GitHub's API only, and not sent on to a redirect
+        request.add_unredirected_header("Authorization", "Bearer " + token)
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8")
 

@@ -824,8 +824,8 @@ static bool increment(uint8_t *p, int len) {
 static void finish_elems(Ctx *C, int set) {
     Fw *F = C->F;
     FwSet *s = &F->sets[set];
+    if (s->count == 0) return;  // before the pointer: elems may still be NULL, and NULL + 0 is undefined
     Elem *e = F->elems + s->first;
-    if (s->count == 0) return;  // (elems may still be NULL)
     qsort(e, (size_t)s->count, sizeof(Elem), elem_cmp);
     int out = 0;
     for (int i = 0; i < s->count; ++i) {
@@ -894,7 +894,8 @@ static int type_by_name(const char *name) {
 static bool same_set(const Fw *F, int x, int y) {
     const FwSet *a = &F->sets[x], *b = &F->sets[y];
     return a->type == b->type && a->interval == b->interval && a->timeout == b->timeout && a->count == b->count &&
-           memcmp(F->elems + a->first, F->elems + b->first, sizeof(Elem) * (size_t)a->count) == 0;
+           (a->count == 0 ||  // elems may still be NULL
+            memcmp(F->elems + a->first, F->elems + b->first, sizeof(Elem) * (size_t)a->count) == 0);
 }
 
 #define TIMEOUT_MAX (3650.0 * 86400)
@@ -2640,12 +2641,12 @@ static void decrement(uint8_t *p, int len) {
 // The keys of set si as the IR keeps them: sorted, intervals as [a, b]
 static void finish_set(Fw *F, int si) {
     FwSet *s = &F->sets[si];
-    Elem *e = &F->elems[s->first];
     int n = F->nelems - s->first, out = 0;
-    if (n == 0) {  // (elems may still be NULL)
+    if (n == 0) {  // before the pointer: elems may still be NULL, and NULL + 0 is undefined
         s->count = 0;
         return;
     }
+    Elem *e = &F->elems[s->first];
     if (!s->interval) {
         for (int i = 0; i < n; ++i) memcpy(e[i].b, e[i].a, 16);
         qsort(e, (size_t)n, sizeof(Elem), elem_cmp);
@@ -3127,7 +3128,7 @@ static void read_table(Ctx *C, int j) {
     int n = F->nrules - first;
     Rule *tmp = malloc((size_t)(n ? n : 1) * sizeof(Rule));
     if (!tmp) out_of_memory(C);
-    memcpy(tmp, F->rules + first, (size_t)n * sizeof(Rule));
+    if (n) memcpy(tmp, F->rules + first, (size_t)n * sizeof(Rule));  // no rules yet: F->rules may be NULL
     int k = first;
     for (int c = t->first_chain; c < t->first_chain + t->nchains; ++c) {
         F->chains[c].first = k;

@@ -89,7 +89,10 @@ jobs:
             fuzz-out/logs*/*-oom-*
             fuzz-out/logs*/*-leak-*
           retention-days: 14
-      # A newer Mbed TLS 3.6.x or Alpine patch release fails the weekly run (the update policy in SECURITY.md)
+      # A newer Mbed TLS 3.6.x or Alpine patch release fails the weekly run (the update policy in SECURITY.md). The
+      # job's token: GitHub's API takes 60 calls an hour without one, per address, and hosted runners share addresses.
       - name: Check that Mbed TLS and Alpine are current
         if: env.LONG == 'true' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 -I tools/check_deps.py
