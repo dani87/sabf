@@ -1,0 +1,32 @@
+# sabf killed while journal.follow() waits: the journalctl it started ends too, instead of staying until the next
+# entry makes it write to a pipe nobody reads. A stand-in for journalctl, which never writes, shows it anywhere.
+tmp = run("mktemp", "-d").out.strip()
+fs.write(tmp + "/journalctl", "#!/bin/sh\necho $$ > " + tmp + "/new && mv " + tmp + "/new " + tmp + "/pid\nexec sleep 30\n")
+fs.chmod(tmp + "/journalctl", 0o755)
+script = tmp + "/follow.sab"
+fs.write(script, """
+env["PATH"] = __T__ + ":" + env["PATH"]
+for e in journal.follow(): print(e)
+""".replace("__T__", repr(tmp)))
+
+def running(pid):   # not counting one that has ended and that nobody has waited for yet
+    try:
+        return fs.read("/proc/" + pid + "/stat").split(") ")[1][0] != "Z"
+    except OSError:
+        return false
+
+for signal in ["KILL", "TERM"]:
+    sabf = run("sh", "-c", "./sabf \"$0\" >/dev/null 2>&1 & echo $!", script).out.strip()
+    wait_for(lambda: fs.exists(tmp + "/pid"), timeout=20s, interval=0.02, what="journalctl")
+    pid = fs.read(tmp + "/pid").strip()
+    print(signal, running(pid))   # KILL true, TERM true
+    run("sh", "-c", "kill -" + signal + " " + sabf)
+    try:
+        wait_for(lambda: not running(pid), timeout=5s, interval=0.02, what="its end")
+        print("gone")
+    except TimeoutError:
+        print("still there")
+        run("sh", "-c", "kill " + pid)
+    fs.rm(tmp + "/pid")
+run("rm", "-rf", tmp)
+# needs: full
