@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes go into the latest release. Before 1.0.0, only the latest release is supported.
+Security fixes go into the latest release. Only the latest 1.x release is supported.
 
 ## Reporting a vulnerability
 
