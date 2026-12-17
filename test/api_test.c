@@ -516,6 +516,61 @@ static void test_threads(void) {
     pthread_sigmask(SIG_SETMASK, &before, NULL);
 }
 
+// Most modules in four threads at once, each with a state of its own: states share nothing. The results are checked
+// here, and CI's ThreadSanitizer job looks for data they share after all. It runs first: something set up on first
+// use and then kept would only show while no thread has used it yet.
+static void *use_modules(void *result) {
+    char dir[] = "/tmp/sabf_api_threads_XXXXXX", setup[100];
+    if (!mkdtemp(dir)) return NULL;
+    snprintf(setup, sizeof(setup), "path = \"%s/file\"", dir);
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 64 * 1024 * 1024);
+    int rc = sabf_run(S, setup);
+    if (rc == SABF_OK)
+        rc = sabf_run(S,
+            "def check(ok, what):\n"
+            "    if not ok: raise ValueError(what)\n"
+            "for i in range(5):\n"
+            "    data = json.parse(json.text({\"a\": [1, 2.5, nil, true], \"b\": \"\\u00e9\"}))\n"
+            "    check(data[\"a\"][1] == 2.5 and data[\"b\"].upper() == \"\\u00c9\", \"json\")\n"
+            "    check(f\"{1 / 3:.4f} {1e300}\" == \"0.3333 1e+300\", \"floats\")\n"
+            "    check(re.sub(r\"(\\w+)@(\\w+)\", r\"\\2\", \"root@host ok\") == \"host ok\", \"re\")\n"
+            "    t = time.at(2026, 1, 1, 9, zone=\"Asia/Kolkata\")\n"
+            "    check(str(t) == \"2026-01-01T09:00:00+05:30\" and time.now().year > 2000, \"time\")\n"
+            "    check(template.render(\"{% for x in xs %}{{ x }},{% endfor %}\", {\"xs\": [1, 2]}) == \"1,2,\", \"template\")\n"
+            "    check(struct.unpack(\">HI\", struct.pack(\">HI\", 7, 9))[1] == 9, \"struct\")\n"
+            "    check(net.ip(\"10.0.0.1\").is_private, \"net\")\n"
+            "    fs.write(path, \"text\")\n"
+            "    check(fs.read(path) == \"text\" and crypto.hash_file(path) == crypto.sha256(\"text\"), \"fs\")\n"
+            "    key = crypto.age_keygen()\n"
+            "    secret = crypto.encrypt(\"data\", recipients=key[\"recipient\"])\n"
+            "    check(crypto.decrypt(secret, identities=key[\"identity\"]) == b\"data\", \"age\")\n"
+            "    check(crypto.password_verify(\"pw\", crypto.password_hash(\"pw\", cost=4)), \"password\")\n"
+            "    check(len(crypto.uuid4()) == 36, \"uuid4\")\n"
+            "    check(run(\"echo\", \"hi\").out == \"hi\\n\", \"run\")\n"
+            "    check(parallel(lambda n: n * 2, [3, 1, 2]) == [6, 2, 4], \"parallel\")\n"
+            "    try:\n"
+            "        1 // 0\n"
+            "    except ZeroDivisionError as e:\n"
+            "        check(\"zero\" in str(e), \"except\")\n");
+    if (rc != SABF_OK) fprintf(stderr, "%s\n", sabf_error(S));
+    *(bool *)result = rc == SABF_OK;
+    sabf_free(S);
+    char path[100];
+    snprintf(path, sizeof(path), "%s/file", dir);
+    remove(path);
+    rmdir(dir);
+    return NULL;
+}
+
+static void test_modules_in_threads(void) {
+    pthread_t threads[4];
+    bool ok[4] = {false, false, false, false};
+    for (int i = 0; i < 4; ++i) CHECK(pthread_create(&threads[i], NULL, use_modules, &ok[i]) == 0);
+    for (int i = 0; i < 4; ++i) pthread_join(threads[i], NULL);
+    for (int i = 0; i < 4; ++i) CHECK(ok[i]);
+}
+
 #ifndef SABF_CORE
 // HTTPS in two threads at once, against test/http/server.py. Every TLS 1.3 handshake puts keys in Mbed TLS's global
 // PSA key slots, which are only locked when it's built with MBEDTLS_THREADING_C.
@@ -585,6 +640,8 @@ static void test_threaded_https(void) {
 #endif
 
 int main(void) {
+    setenv("TZDIR", "test/zoneinfo", 1);  // as run_tests.sh: Alpine has no zone files of its own
+    test_modules_in_threads();
     test_separate_states();
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();
