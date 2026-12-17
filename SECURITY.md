@@ -75,7 +75,7 @@ The build is reproducible. Release 1.2.3 for x86_64, say, can be built again fro
 ```sh
 git clone --branch v1.2.3 https://github.com/dani87/sabf && cd sabf
 docker run --rm -v "$PWD":/src -w /src \
-  alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c \
+  alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e sh -c \
   'apk add --no-cache build-base && make CFLAGS="-Wall -Werror -std=c99 -O2" LDFLAGS="-static -s" VERSION=1.2.3 sabf'
 sha256sum sabf
 ```

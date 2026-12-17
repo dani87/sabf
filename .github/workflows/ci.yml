@@ -84,7 +84,7 @@ jobs:
   static-musl:
     name: Static binary (Alpine/musl)
     runs-on: ubuntu-latest
-    container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    container: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     steps:
       - name: Install toolchain
         run: apk add --no-cache build-base bash file nftables python3
@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
       - name: Build & test
         env:
-          ALPINE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+          ALPINE: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
         run: |
           test "$(uname -m)" = aarch64
           docker run --rm -v "$PWD":/src -w /src "$ALPINE" sh -euc '
@@ -127,7 +127,7 @@ jobs:
   core:
     name: Core build (MODULES=core, Alpine/musl)
     runs-on: ubuntu-latest
-    container: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    container: alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     steps:
       - name: Install toolchain
         run: apk add --no-cache build-base bash file
