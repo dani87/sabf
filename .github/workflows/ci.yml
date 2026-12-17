@@ -68,6 +68,17 @@ jobs:
       - name: Build & test
         run: make test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer ${{ matrix.extra }}"
 
+  # States share nothing, so a program may use one per thread (docs/embedding.md). Only api_test has threads.
+  threads:
+    name: ThreadSanitizer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build & test the embedding API
+        run: make api_test CC=gcc CFLAGS="-Wall -std=c99 -g -O1 -fsanitize=thread -fno-omit-frame-pointer" && ./api_test
+
   # The Alpine jobs run in the image release.yml builds releases in, pinned by digest; tools/check_deps.py (weekly, in
   # fuzz.yml) says when Alpine has a newer release, and then all four pins change together.
   static-musl:

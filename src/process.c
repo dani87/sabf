@@ -495,8 +495,24 @@ static pid_t spawn(Spawn *sp) {
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &sp->mask);
+#ifdef __SANITIZE_THREAD__
+    // ThreadSanitizer can't follow a child in our address space: there the child is a copy, and what it has to say
+    // (stage and error) comes back through shared memory
+    Spawn *shared = mmap(NULL, sizeof(*shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    pid_t pid = -1;
+    if (shared != MAP_FAILED) {
+        *shared = *sp;
+        pid = clone(child_main, stack + STACK_GUARD + CHILD_STACK, CLONE_VFORK | SIGCHLD, shared);
+    }
+    int saved = errno;
+    if (shared != MAP_FAILED) {
+        *sp = *shared;
+        munmap(shared, sizeof(*shared));
+    }
+#else
     pid_t pid = clone(child_main, stack + STACK_GUARD + CHILD_STACK, CLONE_VM | CLONE_VFORK | SIGCHLD, sp);
     int saved = errno;
+#endif
     pthread_sigmask(SIG_SETMASK, &sp->mask, NULL);
     munmap(stack, STACK_GUARD + CHILD_STACK);
     errno = saved;
