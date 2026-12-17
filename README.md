@@ -59,6 +59,12 @@ Each binary also comes with an SPDX SBOM and a GitHub build attestation, and can
 
 To build from source, run `make` (gcc or clang; for another C99 compiler, `make BUILD_FLAGS= LINK_FLAGS=`) and then `make test`. For embedding, `make MODULES=core` builds a binary a little over half the size (about 630 KB static) without `fw`, `net`'s netlink functions, `systemd`, `journal`, `http` and `serve`; a script that uses one of them gets an `ImportError` saying it isn't in this build. [docs/embedding.md](docs/embedding.md) shows how to run scripts from a C program.
 
+The release binaries have stack canaries, `_FORTIFY_SOURCE`, full RELRO and a random load address (PIE), which Alpine's compiler turns on by default. Not every distribution's does, so if you package sabf, pass your distribution's hardening flags, or these:
+
+```sh
+make CFLAGS="-Wall -std=c99 -O2 -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2 -fPIE" LDFLAGS="-pie -Wl,-z,relro,-z,now"
+```
+
 ---
 
 ## How It’s Built
