@@ -87,6 +87,9 @@ script's own modules, the time zone files and the system's CA certificates. The 
 empty, and commands get an empty environment. `--sandbox` is implied by every `--allow-*` option, so it's only
 needed on its own, or for clarity. It needs Linux 5.6 or later (`openat2()`), and is refused on an older kernel.
 
+Unless `--allow-run` or `--allow-sys=journal` is given, the kernel is also told to refuse to start any program, as a
+[second layer](security.md#running-a-script-you-didnt-write) under the permissions.
+
 ### The --allow options
 
 Each `--allow-*` option grants one kind of access. Without a list it grants all of that kind:

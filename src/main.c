@@ -15,6 +15,9 @@
 
 size_t error_text_length(const SabfState *S);  // internal (api.c): sabf_error()'s length, which counts NUL characters
 
+bool guard_starts_programs(SabfState *S);      // internal (guard.c)
+bool lockdown(void);                           // lockdown.c
+
 #ifndef SABF_VERSION
 #define SABF_VERSION "unknown"
 #endif
@@ -178,6 +181,7 @@ int main(int argc, char **argv) {
         free(code);
         return finish(S, 1);
     }
+    if (!guard_starts_programs(S)) lockdown();  // best effort: guard.c refuses programs either way
     int status = fw_command ? SABF_OK : sabf_set_args(S, argc - i - 1, (const char *const *)argv + i + 1);
     if (status == SABF_OK) status = fw_command ? sabf_run(S, code) : sabf_run_file(S, script);
 

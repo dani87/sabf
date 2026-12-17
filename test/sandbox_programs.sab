@@ -1,0 +1,25 @@
+# In a sandbox that leaves no way to start a program, the kernel refuses to start one too: sabf puts a seccomp filter
+# on itself (src/lockdown.c; api_test.c checks what it blocks). The number of filters on the process shows when.
+tmp = run("mktemp", "-d").out.strip()
+script = fs.join(tmp, "filters.sab")
+fs.write(script, """
+def filters(item):
+    for line in fs.lines("/proc/self/status"):
+        if line.startswith("Seccomp_filters:"): return int(line.split()[1])
+print(filters(0), min(parallel(filters, [1, 2])))
+""")
+def filters(flags):
+    out = run(["./sabf"] + flags + [script]).out.split()
+    return [int(out[0]), int(out[1])]
+before = filters([])   # a container may have put some on already
+def added(flags):
+    now = filters(["--allow-read=/proc"] + flags)
+    print(now[0] - before[0], now[1] - before[1], " ".join(flags))   # the script's, and a parallel() worker's
+added(["--sandbox"])   # 1 1
+added(["--allow-net", "--allow-write=/tmp", "--allow-sys=net,systemd"])   # 1 1
+added(["--dry-run"])   # 1 1
+added(["--allow-run"])   # 0 0: commands would have the filter too
+added(["--allow-run=true"])   # 0 0
+added(["--allow-sys=journal"])   # 0 0: journal.read() runs journalctl
+added(["--allow-sys"])   # 0 0
+run("rm", "-rf", tmp)

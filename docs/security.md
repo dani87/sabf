@@ -107,6 +107,13 @@ NotAllowedError: Not allowed to run "true" with LD_PRELOAD set (see --allow-run)
 - **Limits.** sabf doesn't limit CPU time, processes, open files or disk use: give an untrusted script those limits
   from outside, with `systemd-run -p CPUQuota=50% -p TasksMax=32 -p MemoryMax=256M ...` or `ulimit`.
 
+A script with neither `--allow-run` nor `--allow-sys=journal` has no way to start a program, so `sabf` also has the
+kernel refuse to start any, with a seccomp filter. The filter blocks calls that sabf has no use for and attacks do as
+well, such as `ptrace`, `mount`, `bpf` and `io_uring`. This is a second layer, for a bug in sabf itself: whoever
+got past the permissions through one still couldn't start a shell. They could still use files and the network as the
+user who runs sabf. The filter is there on x86_64 and aarch64, if the kernel and the container allow it; without
+it, the permissions hold as they do otherwise. Programs that [embed](embedding.md) sabf don't get it.
+
 The restrictions hold in everything the script reaches: [`parallel()`](api/run.md#parallel) workers,
 [templates](api/template.md) and imported modules, and the script can't widen them. A module is part of the
 program and needs no `--allow-read`, but in a restricted run it can't lead outside the directory it was found in.
