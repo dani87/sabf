@@ -449,6 +449,13 @@ bool guard_sys_allowed(SabfState *S, const char *item) {
     return false;
 }
 
+// Whether anything the script may do can start a program: run() with --allow-run, or the journal functions, which run
+// journalctl. A built-in that starts another program belongs here too: lockdown() has the kernel refuse it otherwise.
+bool guard_starts_programs(SabfState *S) {
+    const Guard *G = &S->guard;
+    return !G->restricted || G->all[GUARD_RUN] || G->items_len[GUARD_RUN] > 0 || guard_sys_allowed(S, "journal");
+}
+
 // --allow-env=name, or --allow-env without names: whether the script was given the variable it was started with
 bool guard_env_allowed(SabfState *S, const char *name) {
     Guard *G = &S->guard;

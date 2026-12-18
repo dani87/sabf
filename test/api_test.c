@@ -3,7 +3,7 @@
 
 // Tests for the embedding API in include/sabf.h. Built and run by `make test`.
 
-#define _POSIX_C_SOURCE 200809L  // waitpid, sigtimedwait
+#define _GNU_SOURCE  // sigtimedwait, syscall
 
 #include <errno.h>
 #include <fcntl.h>
@@ -15,8 +15,10 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "sabf.h"
@@ -516,6 +518,47 @@ static void test_threads(void) {
     pthread_sigmask(SIG_SETMASK, &before, NULL);
 }
 
+// The filter main.c puts on a sandboxed script that can't start programs (src/lockdown.c), in a child since it can't
+// be taken off again. Each call is one that fails with another error, or not at all, without the filter.
+bool lockdown(void);
+
+static bool refused(long result, int err) {
+    return result == -1 && errno == err;
+}
+
+static void test_lockdown(void) {
+#if defined(__x86_64__) || defined(__aarch64__)
+    pid_t pid = fork();
+    if (pid == 0) {
+        failures = 0;
+        CHECK(lockdown());
+        // false, so that a program that does start fails the test with its exit status
+        char *const args[] = {"false", NULL}, *const none[] = {NULL};
+        CHECK(refused(execve("/bin/false", args, none), EPERM));
+        CHECK(refused(syscall(SYS_execveat, AT_FDCWD, "/bin/false", args, none, 0), EPERM));
+        CHECK(refused(syscall(SYS_unshare, 0L), EPERM));
+        CHECK(refused(syscall(SYS_clone, 0x10000000L | SIGCHLD, 0L, 0L, 0L, 0L), EPERM));  // CLONE_NEWUSER
+#ifdef SYS_clone3
+        CHECK(refused(syscall(SYS_clone3, NULL, 0L), ENOSYS));
+#endif
+        CHECK(refused(ioctl(-1, TIOCSTI, "x"), EPERM));
+#ifdef __x86_64__
+        CHECK(refused(syscall(0x40000000L | SYS_getpid), EPERM));  // the x32 numbers
+#endif
+        // What a sandboxed script needs still works: files, sockets, parallel()
+        int fd = open("/dev/null", O_RDWR | O_CLOEXEC), status = -1;
+        CHECK(fd >= 0 && write(fd, "x", 1) == 1);
+        CHECK(socket(AF_INET, SOCK_STREAM, 0) >= 0);
+        pid_t child = fork();
+        if (child == 0) _exit(refused(execve("/bin/false", args, none), EPERM) ? 7 : 1);  // and children have it too
+        CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 7);
+        _exit(failures ? 1 : 0);
+    }
+    int status = -1;
+    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+#endif
+}
+
 // Most modules in four threads at once, each with a state of its own: states share nothing. The results are checked
 // here, and CI's ThreadSanitizer job looks for data they share after all. It runs first: something set up on first
 // use and then kept would only show while no thread has used it yet.
@@ -642,6 +685,7 @@ static void test_threaded_https(void) {
 int main(void) {
     setenv("TZDIR", "test/zoneinfo", 1);  // as run_tests.sh: Alpine has no zone files of its own
     test_modules_in_threads();
+    test_lockdown();
     test_separate_states();
     test_globals_persist_and_errors_recover();
     test_syntax_error_runs_nothing();

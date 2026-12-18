@@ -30,6 +30,8 @@ commit-confirmed changes.
 
 ## What it doesn't promise
 
+- The seccomp filter that keeps a sandboxed script without `--allow-run` and `--allow-sys=journal` from starting
+  programs is a second layer, not a promise: a kernel or container can refuse it, and sabf then runs without it.
 - A command allowed with `--allow-run` can do anything it can do on its own. It's allowed by its path: whoever can
   write along that path (a parent directory) decides which program runs there. With a list of commands, the script
   can't set the loader's variables (`LD_*`, `GCONV_PATH`) for it, other than the values sabf was started with for

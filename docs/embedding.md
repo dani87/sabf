@@ -297,7 +297,8 @@ the run they should hold for. The program can widen them again between runs; a s
 `int sabf_restrict(SabfState *S)` turns the default around, as [`--sandbox`](cli.md#--sandbox) does: from then on
 the scripts may do only what [`sabf_allow()`](#sabf_allow) grants, anything else raises a `NotAllowedError`, and
 `env` holds only the variables that are allowed. It returns `SABF_OK`, or `SABF_ERROR` on a kernel older
-than Linux 5.6, which lacks the `openat2()` it needs.
+than Linux 5.6, which lacks the `openat2()` it needs. The seccomp filter that the `sabf` command adds isn't part of
+it: a filter holds for the whole process and can't be taken off again, so that is the program's to decide.
 
 ### sabf_allow
 

@@ -1,0 +1,7 @@
+1 1 --sandbox
+1 1 --allow-net --allow-write=/tmp --allow-sys=net,systemd
+1 1 --dry-run
+0 0 --allow-run
+0 0 --allow-run=true
+0 0 --allow-sys=journal
+0 0 --allow-sys

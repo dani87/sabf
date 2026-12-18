@@ -26,7 +26,7 @@ endif
 # LINK_FLAGS can drop the unused ones, and LTO, which inlines the small helpers across files. dtoa is hot but small
 # enough at -Os: still 3x snprintf's speed, for half the size -O2 gives it (4 KB instead of 8).
 COLD = main api lexer parser resolve process guard args fw nflog conntrack netinfo netcfg confirm dbus systemd net \
-       window http parallel journal diff module dtoa crypto age
+       window http parallel journal diff module dtoa crypto age lockdown
 COLD_FLAGS = -Os
 BUILD_FLAGS = -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -flto=auto
 LINK_FLAGS = -Wl,--gc-sections
@@ -48,10 +48,11 @@ TLS_CPPFLAGS = -isystem $(TLS_DIR)/include -DMBEDTLS_CONFIG_FILE='"sabf_mbedtls_
 build/mbedtls/md5.o: TLS_CPPFLAGS += -DMBEDTLS_MD5_C
 build/mbedtls/sha1.o: TLS_CPPFLAGS += -DMBEDTLS_SHA1_C
 
-sabf: build/main.o $(LIB_OBJ) $(TLS_OBJ)
+# lockdown.c is the command's, not the library's; api_test tests it
+sabf: build/main.o build/lockdown.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
-api_test: build/api_test.o $(LIB_OBJ) $(TLS_OBJ)
+api_test: build/api_test.o build/lockdown.o $(LIB_OBJ) $(TLS_OBJ)
 	$(CC) $(CFLAGS) $(BUILD_FLAGS) $(LINK_FLAGS) -pthread -o $@ $^ $(LDFLAGS) $(LDLIBS)
 
 # libsabf.a, for embedding (docs/embedding.md): the library's objects and Mbed TLS's linked into one object with
