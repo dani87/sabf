@@ -393,7 +393,7 @@ typedef struct {
     const char *program;       // a full path to execve, or NULL to search `path` for argv[0]
     const char *path;          // PATH from the child's environment, or NULL
     char      **argv, **envp;
-    pid_t       parent;        // a parallel() worker's pid (0 otherwise), so the command is killed if the worker is
+    pid_t       parent;        // our pid if the command is to be killed when we die (a worker's, a reader), else 0
     sigset_t    mask;          // our signal mask before spawn() blocked everything
     sigset_t    unblock;       // and those of them the child unblocks (catch_signals())
     int         stage, error;  // set by the child if it fails before exec: STAGE_* and errno
@@ -549,7 +549,9 @@ static Value started_env_block(SabfState *S, int *count) {
 // Starts program (a full path, found by the caller) for a built-in that reads its output itself (journal.c's
 // journalctl), without run()'s permission check, audit record or dry run: stdin from /dev/null, stdout and
 // stderr to pipes (*out and *err, close-on-exec, the caller's to close), env's variables (in a restricted run
-// started_env_block()'s), in its own process group. Returns its pid, or -1 with errno set (from fork, or from exec in the child).
+// started_env_block()'s), in its own process group. It's killed when we die, however that happens: it may have
+// nothing to write for hours, and only then would it notice. Returns its pid, or -1 with errno set (from fork, or
+// from exec in the child).
 int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *err, int line) {
     int base = S->sp, nenv;
     push(S, S->guard.restricted ? started_env_block(S, &nenv) : env_block(S, make_nil(), &nenv, line));
@@ -562,7 +564,10 @@ int spawn_reader(SabfState *S, const char *program, char **argv, int *out, int *
     int o[2] = {-1, -1}, r[2] = {-1, -1};
     pid_t pid = -1;
     Spawn sp = {.S = S, .in = -1, .out = -1, .err = -1, .program = program, .argv = argv, .envp = envp,
-                .parent = S->worker ? getpid() : 0};
+                .parent = getpid()};
+    // The kernel sends that signal when the thread that started it ends, so an embedding program's other threads, whose
+    // state may go on in another one, do without
+    if (syscall(SYS_gettid) != sp.parent) sp.parent = 0;
     if (make_pipe(o) && make_pipe(r)) {
         fflush(stdout);
         fflush(stderr);
