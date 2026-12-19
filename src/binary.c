@@ -5,7 +5,7 @@
 // bytes.fromhex(), bytes.frombase64() (and the base64 encoder that b.base64() and crypto.token() use), and the
 // struct namespace (pack, unpack, unpack_from, iter_unpack, calcsize) with Python's format codes. One difference:
 // a struct format must start with its byte order (@ = < > !), since Python's default, native order with C
-// alignment, surprises anyone reading network data. unpack gives a list (there are no tuples), and a 'Q' value
+// alignment, surprises anyone reading network data. unpack gives a list (built-ins return lists, not tuples), and a 'Q' value
 // past the largest int is an OverflowError.
 
 #include <float.h>

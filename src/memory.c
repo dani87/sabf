@@ -310,7 +310,7 @@ static void mark_obj(SabfState *S, Obj *obj) {
     if (!obj || obj->marked) return;
     obj->marked = true;
     // only these reference other objects
-    if (obj->type != VAL_LIST && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
+    if (obj->type != VAL_LIST && obj->type != VAL_TUPLE && obj->type != VAL_ENV && obj->type != VAL_FUNCTION &&
         obj->type != VAL_KIND && obj->type != VAL_ERROR && obj->type != VAL_NAMESPACE &&
         obj->type != VAL_DICT && obj->type != VAL_PATTERN && obj->type != VAL_MATCH &&
         obj->type != VAL_FILE && obj->type != VAL_WINDOW && obj->type != VAL_STREAM && obj->type != VAL_NATIVE &&
@@ -338,7 +338,8 @@ static void free_obj(SabfState *S, Obj *obj) {
         case VAL_BYTES:
             sabf_realloc(S, obj, sizeof(ObjString) + ((ObjString *)obj)->len + 1, 0);
             break;
-        case VAL_LIST: {
+        case VAL_LIST:
+        case VAL_TUPLE: {
             ObjList *lst = (ObjList *)obj;
             sabf_realloc(S, lst->items, sizeof(Value) * lst->capacity, 0);
             sabf_realloc(S, obj, sizeof(ObjList), 0);
@@ -428,7 +429,7 @@ void sabf_collect(SabfState *S) {
 
     while (S->gray_count > 0) {
         Obj *obj = S->gray[--S->gray_count];
-        if (obj->type == VAL_LIST) {
+        if (obj->type == VAL_LIST || obj->type == VAL_TUPLE) {
             ObjList *lst = (ObjList *)obj;
             for (int i = 0; i < lst->count; ++i) mark_value(S, lst->items[i]);
         } else if (obj->type == VAL_ENV) {

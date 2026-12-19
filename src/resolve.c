@@ -250,6 +250,7 @@ static void resolve_expr(SabfState *S, Scope *scope, Expr *e) {
             resolve_name(S, scope, e);
             break;
         case EXPR_LIST:
+        case EXPR_TUPLE:
             for (int i = 0; i < e->as.list.count; ++i) resolve_expr(S, scope, e->as.list.items[i]);
             break;
         case EXPR_FSTRING:

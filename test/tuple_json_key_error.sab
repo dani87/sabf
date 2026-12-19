@@ -1,0 +1,2 @@
+# JSON object keys are strings: a tuple key is an error
+print(json.text({(1, 2): 3}))  # TypeError: json.text() dict keys must be strings or ints, not tuple

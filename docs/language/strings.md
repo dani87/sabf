@@ -130,7 +130,7 @@ true true
 a+b+c **x** 00042 abcabc
 ```
 
-`startswith()` and `endswith()` take a list of choices, where Python takes a tuple.
+`startswith()` and `endswith()` take a tuple of choices, as in Python, or a list.
 [String and bytes methods](../api/strings.md) lists every method.
 
 ## Bytes

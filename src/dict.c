@@ -96,6 +96,20 @@ static bool float_as_int(double f, int64_t *out) {
     return true;
 }
 
+static uint32_t key_hash(SabfState *S, Value key);
+
+// A tuple's items' hashes folded together in order, kept in its header as a string's is: a tuple that can be a key
+// holds only values that never change. Nesting counts towards EVAL_DEPTH_MAX, which also bounds keys_equal.
+static uint32_t tuple_hash(SabfState *S, ObjList *t) {
+    if (t->obj.hash) return t->obj.hash;
+    if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, S->line, "Maximum recursion depth exceeded");
+    uint64_t h = S->hash_seed[1] ^ (uint64_t)t->count;
+    for (int i = 0; i < t->count; ++i) h = mix64(h ^ key_hash(S, t->items[i])) + 0x9e3779b97f4a7c15ULL;
+    S->depth--;
+    uint32_t r = (uint32_t)mix64(h);
+    return t->obj.hash = r ? r : 1;
+}
+
 static uint32_t key_hash(SabfState *S, Value key) {
     int64_t i;
     switch (key.type) {
@@ -120,7 +134,9 @@ static uint32_t key_hash(SabfState *S, Value key) {
         case VAL_IP:
         case VAL_NET:
             return (uint32_t)mix64(addr_hash_bits(key) ^ S->hash_seed[1]);
-        default:  // VAL_NIL
+        case VAL_TUPLE:
+            return tuple_hash(S, AS_LIST(key));
+        default:  // VAL_NIL, or a value check_key refuses
             return 0x6e696c;
     }
 }
@@ -140,19 +156,50 @@ static bool keys_equal(Value a, Value b) {
     if (a.type != b.type) return false;  // also rejects removed entries (VAL_UNDEF)
     if (a.type == VAL_NIL) return true;
     if (a.type == VAL_IP || a.type == VAL_NET) return addr_equal(a, b);
+    if (a.type == VAL_TUPLE) {  // as deep as key_hash went for both, so the recursion is bounded
+        ObjList *x = AS_LIST(a), *y = AS_LIST(b);
+        if (x == y) return true;
+        if (x->count != y->count || (x->obj.hash && y->obj.hash && x->obj.hash != y->obj.hash)) return false;
+        for (int i = 0; i < x->count; ++i)
+            if (!keys_equal(x->items[i], y->items[i])) return false;
+        return true;
+    }
+    if (a.type != VAL_STRING && a.type != VAL_BYTES) return a.as.obj == b.as.obj;  // never stored: check_key refuses it
     ObjString *x = AS_STRING(a), *y = AS_STRING(b);
     return x == y || (x->len == y->len && bytes_equal(x->chars, y->chars, x->len));
 }
 
-void check_key(SabfState *S, Value key, int line) {
+static bool simple_key(Value key) {
     switch (key.type) {
         case VAL_INT: case VAL_FLOAT: case VAL_BOOL: case VAL_NIL: case VAL_STRING: case VAL_BYTES:
         case VAL_IP: case VAL_NET:
-            return;
+            return true;
         default:
-            sabf_raise(S, ERR_TYPE, line, "A %s can't be a dict key (use a string, number, bool, nil or IP address)",
-                       value_type_to_string(key.type));
+            return false;
     }
+}
+
+// A tuple is a key when all its items are: (ip, port) is, ([1], 2) isn't, as in Python
+static void check_tuple_key(SabfState *S, ObjList *t, int line) {
+    if (++S->depth > EVAL_DEPTH_MAX) sabf_raise(S, ERR_RECURSION, line, "Maximum recursion depth exceeded");
+    for (int i = 0; i < t->count; ++i) {
+        Value item = t->items[i];
+        if (item.type == VAL_TUPLE) check_tuple_key(S, AS_LIST(item), line);
+        else if (!simple_key(item))
+            sabf_raise(S, ERR_TYPE, line, "A tuple holding a %s can't be a dict key", value_type_to_string(item.type));
+    }
+    S->depth--;
+}
+
+void check_key(SabfState *S, Value key, int line) {
+    if (simple_key(key)) return;
+    if (key.type == VAL_TUPLE) {
+        check_tuple_key(S, AS_LIST(key), line);
+        return;
+    }
+    sabf_raise(S, ERR_TYPE, line,
+               "A %s can't be a dict key (use a string, number, bool, nil, IP address or tuple of those)",
+               value_type_to_string(key.type));
 }
 
 size_t dict_alloc_size(int capacity) {

@@ -16,7 +16,7 @@ true false true
 modules.greet test/modules/greet.sab
 module 'modules.greet' has no attribute 'missing'
 module 'modules.greet' has no attribute 'len'
-A module can't be a dict key (use a string, number, bool, nil or IP address)
+A module can't be a dict key (use a string, number, bool, nil, IP address or tuple of those)
 json.text() can't encode a value of type module
 from greet 28 test/modules/greet.sab
 55 nil

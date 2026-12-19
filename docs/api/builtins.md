@@ -192,11 +192,27 @@ print(list("abc"), list(range(3)), list({"a": 1, "b": 2}), list(b"AB"))
 ["a", "b", "c"] [0, 1, 2] ["a", "b"] [65, 66]
 ```
 
+### tuple
+
+`tuple(iterable)`
+
+A new tuple of the items of a list, string, bytes, range, dict (its keys), or anything else a `for` loop accepts.
+`tuple()` with no argument is `()`, and a tuple comes back as it is: it can't change, so a copy would be the same.
+[Values](../language/values.md#tuples) describes tuples.
+
+```sabf
+print(tuple([1, 2]), tuple("ab"), tuple(), tuple(range(3)))
+```
+
+```output
+(1, 2) ("a", "b") () (0, 1, 2)
+```
+
 ### dict
 
 `dict(items)`
 
-A new dict from another dict, or from a list of `[key, value]` lists. `dict()` with no argument is `{}`. Keyword
+A new dict from another dict, or from a list of `[key, value]` lists or `(key, value)` tuples. `dict()` with no argument is `{}`. Keyword
 arguments (`dict(a=1)`) aren't supported: write `{"a": 1}`.
 
 ```sabf
@@ -210,7 +226,7 @@ print(dict(zip(["x", "y"], [1, 2])))
 {"x": 1, "y": 2}
 ```
 
-An item that isn't a list is a TypeError, and one that isn't two long is a ValueError.
+An item that isn't a list or a tuple is a TypeError, and one that isn't two long is a ValueError.
 
 ### bytes
 

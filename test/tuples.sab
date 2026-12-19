@@ -1,0 +1,66 @@
+# Tuples: fixed sequences that can be dict keys
+t = (3, 1, 2)
+print(len(t), t[0], t[-1])        # 3 3 2
+print(t[1:], t[::-1])             # (1, 2) (2, 1, 3)
+print(t + (4,), (0,) * 3)         # (3, 1, 2, 4) (0, 0, 0)
+print(2 * (1, 2))                 # (1, 2, 1, 2)
+print(2 in t, 9 in t)             # true false
+print(t.count(1), t.index(2))     # 1 2
+print((1, 2, 1).count(1))         # 2
+print(sorted(t), list(t))         # [1, 2, 3] [3, 1, 2]
+print(min(t), max(t), sum(t))     # 1 3 6
+print(list(reversed(t)))          # [2, 1, 3]
+print(bool(()), bool((0,)))       # false true
+for i, x in enumerate(("a", "b")):
+    print(i, x)                   # 0 a / 1 b
+print(list(zip((1, 2), ("x", "y"))))   # [[1, "x"], [2, "y"]]  (built-ins still give lists)
+print(tuple((1, 2)) == (1, 2))    # true
+
+# Equality and order follow Python: a tuple never equals a list
+print((1, 2) == (1, 2), (1, 2) == [1, 2], (1, 2) != [1, 2])   # true false true
+print((1, 2) < (1, 3), (1, 2) < (1, 2, 0), (2,) > (1, 9))    # true true true
+print((1, 2.0) == (1.0, 2))       # true
+print(sorted([(2, "b"), (1, "z"), (2, "a")]))   # [(1, "z"), (2, "a"), (2, "b")]
+
+# Dict keys: equal tuples are the same key, whatever the number types
+d = {(1,): "int"}
+d[(1.0,)] = "float"
+d[(true,)] = "bool"
+print(d)                          # {(1,): "bool"}
+flows = {}
+for f in [("10.0.0.1", 443), ("10.0.0.2", 22), ("10.0.0.1", 443)]:
+    flows[f] = flows.get(f, 0) + 1
+print(flows)                      # {("10.0.0.1", 443): 2, ("10.0.0.2", 22): 1}
+print(("10.0.0.2", 22) in flows)  # true
+print({((1, 2), "x"): 1})         # {((1, 2), "x"): 1}
+print({(net.ip("10.0.0.1"), 80): 1})   # {(10.0.0.1, 80): 1}
+print(dict([("a", 1), ("b", 2)])) # {"a": 1, "b": 2}
+e = {}
+e.update([("k", (1, 2))])
+print(e)                          # {"k": (1, 2)}
+
+# A tuple holds mutable things, and shows them changing
+l = [1]
+t = (l, 2)
+l.append(3)
+print(t)                          # ([1, 3], 2)
+l.append(t)
+print(t)                          # ([1, 3, (...)], 2)
+
+# Unpacking
+a, (b, c) = 1, (2, 3)
+print(a, b, c)                    # 1 2 3
+for x, y in ((1, 2), (3, 4)):
+    print(x * y)                  # 2 / 12
+
+# Strings and JSON
+print(str((1, "a")), repr(("a",)))   # (1, "a") ("a",)
+print(f"{(1, 2)!r:>10}")          #     (1, 2)
+print(", ".join(("a", "b")))      # a, b
+print("abc".startswith(("x", "a")), "abc".endswith(("b", "y")))   # true false
+print(json.text((1, [2, (3,)])))  # [1, [2, [3]]]
+print(json.text({"k": (1, 2)}))   # {"k": [1, 2]}
+print(type(()), type(json.parse("[1]")))   # tuple list
+
+# Tuples come back from parallel() as tuples
+print(parallel(lambda n: (n, n * 2), [1, 2]))   # [(1, 2), (2, 4)]

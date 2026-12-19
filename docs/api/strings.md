@@ -207,8 +207,8 @@ a/b/c a/b-c listen 8080
 
 `s.startswith(prefix[, start[, end]])`
 
-`true` if the string starts with `prefix`. `prefix` can be a list of strings, and then any of them will do (Python
-takes a tuple here). With `start` and `end`, only that slice of the string is checked.
+`true` if the string starts with `prefix`. `prefix` can be a tuple or a list of strings, and then any of them will
+do. With `start` and `end`, only that slice of the string is checked.
 
 ```sabf
 print("web1".startswith("web"), "db1".startswith(["web", "db"]), "web1".startswith("eb", 1))

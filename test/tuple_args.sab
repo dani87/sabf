@@ -1,0 +1,17 @@
+# Tuples go wherever a built-in takes a list of things
+print(run("echo", ("a", "b"), "c").out.strip())   # a b c
+print(run(("printf", "%s-", "x")).out)    # x-
+print("abc".startswith(("x", "a")))       # true
+print(", ".join(("x", "y")))              # x, y
+
+specs = (
+    args.option("env", choices=("dev", "prod"), default="dev"),
+    args.option("tag", many=true, default=("a",)),
+)
+a = args.parse("Tuples.", specs, argv=("--env", "prod"))
+print(a.env, a.tag)                       # prod ["a"]: many= values are always a list
+
+tmp = run("mktemp", "-d").out.strip()
+p = fs.join(tmp, "app.conf")
+print(fs.update(p, "port=80\n", validate=("grep", "-q", "^port=", "{}")))   # true
+run("rm", "-r", tmp)

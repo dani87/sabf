@@ -414,7 +414,7 @@ static void enter(Encoder *E, Value container) {
     for (int i = E->base; i < E->S->sp; ++i)
         if (E->S->stack[i].type == container.type && E->S->stack[i].as.obj == container.as.obj)
             sabf_raise(E->S, ERR_VALUE, E->line, "%s() can't encode a %s that contains itself", E->fname,
-                       container.type == VAL_LIST ? "list" : "dict");
+                       value_type_to_string(container.type));
     if (E->depth >= JSON_DEPTH_MAX)
         sabf_raise(E->S, ERR_VALUE, E->line, "%s(): value nested more than %d levels deep", E->fname, JSON_DEPTH_MAX);
     push(E->S, container);
@@ -508,7 +508,8 @@ static void encode(Encoder *E, Value v) {
         put(E, buf);
         return;
     case VAL_STRING: put_string(E, AS_STRING(v)->chars, AS_STRING(v)->len); return;
-    case VAL_LIST: {
+    case VAL_LIST:
+    case VAL_TUPLE: {  // a tuple is an array too, as in Python
         ObjList *lst = AS_LIST(v);
         if (lst->count == 0) {
             put(E, "[]");

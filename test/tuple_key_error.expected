@@ -1,0 +1,3 @@
+[stderr]
+TypeError: A tuple holding a list can't be a dict key on line 2
+[exit 1]

@@ -1,0 +1,2 @@
+# A tuple and a list do not add up, as in Python
+print((1,) + [2])  # TypeError: Unsupported '+' between types tuple and list

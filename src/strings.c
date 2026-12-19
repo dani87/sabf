@@ -354,7 +354,7 @@ static Value m_rsplit(Call *c) { return split(c, true); }
 static Value m_join(Call *c) {
     SabfState *S = c->S;
     Value items = c->args[0];
-    if (items.type != VAL_LIST) items = iterable_to_list(S, items, c->line);
+    if (!IS_SEQ(items)) items = iterable_to_list(S, items, c->line);
     push(S, items);
     ObjList *lst = AS_LIST(items);
     size_t len = 0, length = 0;
@@ -469,24 +469,24 @@ static bool has_affix(const Call *c, const ObjString *affix, size_t from, size_t
     return memcmp(c->s->chars + (suffix ? to - affix->len : from), affix->chars, affix->len) == 0;
 }
 
-// startswith(x) / endswith(x), where x is a string or a list of them; optional start and end.
+// startswith(x) / endswith(x), where x is a string or a list or tuple of them; optional start and end.
 static Value affix_check(Call *c, bool suffix) {
     size_t from, to;
     Value arg = c->args[0];
     bool found = false;
     bool ok = range_args(c, 1, &from, &to);
-    if (arg.type == VAL_LIST) {
+    if (IS_SEQ(arg)) {
         ObjList *lst = AS_LIST(arg);
         for (int i = 0; i < lst->count; ++i) {
             if (lst->items[i].type != c->self.type)
-                sabf_raise(c->S, ERR_TYPE, c->line, "%s() needs %s %s or a list of them, but item %d is %s %s",
+                sabf_raise(c->S, ERR_TYPE, c->line, "%s() needs %s %s or a list or tuple of them, but item %d is %s %s",
                            c->name, article(c->self), type_name(c->self), i, article(lst->items[i]),
                            type_name(lst->items[i]));
             if (ok && has_affix(c, AS_STRING(lst->items[i]), from, to, suffix)) found = true;
         }
     } else {
         if (arg.type != c->self.type)
-            sabf_raise(c->S, ERR_TYPE, c->line, "%s() needs %s %s or a list of them, not %s", c->name,
+            sabf_raise(c->S, ERR_TYPE, c->line, "%s() needs %s %s or a list or tuple of them, not %s", c->name,
                        article(c->self), type_name(c->self), type_name(arg));
         found = ok && has_affix(c, AS_STRING(arg), from, to, suffix);
     }

@@ -991,7 +991,7 @@ Value net_sockets(SabfState *S, int argc, Value *args, int line) {
     else if (v.type != VAL_NIL)
         sabf_raise(S, ERR_TYPE, line, "net.sockets(): proto takes \"tcp\" or \"udp\", not %s", value_type_to_string(v.type));
     v = kw[K_STATE];
-    if (v.type == VAL_LIST) {
+    if (IS_SEQ(v)) {
         ObjList *l = AS_LIST(v);
         for (int i = 0; i < l->count; ++i) o.states |= state_bits(S, l->items[i], line);
     } else if (v.type != VAL_NIL) {
