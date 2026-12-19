@@ -697,7 +697,7 @@ static uint64_t parse_number(Ctx *C, const char *field, int type, int len, Value
 
 // Bits for "any" and "mask": a name, a number or a list of them
 static uint64_t parse_bits(Ctx *C, const char *field, int type, int len, Value v) {
-    if (v.type != VAL_LIST) return parse_number(C, field, type, len, v);
+    if (!IS_SEQ(v)) return parse_number(C, field, type, len, v);
     ObjList *l = AS_LIST(v);
     if (l->count == 0) fail(C, ERR_VALUE, "%s: empty list", field);
     uint64_t bits = 0;
@@ -922,7 +922,7 @@ static int named_set(Ctx *C, Value d) {
              name->chars);
     int type = type_by_name(AS_STRING(tv)->chars);
     if (iv.type != VAL_BOOL) fail(C, ERR_TYPE, "set %s: interval must be true or false", name->chars);
-    if (ev.type != VAL_LIST) fail(C, ERR_TYPE, "set %s: elements must be a list", name->chars);
+    if (!IS_SEQ(ev)) fail(C, ERR_TYPE, "set %s: elements must be a list", name->chars);
     if (iv.as.i && types[type].host)
         fail(C, ERR_VALUE, "set %s: a set of %s can't be an interval set", name->chars, types[type].what);
     char field[NAME_MAX_ + 8];
@@ -1057,10 +1057,10 @@ static void compile_match(Ctx *C, Value d, int fi, const char *selector) {
             put_int(st.a, len, t->host, parse_bits(C, f->name, f->type, len, v));
             put_int(st.b, len, t->host, parse_bits(C, f->name, f->type, len, mask));
         }
-    } else if (v.type == VAL_LIST || v.type == VAL_DICT) {
+    } else if (IS_SEQ(v) || v.type == VAL_DICT) {
         if (which > 1) fail(C, ERR_VALUE, "%s: a list or set can only be compared with eq or ne", f->name);
         st.form = F_SET;
-        if (v.type == VAL_LIST) {
+        if (IS_SEQ(v)) {
             if (AS_LIST(v)->count == 0) fail(C, ERR_VALUE, "%s: empty list", f->name);
             st.set = new_set(C, f->name, f->type, len, v, -1);
             C->F->sets[st.set].rule = C->F->nrules;
@@ -1388,7 +1388,7 @@ static void compile_rule(Ctx *C, Value rule) {
     static const char *const keys[] = {"exprs", "comment", NULL};
     check_keys(C, rule, "a rule", keys);
     Value exprs = member(rule, "exprs"), comment = member(rule, "comment");
-    if (exprs.type != VAL_LIST) fail(C, ERR_TYPE, "a rule's exprs must be a list");
+    if (!IS_SEQ(exprs)) fail(C, ERR_TYPE, "a rule's exprs must be a list");
     Fw *F = C->F;
     GROW(C, F->rules, F->nrules, F->crules);
     int r = F->nrules;
@@ -1440,7 +1440,7 @@ static void chain_head(Ctx *C, Value d, Chain *ch) {
     ch->hook = ch->policy = -1;
     Value hook = member(d, "hook"), type = member(d, "type"), prio = member(d, "priority"), policy = member(d, "policy");
     Value rules = member(d, "rules");
-    if (rules.type != VAL_UNDEF && rules.type != VAL_NIL && rules.type != VAL_LIST)
+    if (rules.type != VAL_UNDEF && rules.type != VAL_NIL && !IS_SEQ(rules))
         fail(C, ERR_TYPE, "chain %s: rules must be a list", name->chars);
     if (hook.type == VAL_UNDEF || hook.type == VAL_NIL) {
         if (has(d, "type") || has(d, "priority") || has(d, "policy"))
@@ -1485,7 +1485,7 @@ static void compile_chain_rules(Ctx *C, int ci, Value d) {
     C->chain_len = F->chains[ci].name_len;
     F->chains[ci].first = F->nrules;
     Value rules = member(d, "rules");
-    if (rules.type == VAL_LIST) {
+    if (IS_SEQ(rules)) {
         ObjList *l = AS_LIST(rules);
         for (int i = 0; i < l->count; ++i) {
             C->rule = i + 1;
@@ -1519,7 +1519,7 @@ static void compile_table(Ctx *C, Value d) {
         if (F->tables[i].family == family && F->tables[i].name_len == name->len &&
             memcmp(F->tables[i].name, name->chars, name->len) == 0)
             fail(C, ERR_VALUE, "table %s %s is given twice", family_name(family), name->chars);
-    if ((chains.type != VAL_LIST && chains.type != VAL_UNDEF) || (sets.type != VAL_LIST && sets.type != VAL_UNDEF))
+    if ((!IS_SEQ(chains) && chains.type != VAL_UNDEF) || (!IS_SEQ(sets) && sets.type != VAL_UNDEF))
         fail(C, ERR_TYPE, "table %s: chains and sets must be lists", name->chars);
     GROW(C, F->tables, F->ntables, F->ctables);
     int ti = F->ntables++;
@@ -1535,13 +1535,13 @@ static void compile_table(Ctx *C, Value d) {
     t->first_chain = F->nchains;
     C->table = ti;
     C->family = family;
-    if (sets.type == VAL_LIST)
+    if (IS_SEQ(sets))
         for (int i = 0; i < AS_LIST(sets)->count; ++i) {
             Value s = AS_LIST(sets)->items[i];
             if (s.type != VAL_DICT || !has(s, "set")) fail(C, ERR_TYPE, "expected a set (from fw.set())");
             named_set(C, s);
         }
-    int nchains = chains.type == VAL_LIST ? AS_LIST(chains)->count : 0;
+    int nchains = IS_SEQ(chains) ? AS_LIST(chains)->count : 0;
     for (int i = 0; i < nchains; ++i) {
         Chain ch;
         chain_head(C, AS_LIST(chains)->items[i], &ch);
@@ -1580,7 +1580,7 @@ static void compile_tables(Ctx *C, Value v) {
         compile_table(C, v);
         return;
     }
-    if (v.type != VAL_LIST) fail(C, ERR_TYPE, "expected a table or a list of tables, not %s", value_type_to_string(v.type));
+    if (!IS_SEQ(v)) fail(C, ERR_TYPE, "expected a table or a list of tables, not %s", value_type_to_string(v.type));
     for (int i = 0; i < AS_LIST(v)->count; ++i) compile_table(C, AS_LIST(v)->items[i]);
 }
 
@@ -3259,7 +3259,7 @@ static bool glob(const char *p, const char *s) {
 }
 
 static bool kept(Value keep, const Live *l) {
-    if (keep.type != VAL_LIST) return false;
+    if (!IS_SEQ(keep)) return false;
     char full[300];
     snprintf(full, sizeof(full), "%s %s", family_name(l->family), l->name);
     for (int i = 0; i < AS_LIST(keep)->count; ++i) {
@@ -3282,7 +3282,7 @@ static void parse_opts(Ctx *C, Value mode, Value keep, Value takeover, Opts *o) 
         fail(C, ERR_VALUE, "mode must be \"tables\" or \"ruleset\"");
     if (keep.type != VAL_NIL) {
         if (!o->ruleset) fail(C, ERR_VALUE, "keep= goes with mode=\"ruleset\"");
-        if (keep.type != VAL_LIST) fail(C, ERR_TYPE, "keep must be a list of patterns (\"ip nat\", \"docker*\")");
+        if (!IS_SEQ(keep)) fail(C, ERR_TYPE, "keep must be a list of patterns (\"ip nat\", \"docker*\")");
         for (int i = 0; i < AS_LIST(keep)->count; ++i)
             if (AS_LIST(keep)->items[i].type != VAL_STRING) fail(C, ERR_TYPE, "keep must be a list of strings");
     }
@@ -3972,7 +3972,8 @@ static int version_of(Ctx *C, const char *what, Value v) {
         if (addr_from_text(AS_STRING(v)->chars, AS_STRING(v)->len, &a, err, sizeof(err)) == VAL_NIL)
             fail(C, ERR_VALUE, "%s: %s", what, err);
         return a.version;
-    case VAL_LIST: {
+    case VAL_LIST:
+    case VAL_TUPLE: {
         ObjList *l = AS_LIST(v);
         if (l->count == 0) fail(C, ERR_VALUE, "%s: empty list", what);
         int first = version_of(C, what, l->items[0]);
@@ -4039,7 +4040,7 @@ static Value friendly(SabfState *S, int action, const char *fname, int npos, int
     } else if (GIVEN(K_SPORT) || GIVEN(K_DPORT)) {
         if (text_is(kw[K_PROTO], "tcp") || text_is(kw[K_PROTO], "udp")) {
             ports = text_is(kw[K_PROTO], "tcp") ? "tcp" : "udp";
-        } else if (kw[K_PROTO].type == VAL_LIST) {
+        } else if (IS_SEQ(kw[K_PROTO])) {
             add_expr(S, base, "meta", "l4proto", nil, "eq", NULL, kw[K_PROTO]);
             ports = "th";
         } else {
@@ -4058,7 +4059,7 @@ static Value friendly(SabfState *S, int action, const char *fname, int npos, int
         snprintf(field, sizeof(field), "%s dport", ports);
         add_expr(S, base, "payload", field, nil, "eq", NULL, dport);
     }
-    if (GIVEN(K_STATE)) add_expr(S, base, "ct", "state", nil, kw[K_STATE].type == VAL_LIST ? "any" : "eq", NULL, kw[K_STATE]);
+    if (GIVEN(K_STATE)) add_expr(S, base, "ct", "state", nil, IS_SEQ(kw[K_STATE]) ? "any" : "eq", NULL, kw[K_STATE]);
     if (GIVEN(K_COUNTER)) {
         if (kw[K_COUNTER].type != VAL_BOOL) fail(&C, ERR_TYPE, "counter must be true or false");
         if (kw[K_COUNTER].as.i) add_expr(S, base, "counter", NULL, yes, NULL, NULL, nil);
@@ -4129,7 +4130,7 @@ static Value fw_raw(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "fw.raw", argc, 1, 2, line);
     Ctx C;
     init_ctx(&C, S, "fw.raw", line);
-    if (args[0].type != VAL_LIST) fail(&C, ERR_TYPE, "expected a list of expressions, not %s", value_type_to_string(args[0].type));
+    if (!IS_SEQ(args[0])) fail(&C, ERR_TYPE, "expected a list of expressions, not %s", value_type_to_string(args[0].type));
     int base = S->sp;
     push(S, new_dict(S));
     set_member(S, S->stack[base], "exprs", args[0]);
@@ -4166,8 +4167,8 @@ static Value fw_set(SabfState *S, int argc, Value *args, int line) {
     ObjString *name = name_arg(&C, args[0], "set");
     Value elems = argc > 1 ? args[1] : make_nil(), type = argc > 2 ? args[2] : make_nil();
     Value interval = argc > 3 ? args[3] : make_nil();
-    if (elems.type != VAL_NIL && elems.type != VAL_LIST) fail(&C, ERR_TYPE, "elements must be a list");
-    int count = elems.type == VAL_LIST ? AS_LIST(elems)->count : 0;
+    if (elems.type != VAL_NIL && !IS_SEQ(elems)) fail(&C, ERR_TYPE, "elements must be a list");
+    int count = IS_SEQ(elems) ? AS_LIST(elems)->count : 0;
     int t;
     if (type.type != VAL_NIL) {
         if (type.type != VAL_STRING || (t = type_by_name(AS_STRING(type)->chars)) < 0)
@@ -4194,7 +4195,7 @@ static Value fw_set(SabfState *S, int argc, Value *args, int line) {
     push(S, make_string(S, types[t].name, strlen(types[t].name)));
     set_member(S, S->stack[base], "type", S->stack[base + 1]);
     set_member(S, S->stack[base], "interval", make_bool(iv));
-    push(S, elems.type == VAL_LIST ? list_copy(S, AS_LIST(elems)) : new_list(S, 0));
+    push(S, IS_SEQ(elems) ? list_copy(S, AS_LIST(elems)) : new_list(S, 0));
     set_member(S, S->stack[base], "elements", S->stack[base + 2]);
     if (argc > 4 && args[4].type != VAL_NIL) set_member(S, S->stack[base], "timeout", args[4]);
     named_set(&C, S->stack[base]);
@@ -4246,7 +4247,7 @@ static Value fw_table(SabfState *S, int argc, Value *args, int line) {
     Ctx C;
     init_ctx(&C, S, "fw.table", line);
     Value items = argc > 1 ? args[1] : make_nil();
-    if (items.type != VAL_NIL && items.type != VAL_LIST) fail(&C, ERR_TYPE, "items must be a list of chains and sets");
+    if (items.type != VAL_NIL && !IS_SEQ(items)) fail(&C, ERR_TYPE, "items must be a list of chains and sets");
     int base = S->sp;
     push(S, new_dict(S));
     push(S, new_list(S, 0));
@@ -4260,7 +4261,7 @@ static Value fw_table(SabfState *S, int argc, Value *args, int line) {
     }
     set_member(S, S->stack[base], "chains", S->stack[base + 1]);
     set_member(S, S->stack[base], "sets", S->stack[base + 2]);
-    for (int i = 0; items.type == VAL_LIST && i < AS_LIST(items)->count; ++i) {
+    for (int i = 0; IS_SEQ(items) && i < AS_LIST(items)->count; ++i) {
         Value it = AS_LIST(items)->items[i];
         if (it.type == VAL_DICT && has(it, "chain")) list_append(S, AS_LIST(S->stack[base + 1]), it);
         else if (it.type == VAL_DICT && has(it, "set")) list_append(S, AS_LIST(S->stack[base + 2]), it);

@@ -1,0 +1,2 @@
+# index() raises when the value is missing
+print((1, 2).index(3))  # ValueError: tuple.index(x): x not in tuple

@@ -27,7 +27,9 @@
 typedef enum {
     VAL_INT, VAL_FLOAT, VAL_BYTES, VAL_STRING, VAL_LIST, VAL_BOOL, VAL_NIL,
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
-    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_MODULE, VAL_ENV, VAL_UNDEF
+    VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_MODULE,
+    VAL_TUPLE,  // an ObjList that never changes after it's made
+    VAL_ENV, VAL_UNDEF
 } ValueType;
 
 // Built-in error kinds. Error is the parent of all the others, so `except Error` catches everything.
@@ -262,9 +264,10 @@ struct ObjStream {
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
                         (v).type == VAL_TIME || (v).type == VAL_FILE || (v).type == VAL_IP || (v).type == VAL_NET || \
                         (v).type == VAL_WINDOW || (v).type == VAL_STREAM || (v).type == VAL_MODULE || \
-                        (v).type == VAL_ENV)
+                        (v).type == VAL_TUPLE || (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
-#define AS_LIST(v)     ((ObjList *)(v).as.obj)
+#define AS_LIST(v)     ((ObjList *)(v).as.obj)  // a list or a tuple
+#define IS_SEQ(v)      ((v).type == VAL_LIST || (v).type == VAL_TUPLE)  // read the same way through AS_LIST
 #define AS_NATIVE(v)   ((ObjNative *)(v).as.obj)
 #define AS_FUNCTION(v) ((ObjFunction *)(v).as.obj)
 #define AS_RANGE(v)    ((ObjRange *)(v).as.obj)
@@ -818,6 +821,7 @@ Value string_value(ObjString *str);
 Value concat_strings(SabfState *S, ValueType type, ObjString *a, ObjString *b);
 Value repeat_value(SabfState *S, Value v, int64_t count, int line);  // "-" * 40, [0] * 8; v must be rooted
 Value new_list(SabfState *S, int capacity);
+Value make_tuple(Value list);  // turns a new list nothing else has seen yet into a tuple
 Value list_concat(SabfState *S, ObjList *a, ObjList *b);
 ObjEnv *new_env(SabfState *S, int count, ObjEnv *parent);
 uint64_t range_length(const ObjRange *r);  // can pass INT64_MAX: range(-2**63, 2**63 - 1), as in Python

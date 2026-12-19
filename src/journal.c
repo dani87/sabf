@@ -241,7 +241,7 @@ static void time_arg(SabfState *S, Query *q, const char *opt, Value v, int line)
 }
 
 static void unit_arg(SabfState *S, Query *q, Value v, int line) {
-    ObjList *l = v.type == VAL_LIST ? AS_LIST(v) : NULL;
+    ObjList *l = IS_SEQ(v) ? AS_LIST(v) : NULL;
     Value one = v;
     for (int i = 0; l ? i < l->count : v.type != VAL_NIL && i < 1; ++i) {
         if (l) one = l->items[i];
@@ -288,7 +288,7 @@ static void match_arg(SabfState *S, Query *q, Value v, int line) {
             sabf_raise(S, ERR_VALUE, line, "%s(): match keys are journal field names (capital letters, digits and _)",
                        q->fname);
         const char *name = AS_STRING(e->key)->chars;
-        if (e->value.type == VAL_LIST) {  // any of them
+        if (IS_SEQ(e->value)) {  // any of them
             ObjList *l = AS_LIST(e->value);
             if (l->count == 0) sabf_raise(S, ERR_VALUE, line, "%s(): match[\"%s\"] is an empty list", q->fname, name);
             for (int k = 0; k < l->count; ++k) match_value(S, q, name, l->items[k], line);
@@ -820,7 +820,7 @@ static Value journal_send(SabfState *S, int argc, Value *args, int line) {
         DictEntry *e = &d->entries[i];
         if (e->key.type == VAL_UNDEF) continue;
         const char *name = AS_STRING(e->key)->chars;
-        if (e->value.type == VAL_LIST) {  // the field more than once
+        if (IS_SEQ(e->value)) {  // the field more than once
             ObjList *l = AS_LIST(e->value);
             for (int k = 0; k < l->count; ++k) send_value(S, name, l->items[k], line);
         } else {

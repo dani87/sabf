@@ -1,0 +1,3 @@
+# A tuple never changes: item assignment is an error
+t = (1, 2)
+t[0] = 5  # TypeError: A tuple doesn't support item assignment

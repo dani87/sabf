@@ -692,7 +692,7 @@ static Value native_run(SabfState *S, int argc, Value *args, int line) {
     int base = S->sp, nargs = 0, nenv = 0;
     scratch_reset(S);
     for (int i = 0; i < argc; ++i) {
-        if (args[i].type == VAL_LIST) {
+        if (IS_SEQ(args[i])) {
             ObjList *lst = AS_LIST(args[i]);
             for (int j = 0; j < lst->count; ++j) add_arg(S, lst->items[j], &nargs, line);
         } else {

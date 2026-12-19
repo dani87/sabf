@@ -541,7 +541,7 @@ static Value sd_unit(SabfState *S, int argc, Value *args, int line) {
 static int list_arg(SabfState *S, Sd *d, const char *what, Value v, bool pattern, int line) {
     int n = 0;
     Value one = v;
-    ObjList *l = v.type == VAL_LIST ? AS_LIST(v) : NULL;
+    ObjList *l = IS_SEQ(v) ? AS_LIST(v) : NULL;
     for (int i = 0; l ? i < l->count : v.type != VAL_NIL && i < 1; ++i) {
         if (l) one = l->items[i];
         if (n == LIST_MAX) sabf_raise(S, ERR_VALUE, line, "%s(): at most %d %ss", d->fname, LIST_MAX, what);

@@ -33,7 +33,7 @@ port 22
 {} {"a": 1, "b": 2} {"x": 1}
 [0, 1, 2] ["k", "v"] []
 KeyError: "missing"
-A list can't be a dict key (use a string, number, bool, nil or IP address)
+A list can't be a dict key (use a string, number, bool, nil, IP address or tuple of those)
 TypeError
 pop: "nope"
 Cannot order dict and dict

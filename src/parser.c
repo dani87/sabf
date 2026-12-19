@@ -42,6 +42,7 @@ typedef struct {
 } Parser;
 
 static Expr *parse_expression(Parser *P);
+static Expr *parse_expression_or_tuple(Parser *P);
 static Expr *parse_unary(Parser *P);
 
 static void advance(Parser *P) {
@@ -260,7 +261,7 @@ static Expr *parse_field_expression(Parser *P, const char *start, const char *en
     sub.lexer.at_line_start = false;
     advance(&sub);
     advance(&sub);
-    Expr *e = parse_expression(&sub);
+    Expr *e = parse_expression_or_tuple(&sub);  // f"{a, b}" shows a tuple, as in Python
     if (!check(&sub, TOK_NEWLINE)) unexpected(&sub, "the end of the f-string field");
     return e;
 }
@@ -566,12 +567,6 @@ static Expr *parse_number(Parser *P, bool negative) {
     return e;
 }
 
-// Python would make a tuple here. SABF has none yet, and a list in its place would behave
-// differently once tuples arrive, so only unpacking (a, b = b, a) accepts bare commas.
-static void SABF_NORETURN no_tuples(Parser *P) {
-    sabf_raise(P->S, ERR_SYNTAX, P->current.line, "Tuples aren't supported yet; use a list, like [a, b]");
-}
-
 // `f(x for x in xs)` and `(x for x in xs)` would be generators, which SABF doesn't have yet
 static void no_generator(Parser *P) {
     if (check(P, TOK_FOR))
@@ -582,6 +577,7 @@ static void no_generator(Parser *P) {
 static Expr *parse_or(Parser *P);
 static Expr *parse_target(Parser *P);
 static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser *));
+static Expr *parse_tuple(Parser *P, Expr *first);
 static void check_target(Parser *P, Expr *e, int line);
 
 // The `for target in iterable if cond ...` clauses after the first item of a comprehension, up to
@@ -671,10 +667,15 @@ static Expr *parse_atom(Parser *P) {
             return e;
         case TOK_LPAREN:
             advance(P);
-            if (check(P, TOK_RPAREN)) no_tuples(P);
+            if (match(P, TOK_RPAREN)) {  // ()
+                e = new_expr(P, EXPR_TUPLE, tok.line);
+                e->as.list.items = NULL;
+                e->as.list.count = 0;
+                return e;
+            }
             e = parse_expression(P);
-            if (check(P, TOK_COMMA)) no_tuples(P);
             no_generator(P);
+            if (check(P, TOK_COMMA)) e = parse_tuple(P, e);  // (a, b) or (a,); (a) is just a
             expect(P, TOK_RPAREN, "')'");
             return e;
         case TOK_LBRACKET: {
@@ -726,8 +727,13 @@ static Expr *parse_postfix(Parser *P, Expr *left) {
         if (links) link(P);
         if (match(P, TOK_LBRACKET)) {
             Expr *first = NULL;
+            bool bare_tuple = false;
             if (!check(P, TOK_COLON)) first = parse_expression(P);
-            if (match(P, TOK_COLON)) {
+            if (first && check(P, TOK_COMMA)) {  // d[ip, port] is d[(ip, port)], as in Python
+                first = parse_tuple(P, first);
+                bare_tuple = true;
+            }
+            if (!bare_tuple && match(P, TOK_COLON)) {
                 Expr *e = new_expr(P, EXPR_SLICE, line);
                 e->as.slice.object = left;
                 e->as.slice.start = first;
@@ -1022,7 +1028,9 @@ static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser 
     Vec items = {0};
     vec_push(P, &items, first);
     while (match(P, TOK_COMMA)) {
-        if (check(P, TOK_ASSIGN) || check(P, TOK_IN) || check(P, TOK_NEWLINE) || check(P, TOK_EOF)) break;
+        if (check(P, TOK_ASSIGN) || check(P, TOK_AUGASSIGN) || check(P, TOK_IN) || check(P, TOK_NEWLINE) ||
+            check(P, TOK_EOF) || check(P, TOK_RPAREN) || check(P, TOK_RBRACKET) || check(P, TOK_COLON))
+            break;
         vec_push(P, &items, item(P));
     }
     Expr *e = new_expr(P, EXPR_LIST, first->line);
@@ -1031,9 +1039,24 @@ static Expr *parse_expression_list(Parser *P, Expr *first, Expr *(*item)(Parser 
     return e;
 }
 
-// Assignment targets: a name, x[i], or a list of targets to unpack into (a, [b, c] = ...).
+// `first, b, c` (a comma follows first) as a tuple
+static Expr *parse_tuple(Parser *P, Expr *first) {
+    Expr *e = parse_expression_list(P, first, parse_expression);
+    e->kind = EXPR_TUPLE;
+    return e;
+}
+
+// An expression, or a tuple of them where Python takes bare commas (x = 1, 2; return a, b; for x in 1, 2)
+static Expr *parse_expression_or_tuple(Parser *P) {
+    Expr *e = parse_expression(P);
+    return check(P, TOK_COMMA) ? parse_tuple(P, e) : e;
+}
+
+// Assignment targets: a name, x[i], or a list of targets to unpack into (a, [b, c] = ..., (a, b) = ...). A tuple
+// target unpacks exactly as a list does, so it becomes one.
 static void check_target(Parser *P, Expr *e, int line) {
     if (e->kind == EXPR_VAR || e->kind == EXPR_INDEX || e->kind == EXPR_SLICE) return;
+    if (e->kind == EXPR_TUPLE) e->kind = EXPR_LIST;
     if (e->kind != EXPR_LIST) sabf_raise(P->S, ERR_SYNTAX, line, "Cannot assign to this expression");
     for (int i = 0; i < e->as.list.count; ++i) check_target(P, e->as.list.items[i], line);
 }
@@ -1161,14 +1184,13 @@ static Stmt *parse_simple_statement(Parser *P) {
             if (P->function_depth == 0) sabf_raise(P->S, ERR_SYNTAX, line, "'return' outside function");
             advance(P);
             st = new_stmt(P, STMT_RETURN, line);
-            if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression(P);
-            if (check(P, TOK_COMMA)) no_tuples(P);
+            if (!check(P, TOK_NEWLINE) && !check(P, TOK_EOF)) st->as.expr = parse_expression_or_tuple(P);
             break;
         case TOK_DEL: {
             advance(P);
             st = new_stmt(P, STMT_DEL, line);
             Expr *targets = parse_expression_list(P, parse_expression(P), parse_expression);
-            if (targets->kind == EXPR_LIST) {  // del a, b  (or del [a, b])
+            if (targets->kind == EXPR_LIST || targets->kind == EXPR_TUPLE) {  // del a, b  (or del [a, b], del (a, b))
                 st->as.del.targets = targets->as.list.items;
                 st->as.del.count = targets->as.list.count;
             } else {
@@ -1205,18 +1227,21 @@ static Stmt *parse_simple_statement(Parser *P) {
                 st->as.assign.op = augmented_op(P->current);
                 advance(P);
                 st->as.assign.target = expr;
-                st->as.assign.value = parse_expression(P);
+                st->as.assign.value = parse_expression_or_tuple(P);  // x += 1, 2
             } else if (check(P, TOK_ASSIGN)) {
                 check_target(P, expr, line);
                 st = new_stmt(P, STMT_ASSIGN, line);
                 advance(P);
                 st->as.assign.target = expr;
                 Expr *value = parse_expression(P);
-                // a, b = b, a: the values form a list that is unpacked straight away
-                if (check(P, TOK_COMMA) && expr->kind != EXPR_LIST) no_tuples(P);
-                st->as.assign.value = parse_expression_list(P, value, parse_expression);
+                // a, b = b, a: the values form a list that is unpacked straight away, which nothing can tell from
+                // a tuple; x = 1, 2 makes a tuple
+                if (check(P, TOK_COMMA))
+                    value = expr->kind == EXPR_LIST ? parse_expression_list(P, value, parse_expression)
+                                                    : parse_tuple(P, value);
+                st->as.assign.value = value;
             } else {
-                if (expr != first) no_tuples(P);
+                if (expr != first) expr->kind = EXPR_TUPLE;  // a statement 1, 2 makes a tuple, as in Python
                 st = new_stmt(P, STMT_EXPR, line);
                 st->as.expr = expr;
             }
@@ -1296,7 +1321,7 @@ static Stmt *parse_for(Parser *P) {
     st->as.for_.target = parse_expression_list(P, parse_target(P), parse_target);
     check_target(P, st->as.for_.target, st->line);
     expect(P, TOK_IN, "'in'");
-    st->as.for_.iterable = parse_expression(P);
+    st->as.for_.iterable = parse_expression_or_tuple(P);  // for x in 1, 2:
     P->loop_depth++;
     st->as.for_.body = parse_block(P);
     P->loop_depth--;

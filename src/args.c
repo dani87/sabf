@@ -100,7 +100,7 @@ static void check_default(SabfState *S, const char *fname, Value def, bool many,
     if (def.type == VAL_UNDEF || def.type == VAL_NIL) return;
     if (def.type == VAL_BOOL) sabf_raise(S, ERR_TYPE, line, "%s(): for true/false, use args.flag()", fname);
     if (many) {
-        if (def.type != VAL_LIST)
+        if (!IS_SEQ(def))
             sabf_raise(S, ERR_TYPE, line, "%s() default must be a list with many=true, not %s", fname,
                        value_type_to_string(def.type));
         ObjList *l = AS_LIST(def);
@@ -159,13 +159,13 @@ static Value args_option(SabfState *S, int argc, Value *args, int line) {
     bool is_required = flag_value(S, "args.option", "required", required, line);
     check_default(S, "args.option", def, is_many, line);
     if (choices.type != VAL_UNDEF && choices.type != VAL_NIL) {
-        if (choices.type != VAL_LIST || AS_LIST(choices)->count == 0)
+        if (!IS_SEQ(choices) || AS_LIST(choices)->count == 0)
             sabf_raise(S, ERR_TYPE, line, "args.option() choices must be a non-empty list");
         ObjList *l = AS_LIST(choices);
         for (int i = 0; i < l->count; ++i)
             if (!typed_value(l->items[i]))
                 sabf_raise(S, ERR_TYPE, line, "args.option() choices must be strings or numbers");
-        ObjList *defaults = def.type == VAL_LIST ? AS_LIST(def) : NULL;
+        ObjList *defaults = IS_SEQ(def) ? AS_LIST(def) : NULL;
         int n = defaults ? defaults->count : def.type == VAL_UNDEF || def.type == VAL_NIL ? 0 : 1;
         for (int d = 0; d < n; ++d) {
             Value v = defaults ? defaults->items[d] : def;
@@ -332,8 +332,8 @@ static void help_line(Parser *p, const Arg *a, int width) {
     size_t used = S->scratch_len - start;
     const char *help = a ? a->help : "show this help and exit";
     bool show_default = a && a->kind != 'f' && a->has_default && a->def.type != VAL_NIL &&
-                        !(a->def.type == VAL_LIST && AS_LIST(a->def)->count == 0);
-    if (!help && !show_default && !(a && a->choices.type == VAL_LIST)) {
+                        !(IS_SEQ(a->def) && AS_LIST(a->def)->count == 0);
+    if (!help && !show_default && !(a && IS_SEQ(a->choices))) {
         append(S, "\n");
         return;
     }
@@ -343,7 +343,7 @@ static void help_line(Parser *p, const Arg *a, int width) {
     }
     for (size_t i = used; i < (size_t)width + 4; ++i) append(S, " ");
     if (help) append(S, help);
-    if (a && a->choices.type == VAL_LIST) {
+    if (a && IS_SEQ(a->choices)) {
         append(S, help ? " (one of: " : "(one of: ");
         ObjList *l = AS_LIST(a->choices);
         for (int i = 0; i < l->count; ++i) {
@@ -419,7 +419,7 @@ static Value convert(Parser *p, const Arg *a, Value text) {
             v = make_float((double)v.as.i);
         }
     }
-    if (a->choices.type == VAL_LIST) {
+    if (IS_SEQ(a->choices)) {
         ObjList *l = AS_LIST(a->choices);
         bool found = false;
         for (int i = 0; i < l->count && !found; ++i) found = values_equal(S, l->items[i], v);
@@ -490,10 +490,10 @@ static void read_spec(Parser *p, Value spec, int index) {
     a->has_default = a->def.type != VAL_UNDEF;
     if (!a->has_default) a->def = make_nil();
     a->choices = field(spec, "choices");
-    if (a->choices.type != VAL_LIST) a->choices = make_nil();
+    if (!IS_SEQ(a->choices)) a->choices = make_nil();
     // The type comes from the default (or its items, or the choices)
-    Value sample = a->def.type == VAL_LIST ? (AS_LIST(a->def)->count ? AS_LIST(a->def)->items[0] : make_nil()) : a->def;
-    if (sample.type == VAL_NIL && a->choices.type == VAL_LIST) sample = AS_LIST(a->choices)->items[0];
+    Value sample = IS_SEQ(a->def) ? (AS_LIST(a->def)->count ? AS_LIST(a->def)->items[0] : make_nil()) : a->def;
+    if (sample.type == VAL_NIL && IS_SEQ(a->choices)) sample = AS_LIST(a->choices)->items[0];
     a->type = sample.type == VAL_INT || sample.type == VAL_FLOAT ? sample.type : VAL_STRING;
     for (int i = 0; i < p->count; ++i) {
         if (strcmp(p->arg[i].name, a->name) == 0)
@@ -525,10 +525,10 @@ static Value args_parse(SabfState *S, int argc, Value *args, int line) {
     if (args[0].type != VAL_NIL && args[0].type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "args.parse() description must be a string, not %s",
                    value_type_to_string(args[0].type));
-    if (args[1].type != VAL_LIST)
+    if (!IS_SEQ(args[1]))
         sabf_raise(S, ERR_TYPE, line, "args.parse() specs must be a list, not %s", value_type_to_string(args[1].type));
     Value argv = argc > 2 && args[2].type != VAL_NIL ? args[2] : S->args;
-    if (argv.type != VAL_LIST)
+    if (!IS_SEQ(argv))
         sabf_raise(S, ERR_TYPE, line, "args.parse() argv must be a list of strings, not %s",
                    value_type_to_string(argv.type));
     ObjList *specs = AS_LIST(args[1]);
@@ -571,7 +571,7 @@ static Value args_parse(SabfState *S, int argc, Value *args, int line) {
         Arg *a = &p->arg[i];
         Value v = a->def;
         if (a->kind == 'f') v = make_bool(a->has_default && a->def.type == VAL_BOOL && a->def.as.i);
-        else if (a->many) v = v.type == VAL_LIST ? list_copy(S, AS_LIST(v)) : new_list(S, 0);
+        else if (a->many) v = IS_SEQ(v) ? list_copy(S, AS_LIST(v)) : new_list(S, 0);
         AS_LIST(results)->items[i] = v;
         AS_LIST(results)->count = i + 1;
     }

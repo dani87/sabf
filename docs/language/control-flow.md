@@ -133,9 +133,8 @@ root example.com
 The number of names must match the number of items. Anything else is a ValueError ("Too many values to unpack"), not
 a silent partial assignment.
 
-There are no tuples. A bare comma list is only allowed where it is unpacked straight away, so `x = 1, 2` and
-`return a, b` are syntax errors. Write `x = [1, 2]` and `return [a, b]`, and unpack the result:
-`total, count = stats()`.
+A bare comma list on the right makes a [tuple](values.md#tuples): `x = 1, 2` and `return a, b` give tuples, and
+`total, count = stats()` unpacks the one `stats()` returns. `a, b = b, a` swaps two names.
 
 ## del
 

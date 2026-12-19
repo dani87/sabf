@@ -197,10 +197,12 @@ static Value eval_binary(SabfState *S, int op, Value left, Value right, int line
             return concat_strings(S, VAL_STRING, AS_STRING(left), AS_STRING(right));
         if (left.type == VAL_LIST && right.type == VAL_LIST)
             return list_concat(S, AS_LIST(left), AS_LIST(right));
+        if (left.type == VAL_TUPLE && right.type == VAL_TUPLE)
+            return make_tuple(list_concat(S, AS_LIST(left), AS_LIST(right)));
     }
     if (op == TOK_STAR) {  // "-" * 40, 3 * [0]
-        bool seq_left = left.type == VAL_STRING || left.type == VAL_BYTES || left.type == VAL_LIST;
-        bool seq_right = right.type == VAL_STRING || right.type == VAL_BYTES || right.type == VAL_LIST;
+        bool seq_left = left.type == VAL_STRING || left.type == VAL_BYTES || IS_SEQ(left);
+        bool seq_right = right.type == VAL_STRING || right.type == VAL_BYTES || IS_SEQ(right);
         bool int_left = left.type == VAL_INT || left.type == VAL_BOOL;
         bool int_right = right.type == VAL_INT || right.type == VAL_BOOL;
         if (seq_left && int_right) return repeat_value(S, left, right.as.i, line);
@@ -298,7 +300,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
         uint64_t step = r->step > 0 ? (uint64_t)r->step : 0 - (uint64_t)r->step;
         return distance % step == 0;
     }
-    if (container.type == VAL_LIST) {
+    if (IS_SEQ(container)) {
         return list_find(S, AS_LIST(container), item, 0, AS_LIST(container)->count) >= 0;
     }
     if (container.type == VAL_DICT) {
@@ -354,8 +356,9 @@ static int compare_values(SabfState *S, int op, Value left, Value right, int lin
         size_t n = a->len < b->len ? a->len : b->len;
         c = bytes_compare(a->chars, b->chars, n);
         if (c == 0) c = (a->len > b->len) - (a->len < b->len);
-    } else if (left.type == VAL_LIST && right.type == VAL_LIST) {
-        // As in Python: by the first items that differ, else the shorter list comes first
+    } else if (IS_SEQ(left) && right.type == left.type) {
+        // As in Python: by the first items that differ, else the shorter one comes first (a list and a tuple don't
+        // compare)
         ObjList *a = AS_LIST(left), *b = AS_LIST(right);
         for (int i = 0; i < a->count && i < b->count; ++i) {
             Value x = a->items[i], y = b->items[i];
@@ -543,14 +546,14 @@ static void dict_update(SabfState *S, ObjDict *d, Value other, int line) {
                 dict_set(S, d, src->entries[i].key, src->entries[i].value, line);
         return;
     }
-    if (other.type != VAL_LIST) {
+    if (!IS_SEQ(other)) {
         char what[32];
         sabf_raise(S, ERR_TYPE, line, "Can't make a dict from %s", a_type(other, what, sizeof(what)));
     }
     ObjList *lst = AS_LIST(other);
     for (int i = 0; i < lst->count; ++i) {
         Value pair = lst->items[i];
-        if (pair.type != VAL_LIST)  // as Python: TypeError for an item that isn't a pair, ValueError for a wrong length
+        if (!IS_SEQ(pair))  // as Python: TypeError for an item that isn't a pair, ValueError for a wrong length
             sabf_raise(S, ERR_TYPE, line, "Dict item %d must be a [key, value] list, not %s", i,
                        value_type_to_string(pair.type));
         if (AS_LIST(pair)->count != 2)
@@ -670,6 +673,10 @@ static int method_index(Value target, const char *name) {
         case VAL_STRING: return string_method_index(name, false);
         case VAL_BYTES:  return string_method_index(name, true);
         case VAL_LIST:   return name_index(list_methods, LM_COUNT_ALL, name);
+        case VAL_TUPLE: {  // only the list methods that don't change it
+            int i = name_index(list_methods, LM_COUNT_ALL, name);
+            return i == LM_INDEX || i == LM_COUNT ? i : -1;
+        }
         case VAL_DICT:   return name_index(dict_methods, DM_COUNT_ALL, name);
         default:         return -1;
     }
@@ -773,7 +780,7 @@ static Value call_list_method(SabfState *S, ObjList *lst, int index, Value *args
 // Calls the method method_index() found for target's type. Arguments as for call_method.
 static Value call_method_at(SabfState *S, Value target, int index, Value *args, int argc,
                             const char *const *kwnames, int kwcount, int line) {
-    if (target.type == VAL_LIST) return call_list_method(S, AS_LIST(target), index, args, argc, kwnames, kwcount, line);
+    if (IS_SEQ(target)) return call_list_method(S, AS_LIST(target), index, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_DICT) {
         if (kwcount > 0) sabf_raise(S, ERR_TYPE, line, "%s() takes no keyword arguments", dict_methods[index]);
         return call_dict_method(S, AS_DICT(target), index, args, argc, line);
@@ -805,12 +812,12 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_WINDOW) return call_window_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_STREAM) return call_stream_method(S, target, name, args, argc, kwcount, line);
-    if (target.type != VAL_LIST && target.type != VAL_DICT)
+    if (!IS_SEQ(target) && target.type != VAL_DICT)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
     int index = method_index(target, name);
     if (index < 0)
-        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", target.type == VAL_LIST ? "list" : "dict", name);
+        sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown %s method '%s'", value_type_to_string(target.type), name);
     return call_method_at(S, target, index, args, argc, kwnames, kwcount, line);
 }
 
@@ -823,8 +830,9 @@ static Value *eval_args(SabfState *S, Expr **args, int argc) {
 
 // object[index] for lists and dicts. Both must be rooted.
 static Value eval_index(SabfState *S, Value object, Value index, int line) {
-    if (object.type == VAL_LIST) {
-        if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "List index must be an integer");
+    if (IS_SEQ(object)) {
+        if (!int_like(index))
+            sabf_raise(S, ERR_TYPE, line, "%s index must be an integer", object.type == VAL_LIST ? "List" : "Tuple");
         return list_get(S, AS_LIST(object), index.as.i, line);
     }
     if (object.type == VAL_STRING || object.type == VAL_BYTES) {
@@ -1171,9 +1179,10 @@ static SliceRange slice_range(SabfState *S, const Value *bounds, int64_t length,
 
 // object[bounds]; object and bounds must be rooted.
 static Value get_slice(SabfState *S, Value object, const Value *bounds, int line) {
-    if (object.type == VAL_LIST) {
+    if (IS_SEQ(object)) {
         SliceRange r = slice_range(S, bounds, AS_LIST(object)->count, line);
-        return list_slice(S, AS_LIST(object), r.start, r.step, r.count);
+        Value v = list_slice(S, AS_LIST(object), r.start, r.step, r.count);
+        return object.type == VAL_TUPLE ? make_tuple(v) : v;
     }
     if (object.type == VAL_STRING || object.type == VAL_BYTES) {
         SliceRange r = slice_range(S, bounds, (int64_t)AS_STRING(object)->length, line);
@@ -1205,7 +1214,7 @@ static void assign(SabfState *S, Expr *target, Value value, int line) {
             return;
         case EXPR_LIST: {  // the values go onto the stack first: a target like x[0] may change the list itself
             int base = S->sp;
-            if (value.type != VAL_LIST) push(S, value = iterable_to_list(S, value, line));
+            if (!IS_SEQ(value)) push(S, value = iterable_to_list(S, value, line));
             ObjList *items = AS_LIST(value);
             int expected = target->as.list.count;
             if (items->count < expected)
@@ -1301,7 +1310,7 @@ static void iter_start(SabfState *S, Iter *it, Value v, int line) {
     if (v.type == VAL_DICT) it->version = AS_DICT(v)->version;
     else if (v.type == VAL_RANGE) it->n = range_length(AS_RANGE(v));
     else if (v.type == VAL_NET) it->n = (uint64_t)net_count(v);
-    else if (v.type != VAL_LIST && v.type != VAL_STRING && v.type != VAL_BYTES && v.type != VAL_FILE &&
+    else if (!IS_SEQ(v) && v.type != VAL_STRING && v.type != VAL_BYTES && v.type != VAL_FILE &&
              v.type != VAL_STREAM)
         sabf_raise(S, ERR_TYPE, line, "'%s' is not iterable", value_type_to_string(v.type));
 }
@@ -1312,6 +1321,7 @@ static bool iter_next(SabfState *S, Iter *it, Value *item, int line) {
     DEADLINE_TICK(S, line);
     switch (it->v.type) {
         case VAL_LIST:
+        case VAL_TUPLE:
             if (it->i >= AS_LIST(it->v)->count) return false;
             *item = AS_LIST(it->v)->items[it->i++];
             return true;
@@ -2047,7 +2057,7 @@ static Value ev_index(SabfState *S, Expr *e) {
     depth_in(S, e);
     push(S, eval(S, e->as.index.object));
     Value object = S->stack[S->sp - 1], index = eval(S, e->as.index.index), result;
-    if (FAST(object.type == VAL_LIST && index.type == VAL_INT)) {
+    if (FAST(IS_SEQ(object) && index.type == VAL_INT)) {
         result = list_get(S, AS_LIST(object), index.as.i, e->line);
     } else {
         push(S, index);
@@ -2092,7 +2102,7 @@ static const struct {
 // Whether target has a method called name. Keep named_methods in step with the call_*_method functions: a name
 // missing there makes that method unreachable, which any test of it shows.
 static bool has_method(Value target, const char *name) {
-    if (target.type == VAL_LIST || target.type == VAL_DICT || target.type == VAL_STRING || target.type == VAL_BYTES)
+    if (IS_SEQ(target) || target.type == VAL_DICT || target.type == VAL_STRING || target.type == VAL_BYTES)
         return method_index(target, name) >= 0;
     if (target.type == VAL_NAMESPACE) return strcmp(name, "json") == 0 && http_is_response(target);
     ValueType type = target.type == VAL_BOOL ? VAL_INT : target.type;
@@ -2110,6 +2120,8 @@ static bool has_method(Value target, const char *name) {
 void each_method(MethodFn fn, void *ctx) {
     for (int i = 0; i < LM_COUNT_ALL; ++i)
         fn(ctx, "list", list_methods[i], i == LM_SORT ? sort_params : NULL, i == LM_SORT ? 2 : 0);
+    fn(ctx, "tuple", list_methods[LM_INDEX], NULL, 0);
+    fn(ctx, "tuple", list_methods[LM_COUNT], NULL, 0);
     for (int i = 0; i < DM_COUNT_ALL; ++i) fn(ctx, "dict", dict_methods[i], NULL, 0);
     each_string_method(fn, ctx);
     for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
@@ -2191,6 +2203,11 @@ static Value ev_list(SabfState *S, Expr *e) {
     return v;
 }
 
+// (a, b): made as a list, which nothing else has seen yet, then turned into a tuple
+static Value ev_tuple(SabfState *S, Expr *e) {
+    return make_tuple(ev_list(S, e));
+}
+
 static Value ev_dict(SabfState *S, Expr *e) {
     depth_in(S, e);
     Value v = new_dict(S);
@@ -2228,6 +2245,7 @@ Value eval_generic(SabfState *S, Expr *e) {
         case EXPR_ATTR:    fn = ev_attr; break;
         case EXPR_METHOD:  fn = ev_method; break;
         case EXPR_LIST:    fn = ev_list; break;
+        case EXPR_TUPLE:   fn = ev_tuple; break;
         case EXPR_DICT:    fn = ev_dict; break;
         default:           break;
     }
@@ -2386,7 +2404,7 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "len", argc, 1, 1, line);
     Value arg = args[0];
     if (arg.type == VAL_STRING || arg.type == VAL_BYTES) return make_int((int64_t)AS_STRING(arg)->length);
-    if (arg.type == VAL_LIST) return make_int(AS_LIST(arg)->count);
+    if (IS_SEQ(arg)) return make_int(AS_LIST(arg)->count);
     if (arg.type == VAL_DICT) return make_int(AS_DICT(arg)->count);
     if (arg.type == VAL_RANGE) {  // range(-2**63, 2**63 - 1) works, but its length doesn't fit, as in Python
         uint64_t n = range_length(AS_RANGE(arg));
@@ -2395,7 +2413,8 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     }
     if (arg.type == VAL_NET) return make_int(net_length(S, arg, line));
     if (arg.type == VAL_WINDOW) return make_int(window_length(S, arg));
-    sabf_raise(S, ERR_TYPE, line, "len() only supports strings, bytes, lists, dicts, ranges, networks and windows");
+    sabf_raise(S, ERR_TYPE, line,
+               "len() only supports strings, bytes, lists, tuples, dicts, ranges, networks and windows");
 }
 
 static Value native_str(SabfState *S, int argc, Value *args, int line) {
@@ -2411,6 +2430,13 @@ static Value native_bool(SabfState *S, int argc, Value *args, int line) {
 static Value native_list(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "list", argc, 0, 1, line);
     return argc ? iterable_to_list(S, args[0], line) : new_list(S, 0);
+}
+
+// tuple(iterable): a tuple of the items `for` would visit; a tuple is returned as it is, as in Python
+static Value native_tuple(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "tuple", argc, 0, 1, line);
+    if (argc && args[0].type == VAL_TUPLE) return args[0];
+    return make_tuple(argc ? iterable_to_list(S, args[0], line) : new_list(S, 0));
 }
 
 static Value native_dict(SabfState *S, int argc, Value *args, int line) {
@@ -2708,7 +2734,7 @@ static Value native_sorted(SabfState *S, int argc, Value *args, int line) {
 static Value native_reversed(SabfState *S, int argc, Value *args, int line) {
     expect_argc(S, "reversed", argc, 1, 1, line);
     ValueType t = args[0].type;
-    if (t != VAL_LIST && t != VAL_DICT && t != VAL_STRING && t != VAL_BYTES && t != VAL_RANGE)
+    if (t != VAL_LIST && t != VAL_TUPLE && t != VAL_DICT && t != VAL_STRING && t != VAL_BYTES && t != VAL_RANGE)
         sabf_raise(S, ERR_TYPE, line, "'%s' is not reversible", value_type_to_string(t));
     Value v = iterable_to_list(S, args[0], line);
     ObjList *lst = AS_LIST(v);
@@ -2757,7 +2783,7 @@ static Value native_zip(SabfState *S, int argc, Value *args, int line) {
     int base = S->sp;
     int n = INT_MAX;
     for (int k = 0; k < argc; ++k) {  // stack[base + k]: each iterable as a list
-        push(S, args[k].type == VAL_LIST ? args[k] : iterable_to_list(S, args[k], line));
+        push(S, IS_SEQ(args[k]) ? args[k] : iterable_to_list(S, args[k], line));
         int count = AS_LIST(S->stack[base + k])->count;
         if (count < n) n = count;
     }
@@ -3131,6 +3157,7 @@ void define_builtins(SabfState *S) {
     define_native(S, "float", native_float);
     define_native(S, "bool", native_bool);
     define_native(S, "list", native_list);
+    define_native(S, "tuple", native_tuple);
     define_native(S, "dict", native_dict);
     static const char *const min_params[] = {"key", "default"};
     static const char *const start_params[] = {NULL, "start"};

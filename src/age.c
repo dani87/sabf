@@ -769,7 +769,7 @@ static int recipient_parse(const char *s, size_t len, uint8_t out[32], AgeErr *e
 static Identity *identities_arg(SabfState *S, const char *fname, Value v, int *count, int line) {
     int nvals = 1;
     Value *vals = &v;
-    if (v.type == VAL_LIST) nvals = AS_LIST(v)->count, vals = AS_LIST(v)->items;
+    if (IS_SEQ(v)) nvals = AS_LIST(v)->count, vals = AS_LIST(v)->items;
     else if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() identities must be a string or a list of strings, not %s", fname,
                    value_type_to_string(v.type));
@@ -823,7 +823,7 @@ static Identity *identities_arg(SabfState *S, const char *fname, Value v, int *c
 static uint8_t (*recipients_arg(SabfState *S, const char *fname, Value v, int *count, int line))[32] {
     int nvals = 1;
     Value *vals = &v;
-    if (v.type == VAL_LIST) nvals = AS_LIST(v)->count, vals = AS_LIST(v)->items;
+    if (IS_SEQ(v)) nvals = AS_LIST(v)->count, vals = AS_LIST(v)->items;
     else if (v.type != VAL_STRING)
         sabf_raise(S, ERR_TYPE, line, "%s() recipients must be a string or a list of strings, not %s", fname,
                    value_type_to_string(v.type));

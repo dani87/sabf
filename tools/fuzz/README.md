@@ -103,12 +103,14 @@ they're compared:
 | `hash` | `crypto.md5` ... `crypto.sha512` and `crypto.hmac` (every algo, `binary=`) on str and bytes of lengths around the block sizes, against `hashlib` and `hmac` |
 | `base64` | `b.base64(urlsafe, pad)` against `b64encode` / `urlsafe_b64encode`; `bytes.frombase64` on valid and mutated text (whitespace, padding, stray characters, cuts) against `b64decode(validate=True)` after taking out whitespace |
 | `password` | `crypto.password_verify` against libxcrypt's `crypt()` (through ctypes; skipped without libcrypt): bcrypt ($2a$, $2b$, $2y$) and SHA-crypt ($5$, $6$) hashes it made, with the right password, a wrong one, a changed hash character, or a cost or rounds it refuses (a ValueError) |
+| `tuples` | tuples (nested, holding lists, ints at the int64 limits, bools, nil, exact floats, str, bytes) against Python's: `==` / `!=` / ordering against a tuple that shares a prefix or swaps `1` for `1.0` / `True`, or a list; dict keys (merging and lookups); `+`, `*`, `in`, `count`, `index`, indexing, slicing, `sorted` / `min` / `max` / `len` / `tuple` / `list`, `repr`. A tuple compares as `{"t": [...]}`, so a list can't pass for one |
 | `tables` | every code point: case maps, `is*` and `int()` of digits (not random) |
 | `casefold` | every pair of code points related by case: does `re.I` match one with the other, as a literal and in a class (not random) |
 
 The generators leave out the documented differences:
 
 - float `==` is approximate;
+- NaN inside a tuple or list (Python's `(x,) == (x,)` is true for the same NaN object; SABF's floats aren't objects);
 - lone surrogates, since SABF strings are always UTF-8;
 - the `z` format flag and `n` type;
 - strftime codes outside Python's documented set;

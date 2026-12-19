@@ -13,16 +13,15 @@ that runs as root should fail loudly rather than do half a job.
 | `['a', True, None]` when printed | `["a", true, nil]` |
 | `sys.argv[1:]` | `sys.args` (without the script's name) |
 | `except (ValueError, KeyError):` | two clauses, or `except Error:` |
-| `s.startswith(("a", "b"))` | `s.startswith(["a", "b"])` (a list, since there are no tuples) |
 | `"%s=%d" % (k, v)`, `"{}".format(v)` | `f"{k}={v}"` |
 | `isinstance(x, dict)`, `type(x) == dict` | `type(x) == "dict"` (a name, see [Values](values.md)) |
 
 ```sabf
-print(["web1", true, nil], "web1".startswith(["web", "db"]))
+print(["web1", true, nil])
 ```
 
 ```output
-["web1", true, nil] true
+["web1", true, nil]
 ```
 
 ## Not in SABF
@@ -30,7 +29,6 @@ print(["web1", true, nil], "web1".startswith(["web", "db"]))
 | Python | Use instead |
 |---|---|
 | classes | dicts, and functions that take them |
-| tuples, `x = 1, 2`, `return a, b` | lists: `return [a, b]`, then `a, b = f()` |
 | sets | a dict with the items as keys, or `x in list` |
 | generators, `yield`, generator expressions | list comprehensions |
 | `with` | `try` / `finally`; `fs.write()` and `fs.read()` open and close the file themselves |
@@ -46,8 +44,9 @@ error and never runs.
 
 ## Lists where Python has iterators, tuples and views
 
-`reversed()`, `enumerate()` and `zip()` return lists, `partition()` and `rpartition()` return lists of three, and a
-dict's `keys()`, `values()` and `items()` return new lists. They work the same in a `for` loop, and print as what
+SABF has [tuples](values.md#tuples), but its built-ins don't return them: `reversed()`, `enumerate()` and `zip()`
+return lists, `partition()` and `rpartition()` return lists of three, and a dict's `keys()`, `values()` and `items()`
+return new lists. They work the same in a `for` loop, and print as what
 they hold. A `range` is lazy, as in Python, but can't be indexed or sliced: `list(range(10))[2]`.
 
 ```sabf

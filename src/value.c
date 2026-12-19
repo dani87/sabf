@@ -103,17 +103,17 @@ static void fill_repeated(void *dst, const void *src, size_t size, size_t total)
 // "-" * 40, b"\x00" * 4, [0] * 8. A count below 1 gives an empty value, as in Python.
 Value repeat_value(SabfState *S, Value v, int64_t count, int line) {
     if (count < 0) count = 0;
-    if (v.type == VAL_LIST) {
+    if (IS_SEQ(v)) {
         ObjList *lst = AS_LIST(v);
         int64_t n = lst->count;
         if (n == 0) count = 0;  // [] * 10**18 is [] at once, not 10**18 empty copies
         if (n && count > (INT32_MAX / (int64_t)sizeof(Value)) / n)
-            sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated list too large");
+            sabf_raise(S, ERR_MEMORY, line, "Out of memory: repeated %s too large", value_type_to_string(v.type));
         Value result = new_list(S, (int)(n * count));
         ObjList *out = AS_LIST(result);
         fill_repeated(out->items, lst->items, sizeof(Value) * (size_t)n, sizeof(Value) * (size_t)(n * count));
         out->count = (int)(n * count);
-        return result;
+        return v.type == VAL_TUPLE ? make_tuple(result) : result;
     }
     ObjString *str = AS_STRING(v);
     if (str->len == 0) count = 0;
@@ -140,6 +140,14 @@ Value new_list(SabfState *S, int capacity) {
 }
 
 // Both lists must be rooted: allocating the result may run the collector.
+// A tuple is a list that nothing changes after it's made, so it shares ObjList and the code that reads one. list
+// must be new, with its items in place, and not yet seen by anything that could keep it as a list.
+Value make_tuple(Value list) {
+    list.as.obj->type = VAL_TUPLE;
+    list.type = VAL_TUPLE;
+    return list;
+}
+
 Value list_concat(SabfState *S, ObjList *a, ObjList *b) {
     Value v = new_list(S, a->count + b->count);
     ObjList *result = AS_LIST(v);
@@ -173,6 +181,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_BYTES:  return "bytes";
         case VAL_STRING: return "string";
         case VAL_LIST:   return "list";
+        case VAL_TUPLE:  return "tuple";
         case VAL_BOOL:   return "bool";
         case VAL_NIL:    return "nil";
         case VAL_NATIVE:
@@ -202,7 +211,8 @@ int is_truthy(Value v) {
         case VAL_FLOAT:  return v.as.f != 0.0;
         case VAL_STRING:
         case VAL_BYTES:  return AS_STRING(v)->len > 0;
-        case VAL_LIST:   return AS_LIST(v)->count > 0;
+        case VAL_LIST:
+        case VAL_TUPLE:  return AS_LIST(v)->count > 0;
         case VAL_DICT:   return AS_DICT(v)->count > 0;
         case VAL_RANGE:  return range_length(AS_RANGE(v)) > 0;
         case VAL_NIL:    return 0;
@@ -222,7 +232,8 @@ int values_equal(SabfState *S, Value a, Value b) {
         case VAL_BYTES:
             return AS_STRING(a)->len == AS_STRING(b)->len &&
                    bytes_equal(AS_STRING(a)->chars, AS_STRING(b)->chars, AS_STRING(a)->len);
-        case VAL_LIST: {
+        case VAL_LIST:
+        case VAL_TUPLE: {
             // The same list is equal to itself, as Python's item-by-item identity check makes it (so one that
             // contains itself compares). Nesting counts towards EVAL_DEPTH_MAX: two different lists that contain
             // themselves, or very deep ones, are a RecursionError instead of a C stack overflow.
@@ -334,7 +345,10 @@ int list_index(SabfState *S, ObjList *lst, Value item, int64_t start, int64_t st
     if (stop < 0) stop = stop + n < 0 ? 0 : stop + n;
     if (stop > n) stop = n;
     int i = start < stop ? list_find(S, lst, item, (int)start, (int)stop) : -1;
-    if (i < 0) sabf_raise(S, ERR_VALUE, line, "list.index(x): x not in list");
+    if (i < 0) {
+        const char *what = lst->obj.type == VAL_TUPLE ? "tuple" : "list";
+        sabf_raise(S, ERR_VALUE, line, "%s.index(x): x not in %s", what, what);
+    }
     return i;
 }
 
@@ -364,7 +378,8 @@ static int checked_index(SabfState *S, ObjList *lst, int64_t index, int line) {
     int64_t original = index;
     if (index < 0) index += lst->count;
     if (index < 0 || index >= lst->count)
-        sabf_raise(S, ERR_INDEX, line, "List index out of range: %" PRId64 " (size: %d)", original, lst->count);
+        sabf_raise(S, ERR_INDEX, line, "%s index out of range: %" PRId64 " (size: %d)",
+                   lst->obj.type == VAL_TUPLE ? "Tuple" : "List", original, lst->count);
     return (int)index;
 }
 
@@ -444,7 +459,7 @@ void list_delete_slice(ObjList *lst, int64_t start, int64_t step, int64_t count)
 
 // Appends the items of any iterable (lst.extend(items), lst += items). Both must be rooted.
 void list_extend(SabfState *S, ObjList *lst, Value items, int line) {
-    if (items.type != VAL_LIST || AS_LIST(items) == lst) items = iterable_to_list(S, items, line);  // a new list
+    if (!IS_SEQ(items) || AS_LIST(items) == lst) items = iterable_to_list(S, items, line);  // a new list
     push(S, items);
     list_assign_slice(S, lst, lst->count, 1, 0, AS_LIST(items), line);
     pop(S, 1);
@@ -659,7 +674,7 @@ static bool format_run_result(SabfState *S, ObjNamespace *ns) {
         if (strcmp(ns->names[i], "cmd") == 0) cmd = ns->values[i];
         if (strcmp(ns->names[i], "code") == 0) code = ns->values[i];
     }
-    if (cmd.type != VAL_LIST || AS_LIST(cmd)->count == 0 || code.type != VAL_INT) return false;
+    if (!IS_SEQ(cmd) || AS_LIST(cmd)->count == 0 || code.type != VAL_INT) return false;
     char args[2048], text[256], buf[64];
     size_t used = 0;
     int count = 0;
@@ -707,11 +722,16 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             append_quoted(S, AS_STRING(v)->chars, AS_STRING(v)->len, true);
             return;
         case VAL_LIST:
+        case VAL_TUPLE:
         case VAL_DICT: {
-            bool is_list = v.type == VAL_LIST;
+            bool is_list = v.type != VAL_DICT;
+            const char *open = v.type == VAL_LIST ? "[" : v.type == VAL_TUPLE ? "(" : "{";
+            const char *close = v.type == VAL_LIST ? "]" : v.type == VAL_TUPLE ? ")" : "}";
             for (int i = 0; i < guard->count; ++i) {
-                if (guard->open[i] == v.as.obj) {
-                    append_cstr(S, is_list ? "[...]" : "{...}");
+                if (guard->open[i] == v.as.obj) {  // [...], (...) or {...}, as Python
+                    append_cstr(S, open);
+                    append_cstr(S, "...");
+                    append_cstr(S, close);
                     return;
                 }
             }
@@ -720,13 +740,14 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
                            "Maximum recursion depth exceeded: can't print a value nested more than %d levels deep",
                            FORMAT_DEPTH_MAX);
             guard->open[guard->count++] = v.as.obj;
-            append_cstr(S, is_list ? "[" : "{");
+            append_cstr(S, open);
             if (is_list) {
                 ObjList *lst = AS_LIST(v);
                 for (int i = 0; i < lst->count; ++i) {
                     if (i) append_cstr(S, ", ");
                     format_inner(S, lst->items[i], true, guard);
                 }
+                if (lst->count == 1 && v.type == VAL_TUPLE) append_cstr(S, ",");  // (1,)
             } else {
                 ObjDict *d = AS_DICT(v);
                 bool first = true;
@@ -739,7 +760,7 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
                     format_inner(S, d->entries[i].value, true, guard);
                 }
             }
-            append_cstr(S, is_list ? "]" : "}");
+            append_cstr(S, close);
             guard->count--;
             return;
         }
@@ -837,7 +858,7 @@ Value value_to_string(SabfState *S, Value v) {
 
 // A new list of the items `for` would visit: list items, range numbers, dict keys, characters.
 Value iterable_to_list(SabfState *S, Value v, int line) {
-    if (v.type == VAL_LIST) return list_copy(S, AS_LIST(v));
+    if (IS_SEQ(v)) return list_copy(S, AS_LIST(v));
     if (v.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(v);
         uint64_t n = range_length(r);

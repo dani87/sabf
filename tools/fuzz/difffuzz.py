@@ -1184,9 +1184,123 @@ def gen_password(R, n):
     return "", cases
 
 
+def tlit(v):
+    """v as a SABF literal, tuples as tuples (lit() writes them as lists, as other areas need)."""
+    if isinstance(v, tuple):
+        return "(" + tlit(v[0]) + ",)" if len(v) == 1 else "(" + ", ".join(tlit(x) for x in v) + ")"
+    if isinstance(v, list):
+        return "[" + ", ".join(tlit(x) for x in v) + "]"
+    return lit(v)
+
+
+def tnorm(v):
+    """Tuples as {"t": [...]}, so a result that should be a tuple can't pass as a list."""
+    if isinstance(v, tuple):
+        return {"t": [tnorm(x) for x in v]}
+    if isinstance(v, list):
+        return [tnorm(x) for x in v]
+    return v
+
+
+def gen_tuples(R, n):
+    """Tuple equality, order, hashing (dict keys), +, *, in, count, index, indexing, slicing, sorted/min/max, repr."""
+    prelude = r"""
+def _t(v):
+    if type(v) == "tuple":
+        return {"t": [_t(x) for x in v]}
+    if type(v) == "list":
+        return [_t(x) for x in v]
+    return v
+"""
+    # floats only where == is exact in SABF too (it is approximate there: documented); no nan (x == x by identity)
+    atoms = [0, 1, -1, 2, 7, INT64_MAX, INT64_MIN, True, False, None, 0.0, -0.0, 1.0, 2.5, 1e300, "", "a", "b", "ab",
+             "é", b"a"]
+
+    def elem(depth):
+        k = R.random()
+        if depth < 3 and k < 0.25:
+            return tup(depth + 1)
+        if depth < 3 and k < 0.3:
+            return [elem(depth + 1) for _ in range(R.randint(0, 2))]
+        return R.choice(atoms)
+
+    def tup(depth=0):
+        return tuple(elem(depth) for _ in range(R.choice([0, 1, 1, 2, 2, 3, 4])))
+
+    def near(t):  # another tuple, often equal or sharing a prefix, so comparisons reach the interesting items
+        k = R.random()
+        if k < 0.2:
+            return t
+        if k < 0.35:  # the same values with other number types: (1,) and (1.0,) and (True,)
+            swap = {1: R.choice([1.0, True]), 0: R.choice([0.0, -0.0, False]), True: 1, False: 0, 1.0: 1}
+            return tuple(swap.get(x, x) if isinstance(x, (int, float)) else x for x in t)
+        if k < 0.6 and t:
+            cut = R.randint(0, len(t))
+            return t[:cut] + tup()[:R.randint(0, 2)]
+        if k < 0.7:
+            return list(t)
+        return tup()
+
+    def rkey():
+        t = tup(1)
+        return t if R.random() < 0.85 else R.choice([1, "a", None, 1.0])
+
+    cases = []
+    for _ in range(n):
+        k = R.random()
+        a = tup()
+        if k < 0.3:
+            b = near(a)
+            op = R.choice(["==", "!=", "<", "<=", ">", ">="])
+            cases.append(Case("%s %s %s" % (tlit(a), op, tlit(b)), lambda e="a %s b" % op, a=a, b=b: eval(e)))
+        elif k < 0.45:
+            keys = [rkey() for _ in range(R.randint(1, 4))]
+            keys += [near(x) if isinstance(x, tuple) else x for x in keys[:R.randint(0, len(keys))]]
+            R.shuffle(keys)
+            src = "{" + ", ".join("%s: %d" % (tlit(x), i) for i, x in enumerate(keys)) + "}"
+            probe = near(keys[0]) if isinstance(keys[0], tuple) else keys[0]
+
+            def py(keys=keys, probe=probe):
+                d = {x: i for i, x in enumerate(keys)}
+                return tnorm([[x, v] for x, v in d.items()] + [probe in d, d.get(probe)])
+            cases.append(Case("_t(list(%s.items()) + [%s in %s, %s.get(%s)])" % (src, tlit(probe), src, src,
+                                                                                tlit(probe)), py))
+        elif k < 0.6:
+            b = near(a) if R.random() < 0.8 else R.choice([[1], 1, "a"])
+            m = R.choice([-1, 0, 1, 2, 3])
+            op = R.choice(["{A} + {B}", "{A} * {M}", "{M} * {A}", "{A} + {A}"])
+            cases.append(Case("_t(%s)" % op.format(A=tlit(a), B=tlit(b), M=m),
+                              lambda op=op, a=a, b=b, m=m: tnorm(eval(op.format(A="a", B="b", M="m")))))
+        elif k < 0.75:
+            x = R.choice(list(a) + atoms[:12] + [tup(2)]) if a else R.choice(atoms)
+            f = R.choice(["{X} in {A}", "{X} not in {A}", "{A}.count({X})", "{A}.index({X})"])
+            cases.append(Case("_t(%s)" % f.format(A=tlit(a), X=tlit(x)),
+                              lambda f=f, a=a, x=x: tnorm(eval(f.format(A="a", X="x")))))
+        elif k < 0.88:
+            i, j, st = R.randint(-5, 5), R.randint(-5, 5), R.choice([None, 1, 2, -1, -2, 0])
+            if R.random() < 0.4:
+                cases.append(Case("_t(%s[%d])" % (tlit(a), i), lambda a=a, i=i: tnorm(a[i])))
+            else:
+                sl = "%d:%d%s" % (i, j, "" if st is None else ":%d" % st)
+                cases.append(Case("_t(%s[%s])" % (tlit(a), sl), lambda a=a, sl=sl: tnorm(eval("a[%s]" % sl))))
+        elif k < 0.96:
+            L = [near(a) if R.random() < 0.5 else tup() for _ in range(R.randint(1, 4))]
+            f = R.choice(["sorted", "min", "max", "len", "tuple", "list"])
+            arg = L if f in ("sorted", "min", "max") else a
+            cases.append(Case("_t(%s(%s))" % (f, tlit(arg)), lambda f=f, arg=arg: tnorm(eval(f)(arg))))
+        else:  # repr where both print alike: ints, nesting
+            def ints(d):
+                return tuple(ints(d + 1) if d < 2 and R.random() < 0.3 else R.randint(-9, 99)
+                             for _ in range(R.choice([0, 1, 2, 3])))
+            t = ints(0)
+            cases.append(Case("repr(%s)" % tlit(t), lambda t=t: repr(t)))
+    return prelude, cases
+
+
 AREAS = {"re": gen_re, "ip": gen_ip, "struct": gen_struct, "time": gen_time, "json": gen_json,
          "format": gen_format, "float": gen_float, "number": gen_number, "unicode": gen_unicode,
-         "strings": gen_strings, "hash": gen_hash, "base64": gen_base64, "password": gen_password}
+         "strings": gen_strings, "hash": gen_hash, "base64": gen_base64, "password": gen_password,
+         "tuples": gen_tuples}
 
 # Every code point at once, outside the batch machinery: properties and case maps from SABF's tables against Python's.
 TABLES_SAB = r'''

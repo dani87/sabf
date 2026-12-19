@@ -1,0 +1,3 @@
+[stderr]
+AttributeError: Unknown tuple method 'append' on line 3
+[exit 1]

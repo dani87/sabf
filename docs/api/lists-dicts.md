@@ -357,3 +357,37 @@ print(defaults, site)
 ```
 
 Python's `popitem()` and `fromkeys()` don't exist. Write `{k: nil for k in keys}` for the second.
+
+## Tuples
+
+A tuple can't be changed, so it has only the two methods that read: `index()` and `count()`, the same as a list's.
+[Values](../language/values.md#tuples) describes tuples.
+
+### tuple.index
+
+`t.index(item[, start[, end]])`
+
+The position of the first item equal to `item`, searching from `start` up to `end`. If there's none, it's a ValueError;
+`item in t` tests without an error.
+
+```sabf
+print(("tcp", "udp", "icmp").index("udp"), (1, 2, 1).index(1, 1))
+```
+
+```output
+1 2
+```
+
+### tuple.count
+
+`t.count(item)`
+
+How many items are equal to `item`. Equal numbers count as the same: `(1.0,).count(1)` is 1.
+
+```sabf
+print((22, 80, 22).count(22), (1.0,).count(1))
+```
+
+```output
+2 1
+```

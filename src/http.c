@@ -1451,7 +1451,7 @@ static void encode_form(SabfState *S, const char *fname, const char *what, Value
         if (e->key.type != VAL_STRING)
             sabf_raise(S, ERR_TYPE, line, "%s() %s keys must be strings, not %s", fname, what,
                        value_type_to_string(e->key.type));
-        if (e->value.type == VAL_LIST) {
+        if (IS_SEQ(e->value)) {
             ObjList *l = AS_LIST(e->value);
             for (int k = 0; k < l->count; ++k) form_pair(S, fname, what, AS_STRING(e->key), l->items[k], &first, line);
         } else {
@@ -1865,10 +1865,10 @@ static Value http_check(SabfState *S, int argc, Value *args, int line) {
     if (want.type == VAL_NIL) {
         wanted[count++] = 200;
     } else {
-        int n = want.type == VAL_LIST ? AS_LIST(want)->count : 1;
+        int n = IS_SEQ(want) ? AS_LIST(want)->count : 1;
         if (n > 64) sabf_raise(S, ERR_VALUE, line, "http.check() status takes at most 64 codes");
         for (int i = 0; i < n; ++i) {
-            Value v = want.type == VAL_LIST ? AS_LIST(want)->items[i] : want;
+            Value v = IS_SEQ(want) ? AS_LIST(want)->items[i] : want;
             if (!int_like(v))
                 sabf_raise(S, ERR_TYPE, line, "http.check() status must be an int or a list of ints, not %s",
                            value_type_to_string(v.type));

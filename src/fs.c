@@ -607,12 +607,12 @@ static Value fs_update(SabfState *S, int argc, Value *args, int line) {
     bool backup = argc > 6 && is_truthy(args[6]);
     if (validate.type != VAL_NIL) {
         bool marked = false;
-        if (validate.type == VAL_LIST)
+        if (IS_SEQ(validate))
             for (int i = 0; i < AS_LIST(validate)->count; ++i) {
                 Value v = AS_LIST(validate)->items[i];
                 marked |= v.type == VAL_STRING && strstr(AS_STRING(v)->chars, "{}") != NULL;
             }
-        if (validate.type != VAL_LIST || !marked)
+        if (!IS_SEQ(validate) || !marked)
             sabf_raise(S, ERR_TYPE, line, "fs.update() validate must be a command list with \"{}\" for the new file, "
                        "like [\"nginx\", \"-t\", \"-c\", \"{}\"]");
     }

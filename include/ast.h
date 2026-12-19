@@ -12,7 +12,8 @@
 
 typedef enum {
     EXPR_INT, EXPR_FLOAT, EXPR_STRING, EXPR_BYTES, EXPR_BOOL, EXPR_NIL,
-    EXPR_LIST,      // [a, b, ...]; also an unpacking target (a, b = ...) and its values
+    EXPR_LIST,      // [a, b, ...]; also an unpacking target (a, b = ... or (a, b) = ...) and its values
+    EXPR_TUPLE,     // (a, b), (a,), (), or bare a, b where Python makes a tuple; as.list holds the items
     EXPR_DICT,      // {k: v, ...}
     EXPR_FSTRING,   // f"...": literal text and formatted fields
     EXPR_VAR,       // a name, before resolve.c turns it into EXPR_GLOBAL or EXPR_LOCAL

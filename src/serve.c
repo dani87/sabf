@@ -813,7 +813,7 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
                 strcasecmp(name, "transfer-encoding") == 0)
                 sabf_raise(S, ERR_VALUE, line, "serve.auth(): the server sets the %s header itself", name);
             if (strcasecmp(name, "content-type") == 0) has_type = true;
-            if (e->value.type == VAL_LIST) {
+            if (IS_SEQ(e->value)) {
                 ObjList *l = AS_LIST(e->value);
                 for (int k = 0; k < l->count; ++k) header_value(S, sv, name, l->items[k], line);
             } else {
@@ -1096,7 +1096,7 @@ typedef struct {
 static void run_server(SabfState *S, Serve *sv, const Setup *u) {
     int line = u->o.line;
     for (int i = 0; i < u->count; ++i) {
-        Value item = u->listen.type == VAL_LIST ? AS_LIST(u->listen)->items[i] : u->listen;
+        Value item = IS_SEQ(u->listen) ? AS_LIST(u->listen)->items[i] : u->listen;
         const char *text = AS_STRING(item)->chars;
         if (text[0] == '/') listen_unix(S, sv, text, u->mode, line);
         else listen_tcp(S, sv, text, line);
@@ -1162,14 +1162,14 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
     }
     int count = 0;
     if (listen.type == VAL_STRING) count = 1;
-    else if (listen.type == VAL_LIST) count = AS_LIST(listen)->count;
+    else if (IS_SEQ(listen)) count = AS_LIST(listen)->count;
     else if (listen.type != VAL_NIL)
         sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not %s", fname,
                    value_type_to_string(listen.type));
-    if (listen.type == VAL_LIST && count == 0) sabf_raise(S, ERR_VALUE, line, "%s() listen is an empty list", fname);
+    if (IS_SEQ(listen) && count == 0) sabf_raise(S, ERR_VALUE, line, "%s() listen is an empty list", fname);
     bool unix_given = false;
     for (int i = 0; i < count; ++i) {
-        Value item = listen.type == VAL_LIST ? AS_LIST(listen)->items[i] : listen;
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
         if (item.type != VAL_STRING)
             sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not a list holding %s", fname,
                        value_type_to_string(item.type));
@@ -1190,7 +1190,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
 
     audit_begin(S, fname, line);
     for (int i = 0; i < count; ++i) {
-        Value item = listen.type == VAL_LIST ? AS_LIST(listen)->items[i] : listen;
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
         audit_arg(S, AS_STRING(item)->chars, AS_STRING(item)->len);
     }
     if (count == 0) audit_arg(S, "systemd", 7);

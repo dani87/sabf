@@ -11,6 +11,7 @@ Every value has one of these types:
 | string | `"web1"`, `'single'`, `f"{n} hosts"` | Unicode text, always valid UTF-8 ([Strings](strings.md)) |
 | bytes | `b"\x00\x01"` | raw bytes |
 | list | `[1, "a", nil]` | ordered, any mix of values, can be changed in place |
+| tuple | `(1, "a")`, `(1,)`, `()` | like a list, but never changes, so it can be a dict key ([Tuples](#tuples)) |
 | dict | `{"port": 22, "user": "root"}` | key-value pairs, in insertion order |
 | range | `range(10)` | a lazy sequence of ints |
 | function | `def` and `lambda`, and the built-ins | can be stored and passed around |
@@ -19,7 +20,7 @@ The standard library adds its own types: times (`time.now()`), IP addresses and 
 compiled patterns and matches (`re`), open files (`fs.open`), HTTP responses, errors and error kinds. Their pages in
 the API reference describe them.
 
-There are no classes or tuples. A dict or a list does what a small class or a tuple would.
+There are no classes. A dict does what a small class would.
 
 `type(x)` gives the name of a value's type as a string, the same name error messages use:
 
@@ -125,10 +126,44 @@ print(servers, copy)
 Strings, bytes and numbers can't be changed in place, so sharing them never matters: every operation on a string
 makes a new one.
 
+## Tuples
+
+A tuple is a fixed list: it's written with round brackets, and nothing can be added, removed or replaced once it's
+made. One item needs a trailing comma, `(1,)`, because `(1)` is just `1` in brackets. A bare comma list makes a tuple
+too, so `x = 1, 2` and `return host, port` give tuples. Tuples index, slice, loop, unpack, add (`+`) and repeat
+(`*`) like lists, and have the two list methods that don't change anything, `index()` and `count()`
+([Tuple methods](../api/lists-dicts.md#tuples)).
+
+```sabf
+def endpoint():
+    return "10.0.0.1", 443
+host, port = endpoint()
+flow = (host, port, "tcp")
+print(flow, flow[0], flow[1:], len(flow), (1,) + (2, 3))
+hits = {}
+hits[flow] = hits.get(flow, 0) + 1
+print(hits, hits[("10.0.0.1", 443, "tcp")])
+flow[0] = "10.0.0.2"
+```
+
+```output
+("10.0.0.1", 443, "tcp") 10.0.0.1 (443, "tcp") 3 (1, 2, 3)
+{("10.0.0.1", 443, "tcp"): 1} 1
+[stderr]
+TypeError: A tuple doesn't support item assignment on line 9
+[exit 1]
+```
+
+As in Python, a tuple is never equal to a list, even with the same items (`(1, 2) == [1, 2]` is false), and tuples
+order only against tuples. `tuple(x)` makes a tuple from a list or anything else a `for` loop accepts. JSON has no
+tuples: `json.text()` writes one as an array. Built-in functions that return several values, such as `enumerate()`,
+`zip()`, `partition()` or a dict's `items()`, still return lists. Wherever a built-in takes a list of things (the
+arguments of `run()`, `startswith()`'s choices, `args.option(choices=)`), a tuple works too.
+
 ## Dict keys
 
-A dict key can be a string, bytes, an int, a float, a bool, nil or an IP address. A list, a dict or a time can't be
-a key. Numbers that are equal are the same key, so `1`, `1.0` and `true` all find the same entry. Dicts keep
+A dict key can be a string, bytes, an int, a float, a bool, nil, an IP address, or a tuple of those (tuples inside
+included). A list, a dict, a time, or a tuple holding one of them can't be a key. Numbers that are equal are the same key, so `1`, `1.0` and `true` all find the same entry. Dicts keep
 their keys in the order they were first added:
 
 ```sabf
@@ -150,7 +185,7 @@ KeyError: "ftp" on line 6
 
 ## Converting between types
 
-`str()`, `int()`, `float()`, `bool()`, `list()` and `dict()` convert values. Nothing converts on its own:
+`str()`, `int()`, `float()`, `bool()`, `list()`, `tuple()` and `dict()` convert values. Nothing converts on its own:
 `"n=" + 5` is an error, so write `"n=" + str(5)` or use an f-string (`f"n={5}"`).
 
 ```sabf

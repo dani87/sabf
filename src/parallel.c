@@ -114,9 +114,10 @@ static void encode(Enc *e, Value v, int depth) {
         put_text(e, AS_STRING(v)->chars, AS_STRING(v)->len);
         return;
     case VAL_BYTES: put_u8(e, 'b'); put_text(e, AS_STRING(v)->chars, AS_STRING(v)->len); return;
-    case VAL_LIST: {
+    case VAL_LIST:
+    case VAL_TUPLE: {
         ObjList *l = AS_LIST(v);
-        put_u8(e, 'l');
+        put_u8(e, v.type == VAL_TUPLE ? 'u' : 'l');
         put_i64(e, l->count);
         for (int i = 0; i < l->count; ++i) encode(e, l->items[i], depth + 1);
         return;
@@ -318,7 +319,8 @@ static Value decode(Dec *d, int depth) {
         d->p += len;
         return v;
     }
-    case 'l': {
+    case 'l':
+    case 'u': {  // a list, or a tuple (made as a list first: nothing has seen it yet)
         int count = take_count(d);
         push(S, new_list(S, count));
         for (int i = 0; i < count; ++i) {
@@ -328,7 +330,7 @@ static Value decode(Dec *d, int depth) {
         }
         Value v = S->stack[S->sp - 1];
         pop(S, 1);
-        return v;
+        return tag == 'u' ? make_tuple(v) : v;
     }
     case 'D': {
         int count = take_count(d);
