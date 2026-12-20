@@ -1,0 +1,10 @@
+line 1
+ValueError: TMP/lines.txt was opened before this worker started; open it in the worker's function
+true
+ValueError: this every stream was opened before this worker started; open it in the worker's function
+true
+line 1
+closed
+ValueError: this every stream was opened before this worker started; open it in the worker's function
+ValueError: TMP/lines.txt was opened before this worker started; open it in the worker's function
+line 2501 false false

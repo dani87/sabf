@@ -161,6 +161,26 @@ print(parallel(bump, ["a", "b", "c"]), count)
 [1, 1, 1] 0
 ```
 
+**Open files and streams.** A call can't use a file or stream the script has open, from `fs.open()`, `fs.follow()`,
+`fw.packets()`, `journal.follow()`, `every()` or `events()`: it would share the file's read position with the
+script, or take the stream's items. Using one in `fn` is a ValueError; open what the call needs inside `fn`.
+
+```sabf
+users = fs.open("/etc/passwd")
+def first_line(item):
+    return users.readline()
+
+print(parallel(lambda item: fs.open("/etc/passwd").readline() != "", [1, 2]))
+parallel(first_line, [1])
+```
+
+```output
+[true, true]
+[stderr]
+ValueError: /etc/passwd was opened before this worker started; open it in the worker's function on line 3
+[exit 1]
+```
+
 **Output.** What a call prints is held back and printed in one piece when the call ends, so lines of different
 items never mix. The pieces come in the order the calls end, which isn't always the order of the items. stderr isn't
 held back.

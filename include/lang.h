@@ -213,6 +213,7 @@ typedef struct {
     bool    open;     // false after close() or at the end of the file
     bool    eof;      // reached the end: reads give nil / "" instead of an error
     bool    follow;   // fs.follow: waits at the end for more, and reopens the path when it's replaced
+    bool    inherited;  // a worker's copy of a file the script had open: closed there, and using it says why
     double  idle;     // fs.follow(timeout=): seconds without new data before it ends (0: never)
     uint64_t dev, ino;  // fs.follow: the file being read, and the bytes read from it
     int64_t off;
@@ -253,6 +254,7 @@ struct ObjStream {
     int64_t     num;    // printed after the name (fw.packets: the group)
     int         fd;     // -1 once closed
     int         fd2;    // another fd to watch for it, or -1 (journal.follow: journalctl's stderr)
+    bool        inherited;  // a worker's copy of a stream the script had open: closed there, using it says why
     double      idle;   // seconds without an item before it ends (0: never)
     // The next item, nil at the end, or VAL_UNDEF when there's none by `until` (monotonic seconds; 0: no limit;
     // < 0: don't wait at all). VAL_UNDEF only once fd and fd2 have nothing left to read, or events() would spin.
@@ -709,6 +711,7 @@ ObjStream  *new_stream(SabfState *S, const char *name);  // value.c: fd -1, no c
 Value       stream_next(SabfState *S, Value v, int line);   // the next item, or nil at the end; v rooted
 Value       stream_take(SabfState *S, Value v, double until, int line);  // as next: VAL_UNDEF for none by until
 void        stream_close(ObjStream *s);
+void        raise_inherited(SabfState *S, Obj *o, int line) SABF_NORETURN;  // a worker used a file or stream it inherited
 bool        stream_attribute(SabfState *S, Value v, const char *name, Value *out);
 Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line);
 Value       fw_packets(SabfState *S, int argc, Value *args, int line);  // nflog.c

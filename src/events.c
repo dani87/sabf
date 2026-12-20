@@ -206,6 +206,8 @@ static Value native_events(SabfState *S, int argc, Value *args, int line) {
             sabf_raise(S, ERR_TYPE, line, "events(): source %s is %s, not a stream or an fs.follow() file",
                        S->scratch, what);
         }
+        if (src.type == VAL_STREAM ? AS_STREAM(src)->inherited : AS_FILE(src)->inherited)
+            raise_inherited(S, src.as.obj, line);  // in a parallel() worker: it would look closed and end at once
         for (int j = 1; j < k->count; j += 2)
             if (k->items[j].as.obj == src.as.obj) {
                 scratch_reset(S);
