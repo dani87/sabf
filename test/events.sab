@@ -1,0 +1,85 @@
+# events(sources, timeout=nil): one stream of (name, item) tuples from several streams and fs.follow files,
+# whichever has an item first. every(span): a stream of Times, one every span seconds counted from the call.
+tmp = run("mktemp", "-d").out.strip()
+
+# every: a stream like any other
+t = every(10s)
+print(t, every(0.5), t.closed)  # <every 10> <every 0> false
+start = time.monotonic()
+for now in every(0.1):
+    print(type(now), time.monotonic() - start >= 0.09)  # time true: the first tick is one span after the call
+    break
+t.close()
+print(t.closed, list(t))  # true []
+
+# missed ticks become one: after a sleep of 3 spans, one tick at once, then the next a full span later
+t = every(0.1)
+sleep(0.35)
+for now in t:
+    break
+start = time.monotonic()
+for now in t:
+    break
+print(time.monotonic() - start >= 0.02)  # true
+
+# fs.follow files and ticks: lines come whole, in order; a source that ends gives (name, nil) once
+log = fs.join(tmp, "app.log")
+fs.write(log, "old\n")
+f = fs.follow(log, timeout=1)
+tick = every(0.1)
+ticks = 0
+for kind, item in events({"log": f, "tick": tick}, timeout=10):
+    if kind == "tick" and item != nil:
+        ticks += 1
+        if ticks == 2:
+            fs.append(log, "one\ntwo\nthr")
+        elif ticks == 4:
+            fs.append(log, "ee\n")
+        elif f.closed and not tick.closed:
+            tick.close()  # closed by the script: (tick, nil) next, and then events() ends
+    else:
+        print(kind, item)  # log one / log two / log three / log nil / tick nil
+print(f.closed, tick.closed)  # true true
+
+# sources that are always ready take turns, one item each
+a = fs.join(tmp, "a")
+b = fs.join(tmp, "b")
+fs.write(a, "a1\na2\na3\n")
+fs.write(b, "b1\nb2\n")
+fa = fs.follow(a, from_start=true, timeout=0.3)
+fb = fs.follow(b, from_start=true, timeout=0.3)
+print([kind + ":" + str(item) for kind, item in events({"a": fa, "b": fb})])
+# ["a:a1", "b:b1", "a:a2", "b:b2", "a:a3", "b:nil", "a:nil"]
+
+# the dict's keys are the names, whatever they are; a source closed beforehand just ends
+done = every(1)
+done.close()
+print(list(events({1: done, (2, 3): every(10)}, timeout=0.2)))  # [(1, nil)]
+
+# timeout=: the stream ends after that long without any item from any source
+ev = events({"t": every(10)}, timeout=0.2s)
+print(ev, ev.closed)  # <events 1> false
+start = time.monotonic()
+print(list(ev), ev.closed, time.monotonic() - start >= 0.2)  # [] true true
+
+# close() stops events() but leaves its sources open: they belong to the script
+t = every(0.05)
+ev = events({"t": t})
+for kind, now in ev:
+    break
+ev.close()
+print(ev.closed, t.closed, list(ev))  # true false []
+for now in t:
+    print(type(now))  # time
+    break
+
+# an events() stream can be a source of another one
+inner = events({"x": every(0.05)})
+n = 0
+for kind, item in events({"inner": inner, "slow": every(10)}):
+    print(kind, item[0], type(item[1]))  # inner x time (twice)
+    n += 1
+    if n == 2:
+        break
+
+run("rm", "-r", tmp)

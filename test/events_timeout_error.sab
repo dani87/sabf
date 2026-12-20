@@ -1,0 +1,2 @@
+# timeout= takes seconds, not a bool
+events({"t": every(1)}, timeout=true)

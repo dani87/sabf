@@ -935,6 +935,7 @@ ObjStream *new_stream(SabfState *S, const char *name) {
     s->name = name;
     s->num = 0;
     s->fd = -1;
+    s->fd2 = -1;
     s->idle = 0;
     s->next = NULL;
     s->close = NULL;
@@ -949,11 +950,23 @@ void stream_close(ObjStream *s) {
     s->fd = -1;
 }
 
-Value stream_next(SabfState *S, Value v, int line) {
+// The next item, nil at the end (and then closed), or VAL_UNDEF when there's none by `until` (see ObjStream)
+Value stream_take(SabfState *S, Value v, double until, int line) {
     ObjStream *s = AS_STREAM(v);
     if (s->fd < 0) return make_nil();
-    Value item = s->next(S, s, line);
+    Value item = s->next(S, s, until, line);
     if (item.type == VAL_NIL) stream_close(s);
+    return item;
+}
+
+// For `for` and list(): waits for the next item; `idle` seconds without one ends the stream
+Value stream_next(SabfState *S, Value v, int line) {
+    ObjStream *s = AS_STREAM(v);
+    Value item = stream_take(S, v, s->idle > 0 ? monotonic_seconds() + s->idle : 0, line);
+    if (item.type == VAL_UNDEF) {
+        stream_close(s);
+        return make_nil();
+    }
     return item;
 }
 

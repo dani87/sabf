@@ -578,10 +578,10 @@ port9  lo 127.0.0.1 127.0.0.1 tcp 9 60
 
 `s.close()`
 
-Stops a stream, such as that of [`fw.packets()`](#fwpackets) or [`journal.follow()`](journal.md#journalfollow),
-and frees what it holds. `s.closed` is `true` once it's closed, or once it has ended, as at its timeout. A stream is
-also closed when it's no longer used, but closing that of `fw.packets()` frees the NFLOG group at once for another
-program.
+Stops a stream, such as that of [`fw.packets()`](#fwpackets), [`journal.follow()`](journal.md#journalfollow),
+[`every()`](events.md#every) or [`events()`](events.md#events), and frees what it holds. `s.closed` is `true` once
+it's closed, or once it has ended, as at its timeout. A stream is also closed when it's no longer used, but closing
+that of `fw.packets()` frees the NFLOG group at once for another program.
 
 <!-- needs: full, netns -->
 ```sabf

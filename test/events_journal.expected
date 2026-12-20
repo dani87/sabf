@@ -1,0 +1,5 @@
+["journal:args", "journal:c1", "journal:c2", "journal:c3", "journal:c4", "journal:nil"]
+true
+CommandError: journal.follow(): journalctl: Failed to add match 'FAIL=1': Invalid argument
+tick time
+tick time

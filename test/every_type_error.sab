@@ -1,0 +1,2 @@
+# every() takes seconds: an int or a float, not a bool
+every(true)

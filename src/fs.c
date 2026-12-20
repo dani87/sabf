@@ -1675,10 +1675,11 @@ static void make_room(SabfState *S, ObjFile *f, int line) {
 
 // fs.follow at the end of the file: waits until it grows, is truncated (read again from its start)
 // or the path names another file (rotated: that one is read from its start, and a last line without
-// "\n" in the old one ends there). False once timeout passes without any of that.
-static bool follow_wait(SabfState *S, ObjFile *f, int line) {
+// "\n" in the old one ends there). False once `until` passes without any of that (as for a stream's next: < 0
+// looks once; 0 means the file's own timeout).
+static bool follow_wait(SabfState *S, ObjFile *f, double until, int line) {
     const char *path = AS_STRING(f->path)->chars;
-    double deadline = f->idle > 0 ? monotonic_seconds() + f->idle : 0;
+    double deadline = until ? until : f->idle > 0 ? monotonic_seconds() + f->idle : 0;
     for (;;) {
         struct stat st;
         if (fstat(f->fd, &st) == 0 && (int64_t)st.st_size != f->off) {
@@ -1712,6 +1713,7 @@ static bool follow_wait(SabfState *S, ObjFile *f, int line) {
             }
             if (fd >= 0) close(fd);
         }
+        if (deadline < 0) return false;
         double wait = limit_seconds(S, 0.25, line);  // a serve hook's time limit
         if (deadline > 0) {
             double left = deadline - monotonic_seconds();
@@ -1722,18 +1724,23 @@ static bool follow_wait(SabfState *S, ObjFile *f, int line) {
     }
 }
 
-// Reads more into the buffer, keeping buf[start..end); false at the end of the file (which closes it).
-// May allocate: the file must be rooted.
-static bool fill(SabfState *S, ObjFile *f, int line) {
-    if (f->fd < 0) return false;
+// Reads more into the buffer, keeping buf[start..end): 1, 0 at the end of the file (which closes it), or -1
+// when fs.follow has nothing more by `until` (0 for its own timeout; see follow_wait). May allocate: the
+// file must be rooted.
+static int fill(SabfState *S, ObjFile *f, double until, int line) {
+    if (f->fd < 0) return 0;
     make_room(S, f, line);
     ssize_t n;
     do {
         n = read(f->fd, f->buf + f->end, f->cap - f->end);
-        if (n == 0 && f->follow && follow_wait(S, f, line)) {
-            make_room(S, f, line);
-            n = -1;
-            errno = EINTR;  // read again
+        if (n == 0 && f->follow) {
+            if (!follow_wait(S, f, until, line)) {
+                if (until) return -1;
+            } else {
+                make_room(S, f, line);
+                n = -1;
+                errno = EINTR;  // read again
+            }
         }
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
@@ -1744,11 +1751,11 @@ static bool fill(SabfState *S, ObjFile *f, int line) {
     }
     if (n == 0) {
         close_fd(f);
-        return false;
+        return 0;
     }
     f->end += (size_t)n;
     f->off += n;
-    return true;
+    return 1;
 }
 
 static Value take(SabfState *S, ObjFile *f, size_t len, size_t skip) {
@@ -1758,8 +1765,9 @@ static Value take(SabfState *S, ObjFile *f, size_t len, size_t skip) {
     return v;
 }
 
-// The next line without its "\n" or "\r\n", or nil at the end. The file must be rooted.
-Value file_readline(SabfState *S, Value file, int line) {
+// The next line without its "\n" or "\r\n", nil at the end, or VAL_UNDEF when fs.follow has no whole line by
+// `until` (as for a stream's next; what it has stays buffered). The file must be rooted.
+Value file_readline_until(SabfState *S, Value file, double until, int line) {
     ObjFile *f = AS_FILE(file);
     check_open(S, f, false, line);
     size_t scanned = 0;  // bytes after start known to have no newline
@@ -1771,7 +1779,9 @@ Value file_readline(SabfState *S, Value file, int line) {
             return take(S, f, len - cr, 1 + cr);
         }
         scanned = f->end - f->start;
-        if (!fill(S, f, line)) break;
+        int got = fill(S, f, until, line);
+        if (got < 0) return make_undef();
+        if (!got) break;
     }
     if (f->start == f->end) {
         f->open = false;
@@ -1779,6 +1789,11 @@ Value file_readline(SabfState *S, Value file, int line) {
         return make_nil();
     }
     return take(S, f, f->end - f->start, 0);
+}
+
+// The next line, waiting for it on fs.follow; nil at the end. The file must be rooted.
+Value file_readline(SabfState *S, Value file, int line) {
+    return file_readline_until(S, file, 0, line);
 }
 
 // f.read(n=nil): n characters (bytes for a binary file), or everything left; "" at the end
@@ -1792,13 +1807,13 @@ static Value file_read(SabfState *S, ObjFile *f, Value count, int line) {
     }
     size_t at = 0;  // bytes after start taken so far
     for (int64_t taken = 0; n < 0 || taken < n; ++taken) {
-        if (f->start + at == f->end && !fill(S, f, line)) break;
+        if (f->start + at == f->end && fill(S, f, 0, line) <= 0) break;
         size_t need = 1;
         if (!f->binary) {
             unsigned char c = (unsigned char)f->buf[f->start + at];
             need = c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 1;
         }
-        while (f->end - f->start - at < need && fill(S, f, line)) {}
+        while (f->end - f->start - at < need && fill(S, f, 0, line) > 0) {}
         size_t have = f->end - f->start - at;
         at += need < have ? need : have;
     }

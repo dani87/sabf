@@ -1,0 +1,2 @@
+# events() takes streams and fs.follow() files only; anything else is a TypeError that names its key
+events({"tick": every(1), "logs": ["a", "b"]})

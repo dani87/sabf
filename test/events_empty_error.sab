@@ -1,0 +1,2 @@
+# an empty dict could never give anything
+events({})
