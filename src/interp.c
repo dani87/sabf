@@ -811,7 +811,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_WINDOW) return call_window_method(S, target, name, args, argc, kwnames, kwcount, line);
-    if (target.type == VAL_STREAM) return call_stream_method(S, target, name, args, argc, kwcount, line);
+    if (target.type == VAL_STREAM) return call_stream_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (!IS_SEQ(target) && target.type != VAL_DICT)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
                    value_type_to_string(target.type));
@@ -2087,7 +2087,7 @@ static const char *const net_methods[] = {"overlaps", "subnets", "supernet", NUL
 static const char *const time_methods[] = {"replace", "format", "utc", "local", "in_zone", NULL};
 static const char *const file_methods[] = {"readline", "read", "write", "close", NULL};
 static const char *const window_methods[] = {"add", "count", "reset", "keys", NULL};
-static const char *const stream_methods[] = {"close", NULL};
+static const char *const stream_methods[] = {"close", "send", NULL};  // send: workers() pools
 static const struct {
     ValueType          type;
     const char        *what;  // the type's name for tools/inventory.c

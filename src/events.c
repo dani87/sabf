@@ -111,7 +111,8 @@ static Value one_round(SabfState *S, ObjStream *s, Events *e, int line) {
         Value src = AS_LIST(s->keep)->items[2 * i + 1];
         if (source_closed(src)) return end_source(S, s, e, i);  // close()d by the script
         if (c->ready) {
-            c->failing = true;
+            // a source that raises is dropped, unless the error was one item's (a workers() pool)
+            c->failing = c->file || !AS_STREAM(src)->ops || !AS_STREAM(src)->ops->item_errors;
             Value item = c->file ? file_readline_until(S, src, -1, line) : stream_take(S, src, -1, line);
             c->failing = false;
             if (item.type == VAL_NIL) return end_source(S, s, e, i);

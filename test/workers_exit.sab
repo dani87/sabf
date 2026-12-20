@@ -1,0 +1,13 @@
+# sys.exit() in fn ends the script when its result is read, with its code
+def stop(x):
+    print("stopping")
+    sys.exit(3)
+
+pool = workers(stop, count=1)
+pool.send(1)
+print("sent")
+for item, result in pool:
+    print("not reached")
+# sent
+# stopping
+# [exit 3]

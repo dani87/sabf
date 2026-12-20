@@ -803,7 +803,12 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             append_cstr(S, ">");
             return;
         case VAL_STREAM: {
-            char text[32];
+            char text[96];
+            if (AS_STREAM(v)->ops && AS_STREAM(v)->ops->format) {
+                AS_STREAM(v)->ops->format(AS_STREAM(v), text, sizeof(text));
+                append_cstr(S, text);
+                return;
+            }
             snprintf(text, sizeof(text), " %lld>", (long long)AS_STREAM(v)->num);
             append_cstr(S, "<");
             append_cstr(S, AS_STREAM(v)->name);
@@ -937,6 +942,7 @@ ObjStream *new_stream(SabfState *S, const char *name) {
     s->fd = -1;
     s->fd2 = -1;
     s->inherited = false;
+    s->ops = NULL;
     s->idle = 0;
     s->next = NULL;
     s->close = NULL;
@@ -966,7 +972,7 @@ Value stream_take(SabfState *S, Value v, double until, int line) {
     if (s->inherited) raise_inherited(S, &s->obj, line);
     if (s->fd < 0) return make_nil();
     Value item = s->next(S, s, until, line);
-    if (item.type == VAL_NIL) stream_close(s);
+    if (item.type == VAL_NIL && !(s->ops && s->ops->stays_open)) stream_close(s);
     return item;
 }
 
@@ -983,14 +989,19 @@ Value stream_next(SabfState *S, Value v, int line) {
 
 bool stream_attribute(SabfState *S, Value v, const char *name, Value *out) {
     (void)S;
+    ObjStream *s = AS_STREAM(v);
+    if (s->ops && s->ops->attribute && s->ops->attribute(s, name, out)) return true;
     if (strcmp(name, "closed") != 0) return false;
     *out = make_bool(AS_STREAM(v)->fd < 0);
     return true;
 }
 
 // close(): stops reading (and lets the kernel stop sending)
-Value call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line) {
-    (void)args;
+Value call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                         const char *const *kwnames, int kwcount, int line) {
+    const StreamOps *ops = AS_STREAM(target)->ops;
+    Value out;
+    if (ops && ops->method && ops->method(S, target, name, args, argc, kwnames, kwcount, line, &out)) return out;
     if (strcmp(name, "close") != 0) sabf_raise(S, ERR_ATTRIBUTE, line, "A %s stream has no method '%s'", AS_STREAM(target)->name, name);
     if (kwcount) sabf_raise(S, ERR_TYPE, line, "close() takes no keyword arguments");
     expect_argc(S, name, argc, 0, 0, line);

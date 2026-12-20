@@ -236,7 +236,7 @@ ValueError: fw.ban(): timeout must be more than 0 and at most 3650d
 TypeError: fw.ban() takes 3 to 4 arguments, got 2
 TypeError: fw.unban() takes no keyword arguments
 TypeError: fw.bans(): expected a table name such as "inet filter", not int
-ValueError: fw.apply(): confirm= can't be used in a parallel() worker
+ValueError: fw.apply(): confirm= can't be used in a parallel() or workers() worker
 table inet b {
 	comment "managed by sabf"
 	chain c {

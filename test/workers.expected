@@ -1,0 +1,38 @@
+<workers: 2, 0 pending, 0 dropped>
+true true true true true 
+<workers: 2, 5 pending, 0 dropped> 5
+[(0, 0), (1, 1), (2, 4), (3, 9), (4, 16)]
+0 false
+12 144
+<workers: 2, closed> true 0
+send(): the workers pool is closed
+10 false 1
+script
+working on a
+  done with a
+a 1
+working on b
+  done with b
+b 2
+a a!
+b b!
+boom ValueError: bad item / boom
+die RuntimeError: workers(): the worker running the item was killed by signal 9 (Killed) / die
+fn TypeError: workers(): the result has a function, which can't leave its worker / fn
+slow TimeoutError: workers(): the item timed out after 500ms / slow
+[("c", "c!")]
+send(): the item has a function, which can't be sent to a worker
+0
+bad item boom 73 1
+c c!
+[true, true, true, false, false] 2 3
+true 2 4
+4 <workers: 1, 0 pending, 2 dropped>
+true false false 2
+caught bad item
+pool ("d", "d!")
+tick 
+["this workers stream was opened before this worker started; open it in the worker's function"]
+sabf: workers ["sabf: worker", "sabf: worker"]
+workers(): the pool's template process (pid PID) was killed by signal 9 (Killed); the pool is closed
+<workers: 2, closed>

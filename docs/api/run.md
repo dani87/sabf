@@ -1,7 +1,7 @@
 # Running commands
 
-`run()` starts a command and waits for it, `parallel()` runs a function for many items at once, and `sleep()` and
-`wait_for()` wait. Commands get the variables in [`env`](sys.md#env), and `--dry-run` records commands instead of
+`run()` starts a command and waits for it, `parallel()` runs a function for many items at once, `workers()` keeps
+a pool of processes running a function for items as they come, and `sleep()` and `wait_for()` wait. Commands get the variables in [`env`](sys.md#env), and `--dry-run` records commands instead of
 running them (see [`sys.dry_run`](sys.md#sysdry_run)).
 
 Signatures are written as in [Built-in functions](builtins.md): `name=value` can also be given by name.
@@ -228,6 +228,147 @@ no port for db1 | db1 1
 
 `sys.exit()` in a call lets the running calls finish, then ends the script. `parallel()` can't be used inside a
 call, which is a ValueError.
+
+### workers
+
+`workers(fn, count=4, queue=10000, timeout=nil, errors="raise")`
+
+Starts `count` workers (1 to 1024) that call `fn(item)` for the items the script sends them, and returns the pool.
+`parallel()` runs a list it's given and ends; a pool keeps running while the script does other work, takes items as
+they come (addresses to look up while the script watches the firewall, say), and hands back each result as soon as
+it's ready.
+
+```sabf
+def has_lines(path):
+    return len(fs.read(path).splitlines()) > 0
+
+pool = workers(has_lines, count=2)
+for path in ["/etc/passwd", "/etc/group"]:
+    pool.send(path)
+print(pool)
+for path, ok in sorted(list(pool)):
+    print(path, ok)
+```
+
+```output
+<workers: 2, 2 pending, 0 dropped>
+/etc/group true
+/etc/passwd true
+```
+
+**Results.** [`pool.send(item)`](#streamsend) returns at once: a free worker takes the item, or it waits in the
+pool's queue. The pool is a stream of `(item, result)` tuples, in the order the items finish, so the item comes
+with its result. `pool.pending` counts the items sent whose results haven't been read: queued, running or finished.
+A `for` loop over the pool ends once nothing is pending, and the pool stays open for more; `list(pool)` takes
+everything pending. As a source of [`events()`](events.md#events), the pool never ends by itself: its results
+arrive as events, next to the timer and the other sources.
+
+```sabf
+def double(n):
+    sleep(20ms)
+    return n * 2
+
+pool = workers(double, count=1)
+for n in range(3):
+    pool.send(n)
+done = 0
+for name, item in events({"pool": pool, "tick": every(10s)}):
+    if name == "pool":
+        print(item)
+        done += 1
+        if done == 3:
+            break
+print(pool.pending)
+```
+
+```output
+(0, 0)
+(1, 2)
+(2, 4)
+0
+```
+
+**The workers.** Each worker is a copy of the script as it was when `workers()` was called: what was defined before
+is there, later changes aren't, and neither is a file or stream the script opens later. One opened before can't be
+used in `fn`, as in [`parallel()`](#parallel). An item and a result can be any value `parallel()` can return; an
+item that has a function in it is a TypeError at `send()`. A worker runs one item at a time and then waits for the
+next, so a global that `fn` changes stays changed in that worker, for the next items it runs. What a worker prints
+is held and printed when its result is read. Output of a command a worker started in the background (`&`) and left
+running is printed with whichever of its items is read next.
+
+**Errors and timeouts.** With `errors="raise"`, an error in `fn` is raised from the loop that reads its result, with
+`e.item` added. The pool goes on working, so a script can catch the error and loop again. With `errors="collect"`,
+the error value is the result. `timeout=` limits each item: a worker that takes longer is killed, with the commands it
+started, and its item's result is a TimeoutError. A worker that dies another way gives its item a RuntimeError.
+Either way a new worker takes its place.
+
+```sabf
+def lookup(name):
+    if name == "slow":
+        sleep(10s)
+    if name == "bad":
+        raise ValueError("no such host")
+    return len(name)
+
+pool = workers(lookup, count=3, timeout=200ms, errors="collect")
+for name in ["web", "slow", "bad"]:
+    pool.send(name)
+for name, r in sorted(list(pool), key=lambda t: t[0]):
+    print(name, type(r), r)
+
+pool = workers(lookup, count=1)
+pool.send("bad")
+pool.send("web")
+try:
+    for name, r in pool:
+        print(name, r)
+except ValueError as e:
+    print("failed:", e.item, e)
+print(list(pool))
+```
+
+```output
+bad error no such host
+slow error workers(): the item timed out after 200ms
+web int 3
+failed: bad no such host
+[("web", 3)]
+```
+
+**A full queue.** `queue=` limits the items waiting for a free worker. When it's full, `send()` returns `false` and
+`pool.dropped` counts the item, so a script that falls behind keeps going and can report how much it skipped;
+`send(item, wait=true)` waits for a worker to take one instead. Results that finished but haven't been read aren't
+limited: reading them is the script's job.
+
+**Closing.** `pool.close()` kills the workers and drops what's queued or unread. A pool is also closed when it's no
+longer used, and its workers end with the script. A helper process starts and replaces the workers (it shows as
+`sabf: workers` in `ps`, the workers as `sabf: worker`); if it's killed, the pool closes with a RuntimeError.
+`sys.exit()` in `fn` ends the script when that item's result is read. `workers()` can't be used in a `parallel()` or
+`workers()` worker, or in a serve hook, which is a ValueError.
+
+### stream.send
+
+`pool.send(item, wait=false)`
+
+Gives `item` to a [`workers()`](#workers) pool: `true` once a free worker has it or it's queued. With the queue full
+it returns `false` and adds one to `pool.dropped`, or with `wait=true` waits for a worker to take an item. An item
+that can't be sent (a function in it) is a TypeError, and a closed pool a ValueError.
+
+```sabf
+pool = workers(lambda x: sleep(100ms), count=1, queue=1)
+print([pool.send(i) for i in range(4)], pool.dropped)
+print(pool.send(9, wait=true), pool.pending)
+pool.close()
+pool.send(10)
+```
+
+```output
+[true, true, false, false] 2
+true 3
+[stderr]
+ValueError: send(): the workers pool is closed on line 5
+[exit 1]
+```
 
 ### sleep
 
