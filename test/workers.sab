@@ -141,10 +141,18 @@ pool = workers(square, count=2)
 me = fs.readlink("/proc/self")
 template = fs.read("/proc/" + me + "/task/" + me + "/children").split()[-1]
 kids = fs.read("/proc/" + template + "/task/" + template + "/children").split()
-print(fs.read("/proc/" + template + "/comm").strip(), [fs.read("/proc/" + k + "/comm").strip() for k in kids])
-# sabf: workers ["sabf: worker", "sabf: worker"]
+def name(pid):
+    return fs.read("/proc/" + pid + "/comm").strip()
+# a new worker has the template's name until its prctl() runs
+wait_for(lambda: all([name(k) == "sabf: worker" for k in kids]), timeout=5s, what="the workers' names")
+print(name(template), [name(k) for k in kids])  # sabf: workers ["sabf: worker", "sabf: worker"]
+def ended(pid):  # gone, or a zombie: once the template is dead, a container's PID 1 may never reap them
+    try:
+        return "State:\tZ" in fs.read("/proc/" + pid + "/status")
+    except OSError:
+        return true
 run("kill", "-9", template)
-wait_for(lambda: not any([fs.exists("/proc/" + k) for k in kids]), timeout=5s, what="the workers to end")
+wait_for(lambda: all([ended(k) for k in kids]), timeout=5s, what="the workers to end")
 try:
     pool.send(1)
 except RuntimeError as e:
