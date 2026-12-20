@@ -1186,7 +1186,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
     }
     if (S->serve || S->deadline != 0)
         sabf_raise(S, ERR_VALUE, line, "%s() is already running", S->serve ? S->serve->name : fname);
-    if (S->worker) sabf_raise(S, ERR_VALUE, line, "%s() can't run inside parallel()", fname);
+    if (S->worker) sabf_raise(S, ERR_VALUE, line, "%s() can't run in a parallel() or workers() worker", fname);
 
     audit_begin(S, fname, line);
     for (int i = 0; i < count; ++i) {

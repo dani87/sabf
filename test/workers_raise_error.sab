@@ -1,0 +1,12 @@
+# errors="raise" (the default): an error in fn comes out of the `for` that reads its result, after what the worker
+# printed for the item, with the worker's line
+def check(x):
+    print("checking", x)
+    return 10 // x
+
+pool = workers(check, count=1)
+pool.send(0)
+for item, result in pool:
+    print("not reached")
+# checking 0
+# ZeroDivisionError: Floor division by zero on line 5

@@ -41,15 +41,16 @@ Signatures are written as in [Built-in functions](builtins.md): `[x]` can be lef
 `events(sources, timeout=nil)`
 
 A stream of `(name, item)` tuples from the sources in the dict `sources`, whichever has an item first. A source can be
-any stream ([`fw.packets()`](fw.md#fwpackets), [`journal.follow()`](journal.md#journalfollow), [`every()`](#every)
-or another `events()`) or a file from [`fs.follow()`](fs.md#fsfollow). The keys are the names, and can be any dict
+any stream ([`fw.packets()`](fw.md#fwpackets), [`journal.follow()`](journal.md#journalfollow), [`every()`](#every),
+a [`workers()`](run.md#workers) pool or another `events()`) or a file from [`fs.follow()`](fs.md#fsfollow). The keys are the names, and can be any dict
 key.
 
 - **A source that ends** gives `(name, nil)` once and is then left out. A source ends at its own `timeout=`, counted
   from its last item, when its program exits (`journal.follow()`), or when the script closes it. `events()` ends once
   all of its sources have.
 - **A source that raises** raises out of the `for`, and is left out from then on: a script can catch the error and
-  go on looping over the same `events()` stream with the other sources.
+  go on looping over the same `events()` stream with the other sources. A `workers()` pool stays in: its error is
+  one item's, and the next items' results still come.
 - **`timeout=`** ends the stream after that many seconds without an item from any source.
 - **Taking turns:** when several sources have items, each gives one in turn, so a busy source can't hold up the
   others. One source's items keep their order.

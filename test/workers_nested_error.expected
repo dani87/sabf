@@ -1,0 +1,3 @@
+[stderr]
+ValueError: workers() can't be used in a parallel() or workers() worker on line 2
+[exit 1]

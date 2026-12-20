@@ -248,6 +248,17 @@ typedef struct {
 // list() and close(). It ends when next gives nil, after `idle` seconds without an item, or on close().
 // events() (events.c) watches fd and fd2 and asks next not to wait.
 typedef struct ObjStream ObjStream;
+// What a kind of stream adds to the generic part (NULL for none; workers() pools in parallel.c)
+typedef struct {
+    bool (*attribute)(ObjStream *s, const char *name, Value *out);  // its own attributes; false for none
+    // its own methods (close() too, if it has more to do); false for a name it doesn't know
+    bool (*method)(SabfState *S, Value target, const char *name, Value *args, int argc, const char *const *kwnames,
+                   int kwcount, int line, Value *out);
+    void (*format)(ObjStream *s, char *text, size_t size);  // what print shows
+    void (*drop)(ObjStream *s);  // in a forked worker: closes this process's copies of its other fds, nothing more
+    bool stays_open;   // a nil from next ends a `for` but doesn't close it (a pool with nothing pending)
+    bool item_errors;  // an error from next belongs to one item: events() keeps asking the stream
+} StreamOps;
 struct ObjStream {
     Obj         obj;
     const char *name;   // what made it, for printing ("fw.packets")
@@ -255,6 +266,7 @@ struct ObjStream {
     int         fd;     // -1 once closed
     int         fd2;    // another fd to watch for it, or -1 (journal.follow: journalctl's stderr)
     bool        inherited;  // a worker's copy of a stream the script had open: closed there, using it says why
+    const StreamOps *ops;   // NULL for a plain stream
     double      idle;   // seconds without an item before it ends (0: never)
     // The next item, nil at the end, or VAL_UNDEF when there's none by `until` (monotonic seconds; 0: no limit;
     // < 0: don't wait at all). VAL_UNDEF only once fd and fd2 have nothing left to read, or events() would spin.
@@ -713,7 +725,8 @@ Value       stream_take(SabfState *S, Value v, double until, int line);  // as n
 void        stream_close(ObjStream *s);
 void        raise_inherited(SabfState *S, Obj *o, int line) SABF_NORETURN;  // a worker used a file or stream it inherited
 bool        stream_attribute(SabfState *S, Value v, const char *name, Value *out);
-Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line);
+Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                               const char *const *kwnames, int kwcount, int line);
 Value       fw_packets(SabfState *S, int argc, Value *args, int line);  // nflog.c
 const char *ip_proto_name(int proto);  // nflog.c: 6 -> "tcp"; NULL if it has no name
 Value       net_conntrack(SabfState *S, int argc, Value *args, int line);       // conntrack.c

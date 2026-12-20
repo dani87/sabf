@@ -1,0 +1,19 @@
+TypeError: workers() fn must be a function, not int
+TypeError: workers() count must be an int, not string
+ValueError: workers() count must be 1 to 1024
+ValueError: workers() count must be 1 to 1024
+ValueError: workers() queue must be 0 to 2147483647
+TypeError: workers() queue must be an int, not float
+TypeError: workers() timeout must be a number of seconds, not string
+ValueError: workers() timeout must be more than 0 and at most 1e9 seconds
+ValueError: workers() errors must be "raise" or "collect"
+TypeError: workers() takes 1 to 5 arguments, got 0
+<workers: 1, 0 pending, 0 dropped>
+TypeError: send() takes 1 to 2 arguments, got 0
+TypeError: send() wait must be true or false, not int
+TypeError: send() got an unexpected keyword argument 'block'
+TypeError: send(): the item has a function, which can't be sent to a worker
+ValueError: send(): the item is nested too deeply (or contains itself)
+TypeError: close() takes 0 argument(s), got 1
+AttributeError: A workers stream has no method 'pause'
+0 0

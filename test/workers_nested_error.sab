@@ -1,0 +1,3 @@
+# workers() can't be used in a worker: here a parallel() worker's error ends the script
+parallel(lambda x: workers(print), [1])
+# ValueError: workers() can't be used in a parallel() or workers() worker on line 2

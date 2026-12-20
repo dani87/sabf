@@ -1,0 +1,153 @@
+# workers(fn, count=4, queue=10000, timeout=nil, errors="raise"): a pool of long-lived workers. send() hands it an
+# item; results come out of the pool, a stream, as (item, result) tuples in the order they finish.
+def square(n):
+    return n * n
+
+pool = workers(square, count=2)
+print(pool)  # <workers: 2, 0 pending, 0 dropped>
+for n in range(5):
+    print(pool.send(n), end=" ")  # true true true true true
+print()
+print(pool, pool.pending)  # <workers: 2, 5 pending, 0 dropped> 5
+print(sorted(list(pool)))  # [(0, 0), (1, 1), (2, 4), (3, 9), (4, 16)]
+print(pool.pending, pool.closed)  # 0 false
+# with nothing pending a `for` ends at once, and the pool stays open for more
+for item, result in pool:
+    print("not reached")
+pool.send(12)
+for item, result in pool:
+    print(item, result)  # 12 144
+pool.close()
+print(pool, pool.closed, pool.pending)  # <workers: 2, closed> true 0
+for item, result in pool:
+    print("not reached")
+try:
+    pool.send(1)
+except ValueError as e:
+    print(e)  # send(): the workers pool is closed
+
+# the workers are the script as it was at workers(): a later change isn't seen, and a file opened later isn't there
+limit = 10
+def fds():
+    out = []
+    for n in fs.listdir("/proc/self/fd"):
+        if int(n) < 3:
+            continue  # stdin, stdout and stderr: whatever the test was started with
+        try:
+            out.append(fs.readlink("/proc/self/fd/" + n).split(":")[0])
+        except OSError:
+            pass  # listdir's own
+    return sorted(out)
+pool = workers(lambda x: [limit, fds()], count=1)
+limit = 99
+passwd = fs.open("/etc/passwd")
+pool.send(1)
+for item, result in pool:
+    print(result[0], "/etc/passwd" in result[1], result[1].count("socket"))  # 10 false 1
+
+# what a worker prints is held, and printed when its result is read; long-lived: a worker keeps its globals
+seen = 0
+def talk(x):
+    global seen
+    seen += 1
+    print("working on", x)
+    print("  done with", x)
+    return seen
+pool = workers(talk, count=1)
+pool.send("a")
+pool.send("b")
+print("script")
+for item, result in pool:
+    print(item, result)
+# script
+# working on a
+#   done with a
+# a 1
+# working on b
+#   done with b
+# b 2
+
+# errors="collect": the error is the result, with e.item; a worker that dies or runs out of time is replaced
+def job(x):
+    if x == "boom":
+        raise ValueError("bad item")
+    if x == "slow":
+        sleep(10s)
+    if x == "die":
+        run("sh", "-c", "kill -9 $PPID")
+    if x == "fn":
+        return print
+    return x + "!"
+pool = workers(job, count=2, timeout=0.5s, errors="collect")
+for x in ["a", "boom", "slow", "die", "fn", "b"]:
+    pool.send(x)
+for item, r in sorted(list(pool), key=lambda t: t[0]):
+    print(item, type(r) == "error" and r.kind.name + ": " + str(r) + " / " + r.item or r)
+# a a!
+# b b!
+# boom ValueError: bad item / boom
+# die RuntimeError: workers(): the worker running the item was killed by signal 9 (Killed) / die
+# fn TypeError: workers(): the result has a function, which can't leave its worker / fn
+# slow TimeoutError: workers(): the item timed out after 500ms / slow
+pool.send("c")
+print(list(pool))  # [("c", "c!")]
+try:
+    pool.send(print)
+except TypeError as e:
+    print(e)  # send(): the item has a function, which can't be sent to a worker
+print(pool.pending)  # 0
+
+# errors="raise" (the default): the error comes out of the `for`, and the pool keeps working
+pool = workers(job, count=1)
+pool.send("boom")
+pool.send("c")
+try:
+    for item, r in pool:
+        print("not reached")
+except ValueError as e:
+    print(e, e.item, e.line, pool.pending)  # bad item boom 71 1
+for item, r in pool:
+    print(item, r)  # c c!
+
+# a full queue: send() gives false and counts it in dropped; send(item, wait=true) waits for a worker to take one
+pool = workers(lambda x: sleep(0.2s), count=1, queue=2)
+print([pool.send(i) for i in range(5)], pool.dropped, pool.pending)  # [true, true, true, false, false] 2 3
+print(pool.send(9, wait=true), pool.dropped, pool.pending)  # true 2 4
+print(len(list(pool)), pool)  # 4 <workers: 1, 0 pending, 2 dropped>
+pool = workers(lambda x: sleep(0.2s), count=1, queue=0)
+print(pool.send(1), pool.send(2), pool.send(3, wait=false), pool.dropped)  # true false false 2
+
+# in events(): results arrive as events; an item's error is raised there too, and the pool stays a source
+pool = workers(job, count=1)
+pool.send("boom")
+pool.send("d")
+ev = events({"pool": pool, "tick": every(0.5s)})
+for round in range(2):
+    try:
+        for name, item in ev:
+            print(name, name == "pool" and item or "")  # pool ("d", "d!")
+            if name == "tick":
+                break  # tick
+    except ValueError as e:
+        print("caught", e)  # caught bad item
+
+# a pool the script has can't be used in a parallel() worker
+print(parallel(lambda x: pool.send(x), [1], errors="collect"))
+# ["this workers stream was opened before this worker started; open it in the worker's function"]
+
+# a template process ("sabf: workers") starts every worker ("sabf: worker"); if it dies, so do they, and the pool
+# closes with a RuntimeError
+pool = workers(square, count=2)
+me = fs.readlink("/proc/self")
+template = fs.read("/proc/" + me + "/task/" + me + "/children").split()[-1]
+kids = fs.read("/proc/" + template + "/task/" + template + "/children").split()
+print(fs.read("/proc/" + template + "/comm").strip(), [fs.read("/proc/" + k + "/comm").strip() for k in kids])
+# sabf: workers ["sabf: worker", "sabf: worker"]
+run("kill", "-9", template)
+wait_for(lambda: not any([fs.exists("/proc/" + k) for k in kids]), timeout=5s, what="the workers to end")
+try:
+    pool.send(1)
+except RuntimeError as e:
+    print(str(e).replace(template, "PID"))
+    # workers(): the pool's template process (pid PID) was killed by signal 9 (Killed); the pool is closed
+print(pool)  # <workers: 2, closed>

@@ -1,0 +1,4 @@
+checking 0
+[stderr]
+ZeroDivisionError: Floor division by zero on line 5
+[exit 1]

@@ -20,6 +20,10 @@ def hook(r):
             serve.auth(hook, listen=sock)
         except ValueError as e:
             print(e)  # serve.auth() is already running
+        try:
+            workers(print)
+        except ValueError as e:
+            print(e)  # workers() can't be used in a serve hook
     if r.path == "/body": return {"body": "hello"}
     if r.path == "/error": return 1 // 0  # allowed: on_error="allow"
     if r.path == "/echo": return {"body": r.body}
