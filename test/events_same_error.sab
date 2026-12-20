@@ -1,0 +1,3 @@
+# one source under two names is a ValueError
+t = every(1)
+events({"a": t, "b": every(2), "c": t})

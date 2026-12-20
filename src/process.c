@@ -952,3 +952,21 @@ double limit_deadline(SabfState *S, double deadline, int line) {
     deadline_check(S, line);
     return deadline == 0 || S->deadline < deadline ? S->deadline : deadline;
 }
+
+// poll()'s timeout in ms for a wait until `until` (as for a stream's next: 0 = no limit, < 0 = don't wait),
+// cut to a serve hook's time left (which raises once it has passed). False once `until` itself has passed.
+bool until_ms(SabfState *S, double until, int *ms, int line) {
+    if (until < 0) {
+        *ms = 0;
+        return true;
+    }
+    double d = limit_deadline(S, until, line);
+    if (!d) {
+        *ms = -1;
+        return true;
+    }
+    double left = d - monotonic_seconds();
+    if (left <= 0 && d == until) return false;
+    *ms = left <= 0 ? 1 : left > 86400 ? 86400000 : (int)(left * 1000) + 1;
+    return true;
+}

@@ -1,0 +1,26 @@
+# events() with journal.follow, through the stand-in journalctl (test/fakebin, see journal_fake.sab)
+env["PATH"] = fs.abspath("test/fakebin") + ":" + env["PATH"]
+
+# journal entries as they come, among ticks; the journal ends after its own timeout
+logs = journal.follow("nginx", timeout=0.3)
+got = []
+for kind, item in events({"journal": logs, "tick": every(10)}, timeout=2):
+    got.append(kind + ":" + (str(item["fields"]["__CURSOR"]) if item != nil else "nil"))
+    if item == nil:
+        break
+print(got)  # ["journal:args", "journal:c1", "journal:c2", "journal:c3", "journal:c4", "journal:nil"]
+print(logs.closed)  # true
+
+# a source that raises raises out of the for; it's dropped, so the loop can go on with the others
+ev = events({"bad": journal.follow(match={"FAIL": 1}), "tick": every(0.5)})  # well after journalctl has failed
+ticks = 0
+while ticks < 2:
+    try:
+        for kind, now in ev:
+            print(kind, type(now))  # tick time (twice)
+            ticks += 1
+            if ticks == 2:
+                break
+    except Error as e:
+        print(e.kind.name + ":", e)  # CommandError: journal.follow(): journalctl: Failed to add match ...
+# needs: full (left out of MODULES=core builds)

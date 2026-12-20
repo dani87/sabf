@@ -85,7 +85,7 @@ static void keep_err(Jc *j) {
 }
 
 // The next line of output, NUL-terminated in place: 1, 0 at the end, -1 when deadline (monotonic seconds,
-// 0: none) passed, -2 on an error (errno)
+// 0: none, < 0: don't wait) passed, -2 on an error (errno)
 static int jc_line(Jc *j, double deadline, char **line, size_t *n) {
     for (;;) {
         char *nl = j->len > j->off ? memchr(j->buf + j->off, '\n', j->len - j->off) : NULL;
@@ -116,8 +116,8 @@ static int jc_line(Jc *j, double deadline, char **line, size_t *n) {
             j->buf = buf;
             j->cap = cap;
         }
-        int ms = -1;
-        if (deadline) {
+        int ms = deadline < 0 ? 0 : -1;
+        if (deadline > 0) {
             double left = deadline - monotonic_seconds();
             if (left <= 0) return -1;
             ms = left > 86400 ? 86400000 : (int)(left * 1000) + 1;
@@ -125,6 +125,7 @@ static int jc_line(Jc *j, double deadline, char **line, size_t *n) {
         struct pollfd fds[2] = {{j->out, POLLIN, 0}, {j->err, POLLIN, 0}};
         int r = poll(fds, j->err >= 0 ? 2 : 1, ms);
         if (r < 0 && errno != EINTR) return -2;
+        if (r == 0 && deadline < 0) return -1;
         if (r <= 0) continue;
         if (j->err >= 0 && fds[1].revents) keep_err(j);
         if (!fds[0].revents) continue;
@@ -597,19 +598,19 @@ static Value journal_read(SabfState *S, int argc, Value *args, int line) {
 
 // ---- journal.follow ----
 
-static Value next_entry(SabfState *S, ObjStream *s, int line) {
+static Value next_entry(SabfState *S, ObjStream *s, double until, int line) {
     Jc *j = s->data;
     Query q;
     memset(&q, 0, sizeof(q));
     q.fname = "journal.follow";
     q.follow = true;
     q.grep = s->keep.type != VAL_NIL;
-    double deadline = s->idle > 0 ? monotonic_seconds() + s->idle : 0;
     for (;;) {
         char *text;
         size_t n;
-        int r = jc_line(j, deadline, &text, &n);
-        if (r == -1) return make_nil();
+        int r = jc_line(j, until, &text, &n);
+        s->fd2 = j->err;  // closed when journalctl is done
+        if (r == -1) return make_undef();
         if (r == -2) sabf_raise(S, ERR_OS, line, "journal.follow(): reading journalctl's output: %s", strerror(errno));
         if (r == 0) {
             int status = jc_finish(j);
@@ -707,6 +708,7 @@ static Value journal_follow(SabfState *S, int argc, Value *args, int line) {
     s->data = j;
     jc_start(S, &q, j, program, argv, line);  // on an error the stream closes when collected
     s->fd = j->out;
+    s->fd2 = j->err;
     s->num = j->pid;
     S->sp = base;
     return v;

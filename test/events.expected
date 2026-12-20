@@ -1,0 +1,18 @@
+<every 10> <every 0> false
+time true
+true []
+true
+log one
+log two
+log three
+log nil
+tick nil
+true true
+["a:a1", "b:b1", "a:a2", "b:b2", "a:a3", "b:nil", "a:nil"]
+[(1, nil)]
+<events 1> false
+[] true true
+true false []
+time
+inner x time
+inner x time

@@ -1,0 +1,3 @@
+[stderr]
+ValueError: events(): "a" and "c" are the same source on line 3
+[exit 1]

@@ -1,0 +1,2 @@
+# a file opened with fs.open() can't be a source: only fs.follow() files wait for more
+events({"conf": fs.open("test/events.sab")})

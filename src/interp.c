@@ -3195,4 +3195,5 @@ void define_builtins(SabfState *S) {
     define_serve(S);
     define_fw(S);
     define_window(S);
+    define_events(S);
 }

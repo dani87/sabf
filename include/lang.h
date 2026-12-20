@@ -245,14 +245,19 @@ typedef struct {
 
 // An endless source of items read from an fd, such as fw.packets() (value.c has the generic part): `for`,
 // list() and close(). It ends when next gives nil, after `idle` seconds without an item, or on close().
+// events() (events.c) watches fd and fd2 and asks next not to wait.
 typedef struct ObjStream ObjStream;
 struct ObjStream {
     Obj         obj;
     const char *name;   // what made it, for printing ("fw.packets")
     int64_t     num;    // printed after the name (fw.packets: the group)
     int         fd;     // -1 once closed
+    int         fd2;    // another fd to watch for it, or -1 (journal.follow: journalctl's stderr)
     double      idle;   // seconds without an item before it ends (0: never)
-    Value     (*next)(SabfState *S, ObjStream *s, int line);  // the next item, or nil at the end (s rooted)
+    // The next item, nil at the end, or VAL_UNDEF when there's none by `until` (monotonic seconds; 0: no limit;
+    // < 0: don't wait at all). VAL_UNDEF only once fd and fd2 have nothing left to read, or events() would spin.
+    // s is rooted.
+    Value     (*next)(SabfState *S, ObjStream *s, double until, int line);
     void      (*close)(ObjStream *s);  // closes fd and frees data; may run during a collection
     void       *data;   // the source's own state
     Value       keep;   // a value the source needs, marked by the collector (journal.follow: its grep pattern)
@@ -511,6 +516,7 @@ bool past_deadline(const SabfState *S);
 void deadline_stop(SabfState *S, int line) SABF_NORETURN;
 double limit_seconds(SabfState *S, double seconds, int line);  // a wait (0 = unlimited) cut to the hook's time left
 double limit_deadline(SabfState *S, double deadline, int line);  // a monotonic deadline (0 = none), the same way
+bool   until_ms(SabfState *S, double until, int *ms, int line);  // poll()'s timeout for a stream's `until`
 #ifndef SABF_CORE
 void serve_child(const SabfState *S);  // serve.c: in a child, the mask from before serve.auth(), its fds closed
 #endif
@@ -688,17 +694,20 @@ void env_load(SabfState *S, const char *name);   // one variable into env, or al
 // fs.c helpers shared with json.c
 const char *fs_path_arg(SabfState *S, const char *fname, Value v, int line);
 Value       file_readline(SabfState *S, Value file, int line);  // nil at the end; file rooted
+Value       file_readline_until(SabfState *S, Value file, double until, int line);  // VAL_UNDEF: none by until
 bool        file_attribute(SabfState *S, Value v, const char *name, Value *out);
 Value       call_file_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                              const char *const *kwnames, int kwcount, int line);
 void        free_file(SabfState *S, ObjFile *f);  // closes it; for the collector
 void        define_window(SabfState *S);  // window.c: window()
+void        define_events(SabfState *S);  // events.c: events(), every()
 bool        window_attribute(SabfState *S, Value v, const char *name, Value *out);
 int64_t     window_length(SabfState *S, Value v);  // the keys with recent hits; v rooted
 Value       call_window_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                                const char *const *kwnames, int kwcount, int line);
 ObjStream  *new_stream(SabfState *S, const char *name);  // value.c: fd -1, no callbacks yet
 Value       stream_next(SabfState *S, Value v, int line);   // the next item, or nil at the end; v rooted
+Value       stream_take(SabfState *S, Value v, double until, int line);  // as next: VAL_UNDEF for none by until
 void        stream_close(ObjStream *s);
 bool        stream_attribute(SabfState *S, Value v, const char *name, Value *out);
 Value       call_stream_method(SabfState *S, Value target, const char *name, Value *args, int argc, int kwcount, int line);
@@ -813,6 +822,7 @@ static inline Value make_int(int64_t i) { Value v; v.type = VAL_INT; v.as.i = i;
 static inline Value make_float(double f) { Value v; v.type = VAL_FLOAT; v.as.f = f; return v; }
 static inline Value make_bool(int boolean) { Value v; v.type = VAL_BOOL; v.as.i = boolean ? 1 : 0; return v; }
 static inline Value make_nil(void) { Value v; v.type = VAL_NIL; v.as.i = 0; return v; }
+static inline Value make_undef(void) { Value v; v.type = VAL_UNDEF; v.as.i = 0; return v; }
 Value make_string(SabfState *S, const char *s, size_t len);
 Value make_bytes(SabfState *S, const unsigned char *data, size_t len);
 Value make_text(SabfState *S, const char *s, size_t len, size_t length);  // s is valid UTF-8 of `length` chars

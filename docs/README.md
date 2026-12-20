@@ -66,6 +66,7 @@ moving the uplink into a bridge, forward auth for nginx and Traefik, banning log
 - [re: regular expressions](api/re.md): `re.search`, `re.findall`, `re.sub`, patterns, matches and flags
 - [time: dates, times and zones](api/time.md): `time.now`, `time.at`, `time.parse`, Time values
 - [window: counting events over time](api/window.md): `window()` and its methods
+- [events: waiting on several sources at once](api/events.md): `events()`, `every()`
 - [net: reaching hosts and reading the network](api/net.md): `tcp_check`, `resolve`, links, addresses, routes,
   neighbors, sockets, conntrack
 - [IP addresses and networks](api/ip.md): `net.ip()`, `net.cidr()` and their attributes and methods

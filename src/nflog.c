@@ -208,10 +208,9 @@ static Value packet_dict(SabfState *S, const uint8_t *m, size_t mlen, int line) 
     return S->stack[--S->sp];
 }
 
-// The next logged packet, waiting for it; nil after s->idle seconds without one
-static Value next_packet(SabfState *S, ObjStream *s, int line) {
+// The next logged packet, waiting for it until `until`
+static Value next_packet(SabfState *S, ObjStream *s, double until, int line) {
     Packets *p = s->data;
-    double deadline = s->idle > 0 ? monotonic_seconds() + s->idle : 0;
     for (;;) {
         while (p->off + NL_HDR <= p->len) {
             const uint8_t *m = p->buf + p->off;
@@ -225,16 +224,12 @@ static Value next_packet(SabfState *S, ObjStream *s, int line) {
             p->off += (mlen + 3u) & ~3u;
             if (type == ULOG_MSG(ULOG_PACKET) && mlen >= NL_HDR + NFGEN_HDR) return packet_dict(S, m, mlen, line);
         }
-        int ms = -1;
-        double until = limit_deadline(S, deadline, line);  // a serve hook's time limit
-        if (until) {
-            double left = until - monotonic_seconds();
-            if (left <= 0) return make_nil();
-            ms = left > 86400 ? 86400000 : (int)(left * 1000) + 1;
-        }
+        int ms;
+        if (!until_ms(S, until, &ms, line)) return make_undef();
         struct pollfd pfd = {s->fd, POLLIN, 0};
         int r = poll(&pfd, 1, ms);
         if (r < 0 && errno != EINTR) sabf_raise(S, ERR_OS, line, "fw.packets(): %s", strerror(errno));
+        if (r == 0 && until < 0) return make_undef();
         if (r <= 0) continue;
         ssize_t got = recv(s->fd, p->buf, sizeof(p->buf), MSG_DONTWAIT);
         // ENOBUFS: the kernel dropped packets because we didn't read fast enough; carry on with the next
