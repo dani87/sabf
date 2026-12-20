@@ -1,0 +1,51 @@
+# parallel() workers can't use the files and streams the script has open: a worker would share a file's read
+# position with the script and could take a stream's items. Each worker drops them; files opened in fn work.
+tmp = run("mktemp", "-d").out.strip()
+path = fs.join(tmp, "lines.txt")
+fs.write(path, "".join(["line " + str(i) + "\n" for i in range(1, 5001)]))
+
+f = fs.open(path)
+print(f.readline())  # line 1
+t = every(10s)
+def use(what):
+    if what == "file":  # 3000 lines: past what the script has buffered, so the read would move the shared position
+        for i in range(3000):
+            line = f.readline()
+        return line
+    if what == "closed":
+        return f.closed
+    if what == "stream":
+        for now in t:
+            return now
+    if what == "stream closed":
+        return t.closed
+    if what == "own file":
+        return fs.open(path).readline()  # opened in the worker: works
+    if what == "close":
+        f.close()  # closing its own copy is fine
+        return "closed"
+for r in parallel(use, ["file", "closed", "stream", "stream closed", "own file", "close"], errors="collect"):
+    print(type(r) == "error" and r.kind.name + ": " + str(r).replace(tmp, "TMP") or r)
+# ValueError: TMP/lines.txt was opened before this worker started; open it in the worker's function
+# true
+# ValueError: this every stream was opened before this worker started; open it in the worker's function
+# true
+# line 1
+# closed
+
+# nor as a source of events() made in the worker: it would look closed and end at once
+fl = fs.follow(path)
+def watch(src):
+    for name, item in events({"a": src}):
+        return item
+for r in parallel(watch, [t, fl], errors="collect"):
+    print(r.kind.name + ": " + str(r).replace(tmp, "TMP"))
+# ValueError: this every stream was opened before this worker started; open it in the worker's function
+# ValueError: TMP/lines.txt was opened before this worker started; open it in the worker's function
+fl.close()
+
+# the script's own file and stream are untouched
+for i in range(2500):
+    line = f.readline()
+print(line, f.closed, t.closed)  # line 2501 false false
+run("rm", "-r", tmp)

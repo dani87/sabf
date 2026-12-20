@@ -406,6 +406,31 @@ static Value decode(Dec *d, int depth) {
 
 // ---- the worker ----
 
+// Right after the fork: the files and streams the script has open are dropped here, so a worker can't move a file's
+// read position under the script or take a stream's items. Only this process's copies of their fds are closed, and
+// no close callback runs (journal.follow's would stop the script's journalctl); using one raises (check_open,
+// stream_take).
+static void drop_inherited(SabfState *S) {
+    for (Obj *o = S->objects; o; o = o->next) {
+        if (o->type == VAL_FILE) {
+            ObjFile *f = (ObjFile *)o;
+            if (!f->open && f->fd < 0) continue;  // closed already: it says so as usual
+            if (f->fd >= 0) close(f->fd);
+            f->fd = -1;
+            f->open = f->eof = false;
+            f->inherited = true;
+        } else if (o->type == VAL_STREAM) {
+            ObjStream *s = (ObjStream *)o;
+            if (s->fd < 0) continue;
+            close(s->fd);
+            if (s->fd2 >= 0) close(s->fd2);
+            s->fd = s->fd2 = -1;
+            s->close = NULL;
+            s->inherited = true;
+        }
+    }
+}
+
 static void write_all(int fd, const char *p, size_t n) {
     while (n > 0) {
         ssize_t k = write(fd, p, n);
@@ -454,6 +479,7 @@ static void SABF_NORETURN worker_main(SabfState *S, Pool *P, Worker *w, int out,
         if (P->w[i].out >= 0) close(P->w[i].out);
         if (P->w[i].res >= 0) close(P->w[i].res);
     }
+    drop_inherited(S);
     if (dup2(out, 1) < 0) _exit(1);
     close(out);
     S->worker = true;

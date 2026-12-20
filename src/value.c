@@ -936,6 +936,7 @@ ObjStream *new_stream(SabfState *S, const char *name) {
     s->num = 0;
     s->fd = -1;
     s->fd2 = -1;
+    s->inherited = false;
     s->idle = 0;
     s->next = NULL;
     s->close = NULL;
@@ -950,9 +951,19 @@ void stream_close(ObjStream *s) {
     s->fd = -1;
 }
 
+// A parallel() worker's copy of a file or stream the script had open (drop_inherited in parallel.c)
+void raise_inherited(SabfState *S, Obj *o, int line) {
+    if (o->type == VAL_FILE)
+        sabf_raise(S, ERR_VALUE, line, "%s was opened before this worker started; open it in the worker's function",
+                   AS_STRING(((ObjFile *)o)->path)->chars);
+    sabf_raise(S, ERR_VALUE, line, "this %s stream was opened before this worker started; open it in the worker's "
+               "function", ((ObjStream *)o)->name);
+}
+
 // The next item, nil at the end (and then closed), or VAL_UNDEF when there's none by `until` (see ObjStream)
 Value stream_take(SabfState *S, Value v, double until, int line) {
     ObjStream *s = AS_STREAM(v);
+    if (s->inherited) raise_inherited(S, &s->obj, line);
     if (s->fd < 0) return make_nil();
     Value item = s->next(S, s, until, line);
     if (item.type == VAL_NIL) stream_close(s);

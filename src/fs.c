@@ -1545,6 +1545,7 @@ static ObjFile *new_file(SabfState *S, Value path, bool binary, bool append) {
     f->open = true;
     f->eof = false;
     f->follow = false;
+    f->inherited = false;
     f->idle = 0;
     f->dev = f->ino = 0;
     f->off = 0;
@@ -1650,6 +1651,7 @@ void free_file(SabfState *S, ObjFile *f) {
 }
 
 static void check_open(SabfState *S, ObjFile *f, bool for_append, int line) {
+    if (f->inherited) raise_inherited(S, &f->obj, line);
     if (!f->open && !f->eof)
         sabf_raise(S, ERR_VALUE, line, "%s is closed", AS_STRING(f->path)->chars);
     if (f->append != for_append)
