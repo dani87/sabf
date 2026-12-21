@@ -145,7 +145,7 @@ print(parallel(is_dir, ["/etc", "/usr/bin", "/nonexistent"], workers=3))
 Since each call runs in its own process, nothing it changes is seen by the script or the other calls: a global
 it assigns stays as it was. Only the return value comes back, and it can be any value made of `nil`, bools,
 numbers, strings, bytes, lists, dicts, errors, ranges, times and IP values. A function, a file or a pattern can't
-be returned, and is a TypeError.
+be returned, and is a TypeError. To count across calls, use a [shared table](shared.md).
 
 ```sabf
 count = 0
@@ -292,7 +292,8 @@ print(pool.pending)
 is there, later changes aren't, and neither is a file or stream the script opens later. One opened before can't be
 used in `fn`, as in [`parallel()`](#parallel). An item and a result can be any value `parallel()` can return; an
 item that has a function in it is a TypeError at `send()`. A worker runs one item at a time and then waits for the
-next, so a global that `fn` changes stays changed in that worker, for the next items it runs. What a worker prints
+next, so a global that `fn` changes stays changed in that worker, for the next items it runs; a
+[shared table](shared.md) made before the pool is seen and changed by all of them. What a worker prints
 is held and printed when its result is read. Output of a command a worker started in the background (`&`) and left
 running is printed with whichever of its items is read next.
 

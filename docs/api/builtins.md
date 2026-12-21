@@ -11,7 +11,8 @@ How to read a signature:
 | `range(start, stop[, step])` | `step` can be left out, but only goes by position |
 | `print(*values, ...)` | any number of values |
 
-`run`, `parallel`, `sleep` and `wait_for` are in [Running commands](run.md). `window` is in [window](window.md).
+`run`, `parallel`, `sleep` and `wait_for` are in [Running commands](run.md). `window` is in [window](window.md),
+`shared` in [shared](shared.md).
 
 ## Output
 

@@ -1,0 +1,30 @@
+TypeError: shared() takes 1 argument(s), got 0
+TypeError: shared() capacity must be an int, not float
+TypeError: shared() capacity must be an int, not string
+ValueError: shared() capacity must be 1 to 10000000
+ValueError: shared() capacity must be 1 to 10000000
+<shared: 0 of 1 keys>
+TypeError: A list can't be a shared table key (use a string, number, bool, nil, IP address or tuple of those)
+TypeError: A dict can't be a shared table key (use a string, number, bool, nil, IP address or tuple of those)
+TypeError: A list can't be a shared table key (use a string, number, bool, nil, IP address or tuple of those)
+ValueError: A shared table key is at most 64 bytes encoded; this one is 65
+ValueError: A shared table key is at most 64 bytes encoded; this one is 70
+KeyError: "zz"
+TypeError: add() n must be an int or a float, not string
+TypeError: add() n must be an int or a float, not list
+TypeError: add() takes 1 to 2 arguments, got 3
+TypeError: add() got an unexpected keyword argument 'm'
+TypeError: get() takes 1 to 2 arguments, got 0
+TypeError: keys() takes 0 argument(s), got 1
+TypeError: items() takes no keyword arguments
+AttributeError: A shared table has no method 'pop'
+AttributeError: 'shared table' has no attribute 'span'
+TypeError: json.text() can't encode a value of type shared table
+TypeError: parallel(): item 0's result has a shared table, which can't leave its worker
+TypeError: A shared table can't be a dict key (use a string, number, bool, nil, IP address or tuple of those)
+1 1
+OverflowError: Integer overflow
+9223372036854775807
+ValueError: The shared table is full: 2 keys
+2 false
+9.223372036854776e+18 9.223372036854776e+18
