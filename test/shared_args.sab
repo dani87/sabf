@@ -1,0 +1,42 @@
+# shared() and its methods check their arguments; nothing is left half done
+def show(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", e)
+
+show(lambda: shared())  # TypeError: shared() takes 1 argument(s), got 0
+show(lambda: shared(1.5))  # TypeError: shared() capacity must be an int, not float
+show(lambda: shared("10"))  # TypeError: shared() capacity must be an int, not string
+show(lambda: shared(0))  # ValueError: shared() capacity must be 1 to 10000000
+show(lambda: shared(10000001))  # ValueError: shared() capacity must be 1 to 10000000
+print(shared(true))  # <shared: 0 of 1 keys>
+
+t = shared(2)
+t["a"] = 1
+show(lambda: t[[1]])  # TypeError: A list can't be a shared table key (...)
+show(lambda: t.add({"a": 1}))  # TypeError: A dict can't be a shared table key (...)
+show(lambda: t.get(("a", [1])))  # TypeError: A list can't be a shared table key (...)
+show(lambda: t.add("x" * 63))  # ValueError: A shared table key is at most 64 bytes encoded; this one is 65
+show(lambda: t.add(("name", "x" * 60)))  # ValueError: ... this one is 70
+show(lambda: t["zz"])  # KeyError: "zz"
+show(lambda: t.add("a", "2"))  # TypeError: add() n must be an int or a float, not string
+show(lambda: t.add("a", n=[1]))  # TypeError: add() n must be an int or a float, not list
+show(lambda: t.add("a", 2, 3))  # TypeError: add() takes 1 to 2 arguments, got 3
+show(lambda: t.add("a", m=2))  # TypeError: add() got an unexpected keyword argument 'm'
+show(lambda: t.get())  # TypeError: get() takes 1 to 2 arguments, got 0
+show(lambda: t.keys(1))  # TypeError: keys() takes 0 argument(s), got 1
+show(lambda: t.items(x=1))  # TypeError: items() takes no keyword arguments
+show(lambda: t.pop("a"))  # AttributeError: A shared table has no method 'pop'
+show(lambda: t.span)  # AttributeError
+show(lambda: json.text(t))  # TypeError: json.text() can't encode a value of type shared table
+show(lambda: parallel(lambda n: t, [1]))  # TypeError: ... has a shared table, which can't leave its worker
+show(lambda: {t: 1})  # TypeError: A shared table can't be a dict key (...)
+print(t["a"], len(t))  # 1 1: unchanged
+
+t.add("big", 9223372036854775807)
+show(lambda: t.add("big"))  # OverflowError: Integer overflow
+print(t["big"])  # 9223372036854775807: unchanged
+show(lambda: t.add("new"))  # ValueError: The shared table is full: 2 keys
+print(len(t), "new" in t)  # 2 false
+print(t.add("big", -1.0), t["big"])  # 9.223372036854776e+18 9.223372036854776e+18

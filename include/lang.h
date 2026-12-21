@@ -29,6 +29,7 @@ typedef enum {
     VAL_NATIVE, VAL_FUNCTION, VAL_RANGE, VAL_KIND, VAL_ERROR, VAL_NAMESPACE, VAL_DICT, VAL_PATTERN, VAL_MATCH,
     VAL_TIME, VAL_FILE, VAL_IP, VAL_NET, VAL_WINDOW, VAL_STREAM, VAL_MODULE,
     VAL_TUPLE,  // an ObjList that never changes after it's made
+    VAL_SHARED, // a table in memory shared with forked workers (shared.c)
     VAL_ENV, VAL_UNDEF
 } ValueType;
 
@@ -244,6 +245,15 @@ typedef struct {
     Value   hits;   // a dict: key -> list of its hits' monotonic times, oldest first
 } ObjWindow;
 
+// A table from shared(capacity) (shared.c): the mapping it lives in, which forked processes share
+typedef struct SharedMap SharedMap;
+typedef struct {
+    Obj        obj;
+    SharedMap *map;      // NULL once unmapped
+    size_t     size;     // of the mapping
+    size_t     charged;  // counted against the memory limit
+} ObjShared;
+
 // An endless source of items read from an fd, such as fw.packets() (value.c has the generic part): `for`,
 // list() and close(). It ends when next gives nil, after `idle` seconds without an item, or on close().
 // events() (events.c) watches fd and fd2 and asks next not to wait.
@@ -283,7 +293,7 @@ struct ObjStream {
                         (v).type == VAL_DICT || (v).type == VAL_PATTERN || (v).type == VAL_MATCH || \
                         (v).type == VAL_TIME || (v).type == VAL_FILE || (v).type == VAL_IP || (v).type == VAL_NET || \
                         (v).type == VAL_WINDOW || (v).type == VAL_STREAM || (v).type == VAL_MODULE || \
-                        (v).type == VAL_TUPLE || (v).type == VAL_ENV)
+                        (v).type == VAL_TUPLE || (v).type == VAL_SHARED || (v).type == VAL_ENV)
 #define AS_STRING(v)   ((ObjString *)(v).as.obj)
 #define AS_LIST(v)     ((ObjList *)(v).as.obj)  // a list or a tuple
 #define IS_SEQ(v)      ((v).type == VAL_LIST || (v).type == VAL_TUPLE)  // read the same way through AS_LIST
@@ -301,6 +311,7 @@ struct ObjStream {
 #define AS_FILE(v)     ((ObjFile *)(v).as.obj)
 #define AS_STREAM(v)   ((ObjStream *)(v).as.obj)
 #define AS_WINDOW(v)   ((ObjWindow *)(v).as.obj)
+#define AS_SHARED(v)   ((ObjShared *)(v).as.obj)
 #define AS_MODULE(v)   ((ObjModule *)(v).as.obj)
 
 #define STACK_MAX      8192   // temporaries alive during evaluation, across all active calls
@@ -719,6 +730,20 @@ bool        window_attribute(SabfState *S, Value v, const char *name, Value *out
 int64_t     window_length(SabfState *S, Value v);  // the keys with recent hits; v rooted
 Value       call_window_method(SabfState *S, Value target, const char *name, Value *args, int argc,
                                const char *const *kwnames, int kwcount, int line);
+void        define_shared(SabfState *S);  // shared.c: shared()
+// A shared table's operations (shared.c); t and the other values rooted. A missing key raises KeyError.
+bool        shared_attribute(SabfState *S, Value t, const char *name, Value *out);
+int64_t     shared_length(SabfState *S, Value t, int line);
+int64_t     shared_count(Value t);  // without the lock: for truthiness and printing
+int64_t     shared_capacity(Value t);
+Value       shared_get(SabfState *S, Value t, Value key, int line);
+void        shared_set(SabfState *S, Value t, Value key, Value value, int line);
+void        shared_delete(SabfState *S, Value t, Value key, int line);
+bool        shared_contains(SabfState *S, Value t, Value key, int line);
+Value       shared_keys(SabfState *S, Value t, int line);  // a new list: a snapshot taken under the lock
+void        shared_free(SabfState *S, ObjShared *t);
+Value       call_shared_method(SabfState *S, Value target, const char *name, Value *args, int argc,
+                               const char *const *kwnames, int kwcount, int line);
 ObjStream  *new_stream(SabfState *S, const char *name);  // value.c: fd -1, no callbacks yet
 Value       stream_next(SabfState *S, Value v, int line);   // the next item, or nil at the end; v rooted
 Value       stream_take(SabfState *S, Value v, double until, int line);  // as next: VAL_UNDEF for none by until
@@ -953,6 +978,7 @@ int     bind_keywords(SabfState *S, const char *fname, const char *const *names,
 void  seed_hash(SabfState *S);
 Value new_dict(SabfState *S);
 void  check_key(SabfState *S, Value key, int line);  // TypeError unless key can be a dict key
+uint64_t siphash13(const uint64_t key[2], const unsigned char *in, size_t len);  // dict.c
 bool  dict_get(SabfState *S, ObjDict *d, Value key, Value *out);  // key must already be checked
 void  dict_set(SabfState *S, ObjDict *d, Value key, Value value, int line);
 bool  dict_remove(SabfState *S, ObjDict *d, Value key, Value *out);  // out may be NULL

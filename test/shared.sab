@@ -1,0 +1,124 @@
+# shared(capacity): a table of ints and floats that every process forked after it reads and changes
+t = shared(100)
+print(t, t.capacity, len(t), bool(t), type(t))  # <shared: 0 of 100 keys> 100 0 false shared table
+t["a"] = 1
+t["b"] = 2.5
+print(t["a"], t["b"], "a" in t, "c" in t, len(t), bool(t))  # 1 2.5 true false 2 true
+t["a"] += 1  # a read and a write: not atomic across processes, but works
+print(t["a"])  # 2
+
+# add(): atomic, returns the new value; a missing key starts at 0; int + float is a float
+print(t.add("n"), t.add("n"), t.add("n", 5), t.add("n", n=-2))  # 1 2 7 5
+print(t.add("f", 0.25), t.add("n", 0.5), t.add("x", true), t.add("x", nil))  # 0.25 5.5 1 2
+
+# get() with and without a default
+print(t.get("a"), t.get("zz"), t.get("zz", -1), t.get("zz", default=0))  # 2 nil -1 0
+
+# keys equal as dict keys are one key, listed in their normal form
+k = shared(20)
+k[1] = 1
+k[1.0] += 1
+k[true] += 1
+k[-0.0] = 0
+k[0] += 1
+k[0.5] = 1
+k[float("nan")] = 1
+k[float("nan")] += 1
+k["s"] = 1
+k[b"s"] = 2
+k[nil] = 3
+k[("a", 1)] = 4
+k[("a", 1.0, (true,))] = 5
+k[net.ip("10.0.0.1")] = 6
+k[net.ip("2001:db8::1")] = 7
+k[net.cidr("10.0.0.0/8")] = 8
+d = {}
+for key, v in k.items():
+    d[repr(key)] = v
+for key in sorted(d.keys()):
+    print(key, d[key])
+print(len(k), k[1], k[0], k[(("a", 1, (1,)))], k[net.ip("10.0.0.1")])  # 12 3 1 5 6
+print(type(k.keys()), type(k.items()[0]))  # list tuple: snapshot lists
+
+# del, clear, iteration, list(), values()
+del t["a"]
+print("a" in t, sorted(t), sorted(list(t)) == sorted(t.keys()))  # false ["b", "f", "n", "x"] true
+print(sum(t.values()))  # 10.25
+seen = []
+for key in t:
+    seen.append(key)
+    del t[key]  # the loop goes over a snapshot
+print(sorted(seen), len(t))  # ["b", "f", "n", "x"] 0
+t.add("again")
+t.clear()
+print(t, t.keys(), t.values(), t.items())  # <shared: 0 of 100 keys> [] [] []
+print(t == t, t == shared(100), t != k)  # true false true
+
+# a key of the longest size: a 62-byte string
+long = shared(1)
+long["x" * 62] = 1
+print(len(long.keys()[0]))  # 62
+
+# a full table refuses new keys, but its keys still change, and a delete makes room
+f = shared(2)
+f["a"] = 1
+f["b"] = 1
+f["a"] = 5
+f.add("b")
+try:
+    f["c"] = 1
+except ValueError as e:
+    print(e)  # The shared table is full: 2 keys
+del f["a"]
+f["c"] = 3
+print(sorted(f.items()))  # [("b", 2), ("c", 3)]
+
+# many deletes: the table is rebuilt without them, and stays the same as a dict
+c = shared(1000)
+d = {}
+for i in range(20000):
+    key = ("k", i % 1500)
+    if key in d and i % 3 == 0:
+        del c[key]
+        del d[key]
+    elif key in d or len(d) < 1000:
+        c.add(key, i)
+        d[key] = d.get(key, 0) + i
+print(len(c) == len(d), dict(c.items()) == d, len(d))  # true true 1000
+
+# shared with parallel() calls and with workers made after it: no count is lost
+hits = shared(100)
+def count(n):
+    for i in range(500):
+        hits.add("total")
+        hits.add(("by", n % 4))
+    return n
+parallel(count, range(8))
+pool = workers(count, count=3)
+for n in range(6):
+    pool.send(n)
+list(pool)
+print(hits["total"], [hits[("by", i)] for i in range(4)])  # 7000 [2000, 2000, 1500, 1500]
+
+pool.close()
+
+# a pool's workers have the tables made before it: a table made later isn't theirs
+box = shared(10)
+def touch(n):
+    return box.add("x")
+pool = workers(touch, count=1)
+old = box
+box = shared(10)
+pool.send(1)
+print(list(pool), old["x"], box.get("x"))  # [(1, 1)] 1 nil
+pool.close()
+
+# a value change is seen by the script, a worker's own globals aren't
+mark = shared(10)
+flag = 0
+def set_flag(n):
+    global flag
+    flag = 1
+    mark["done"] = n
+parallel(set_flag, [7])
+print(flag, mark["done"])  # 0 7

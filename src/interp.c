@@ -310,6 +310,7 @@ static int contains(SabfState *S, Value item, Value container, int line) {
     }
     if (container.type == VAL_STRING || container.type == VAL_BYTES) return string_contains(S, item, container, line);
     if (container.type == VAL_NET) return addr_contains(item, container);
+    if (container.type == VAL_SHARED) return shared_contains(S, container, item, line);
     sabf_raise(S, ERR_TYPE, line, "A %s doesn't support 'in'", value_type_to_string(container.type));
 }
 
@@ -508,6 +509,10 @@ static Value get_attribute(SabfState *S, Value object, const char *name, int lin
     if (object.type == VAL_WINDOW) {
         Value v;
         if (window_attribute(S, object, name, &v)) return v;
+    }
+    if (object.type == VAL_SHARED) {
+        Value v;
+        if (shared_attribute(S, object, name, &v)) return v;
     }
     if (object.type == VAL_STREAM) {
         Value v;
@@ -811,6 +816,7 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_TIME) return call_time_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_FILE) return call_file_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_WINDOW) return call_window_method(S, target, name, args, argc, kwnames, kwcount, line);
+    if (target.type == VAL_SHARED) return call_shared_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (target.type == VAL_STREAM) return call_stream_method(S, target, name, args, argc, kwnames, kwcount, line);
     if (!IS_SEQ(target) && target.type != VAL_DICT)
         sabf_raise(S, ERR_ATTRIBUTE, line, "Unknown method '%s' for type %s", name,
@@ -847,6 +853,7 @@ static Value eval_index(SabfState *S, Value object, Value index, int line) {
         return v;
     }
     if (object.type == VAL_MATCH) return re_match_index(S, object, index, line);
+    if (object.type == VAL_SHARED) return shared_get(S, object, index, line);
     if (object.type == VAL_NET) {
         if (!int_like(index)) sabf_raise(S, ERR_TYPE, line, "Network index must be an integer");
         return net_item(S, object, index.as.i, line);
@@ -861,6 +868,8 @@ static void store_index(SabfState *S, Value object, Value index, Value value, in
         list_set(S, AS_LIST(object), index.as.i, value, line);
     } else if (object.type == VAL_DICT) {
         dict_set(S, AS_DICT(object), index, value, line);
+    } else if (object.type == VAL_SHARED) {
+        shared_set(S, object, index, value, line);
     } else {
         sabf_raise(S, ERR_TYPE, line, "A %s doesn't support item assignment", value_type_to_string(object.type));
     }
@@ -1295,7 +1304,8 @@ static void exec_augassign(SabfState *S, Stmt *st) {
 
 // Walks what a `for` loop or a comprehension iterates over: list items (by index, so items appended
 // during the loop are visited too, as in Python), dict keys, string characters, byte values or a
-// range. The iterable must be rooted for as long as the Iter is used.
+// range. *root is where the iterable is rooted, for as long as the Iter is used; a shared table is replaced
+// there by a snapshot of its keys.
 typedef struct {
     Value    v;
     int64_t  i;     // list, dict, string, bytes
@@ -1303,7 +1313,9 @@ typedef struct {
     uint32_t version;
 } Iter;
 
-static void iter_start(SabfState *S, Iter *it, Value v, int line) {
+static void iter_start(SabfState *S, Iter *it, Value *root, int line) {
+    if (root->type == VAL_SHARED) *root = shared_keys(S, *root, line);
+    Value v = *root;
     it->v = v;
     it->i = 0;
     it->k = 0;
@@ -1401,7 +1413,7 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
         }
     } else {
         Iter it;
-        iter_start(S, &it, iterable, st->line);
+        iter_start(S, &it, &S->stack[S->sp - 1], st->line);
         Value item;
         while (iter_next(S, &it, &item, st->line)) {
             if (env) {
@@ -1423,8 +1435,8 @@ static ExecStatus exec_for(SabfState *S, Stmt *st) {
     return result;
 }
 
-// Runs clause k of a comprehension over `iterable` (rooted), adding to the result at stack[result].
-static void comprehension_loop(SabfState *S, Expr *e, int k, Value iterable, int result) {
+// Runs clause k of a comprehension over *iterable (the slot where it is rooted), adding to the result at stack[result].
+static void comprehension_loop(SabfState *S, Expr *e, int k, Value *iterable, int result) {
     CompClause *c = e->as.comp.clauses[k];
     Iter it;
     iter_start(S, &it, iterable, e->line);
@@ -1438,7 +1450,7 @@ static void comprehension_loop(SabfState *S, Expr *e, int k, Value iterable, int
         if (!keep) continue;
         if (k + 1 < e->as.comp.count) {
             push(S, eval(S, e->as.comp.clauses[k + 1]->iterable));
-            comprehension_loop(S, e, k + 1, S->stack[S->sp - 1], result);
+            comprehension_loop(S, e, k + 1, &S->stack[S->sp - 1], result);
             pop(S, 1);
         } else if (e->as.comp.key) {  // the key is evaluated first, as in Python 3.8+
             push(S, eval(S, e->as.comp.key));
@@ -1462,7 +1474,7 @@ static Value eval_comprehension(SabfState *S, Expr *e) {
     ObjEnv *env = new_env(S, e->as.comp.local_count, S->frame_count ? S->frames[S->frame_count - 1] : NULL);
     S->frames[S->frame_count++] = env;  // a GC root from here on
     push(S, e->as.comp.key ? new_dict(S) : new_list(S, 0));
-    comprehension_loop(S, e, 0, S->stack[base], base + 1);
+    comprehension_loop(S, e, 0, &S->stack[base], base + 1);
     S->frame_count--;
     Value result = S->stack[base + 1];
     S->sp = base;
@@ -1506,6 +1518,8 @@ static void exec_del(SabfState *S, Stmt *st) {
         } else if (object.type == VAL_DICT) {
             check_key(S, index, line);
             if (!dict_remove(S, AS_DICT(object), index, NULL)) key_error(S, index, line);
+        } else if (object.type == VAL_SHARED) {
+            shared_delete(S, object, index, line);
         } else {
             sabf_raise(S, ERR_TYPE, line, "A %s doesn't support item deletion", value_type_to_string(object.type));
         }
@@ -2087,6 +2101,7 @@ static const char *const net_methods[] = {"overlaps", "subnets", "supernet", NUL
 static const char *const time_methods[] = {"replace", "format", "utc", "local", "in_zone", NULL};
 static const char *const file_methods[] = {"readline", "read", "write", "close", NULL};
 static const char *const window_methods[] = {"add", "count", "reset", "keys", NULL};
+static const char *const shared_methods[] = {"add", "get", "keys", "values", "items", "clear", NULL};
 static const char *const stream_methods[] = {"close", "send", NULL};  // send: workers() pools
 static const struct {
     ValueType          type;
@@ -2097,6 +2112,7 @@ static const struct {
     {VAL_MATCH, "Match", match_methods},    {VAL_NET, "network", net_methods},
     {VAL_TIME, "Time", time_methods},       {VAL_FILE, "file", file_methods},
     {VAL_WINDOW, "window", window_methods}, {VAL_STREAM, "stream", stream_methods},
+    {VAL_SHARED, "shared", shared_methods},
 };
 
 // Whether target has a method called name. Keep named_methods in step with the call_*_method functions: a name
@@ -2413,8 +2429,9 @@ static Value native_len(SabfState *S, int argc, Value *args, int line) {
     }
     if (arg.type == VAL_NET) return make_int(net_length(S, arg, line));
     if (arg.type == VAL_WINDOW) return make_int(window_length(S, arg));
+    if (arg.type == VAL_SHARED) return make_int(shared_length(S, arg, line));
     sabf_raise(S, ERR_TYPE, line,
-               "len() only supports strings, bytes, lists, tuples, dicts, ranges, networks and windows");
+               "len() only supports strings, bytes, lists, tuples, dicts, ranges, networks, windows and shared tables");
 }
 
 static Value native_str(SabfState *S, int argc, Value *args, int line) {
@@ -2639,7 +2656,7 @@ static Value min_max(SabfState *S, const char *name, int op, int argc, Value *ar
     push(S, make_nil());  // base + 1: the best item so far
     push(S, make_nil());  // base + 2: its key
     Iter it;
-    iter_start(S, &it, S->stack[base], line);
+    iter_start(S, &it, &S->stack[base], line);
     bool found = false;
     Value item;
     while (iter_next(S, &it, &item, line)) {
@@ -2687,7 +2704,7 @@ static Value native_sum(SabfState *S, int argc, Value *args, int line) {
     int64_t i_result = start.type == VAL_INT ? start.as.i : 0;
     double f_result = start.type == VAL_FLOAT ? start.as.f : 0, c = 0;
     Iter it;
-    iter_start(S, &it, args[0], line);
+    iter_start(S, &it, &args[0], line);
     Value item;
     while (iter_next(S, &it, &item, line)) {
         bool is_int = item.type == VAL_INT || item.type == VAL_BOOL;
@@ -2757,7 +2774,7 @@ static Value native_enumerate(SabfState *S, int argc, Value *args, int line) {
     push(S, args[0]);
     push(S, new_list(S, 0));
     Iter it;
-    iter_start(S, &it, args[0], line);
+    iter_start(S, &it, &args[0], line);
     Value item;
     bool first = true;
     while (iter_next(S, &it, &item, line)) {
@@ -2820,7 +2837,7 @@ static Value native_zip(SabfState *S, int argc, Value *args, int line) {
 static Value any_all(SabfState *S, const char *name, bool want, int argc, Value *args, int line) {
     expect_argc(S, name, argc, 1, 1, line);
     Iter it;
-    iter_start(S, &it, args[0], line);
+    iter_start(S, &it, &args[0], line);
     Value item;
     while (iter_next(S, &it, &item, line))
         if (is_truthy(item) == want) return make_bool(want);
@@ -3195,5 +3212,6 @@ void define_builtins(SabfState *S) {
     define_serve(S);
     define_fw(S);
     define_window(S);
+    define_shared(S);
     define_events(S);
 }

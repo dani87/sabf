@@ -198,6 +198,7 @@ const char *value_type_to_string(ValueType type) {
         case VAL_NET:    return "network";
         case VAL_FILE:   return "file";
         case VAL_WINDOW: return "window";
+        case VAL_SHARED: return "shared table";
         case VAL_STREAM: return "stream";
         case VAL_MODULE: return "module";
         default:         return "unknown";
@@ -215,6 +216,7 @@ int is_truthy(Value v) {
         case VAL_TUPLE:  return AS_LIST(v)->count > 0;
         case VAL_DICT:   return AS_DICT(v)->count > 0;
         case VAL_RANGE:  return range_length(AS_RANGE(v)) > 0;
+        case VAL_SHARED: return shared_count(v) > 0;
         case VAL_NIL:    return 0;
         default:         return 1;
     }
@@ -261,6 +263,7 @@ int values_equal(SabfState *S, Value a, Value b) {
         case VAL_MATCH:
         case VAL_FILE:
         case VAL_WINDOW:
+        case VAL_SHARED:
         case VAL_STREAM:
         case VAL_MODULE:
             return a.as.obj == b.as.obj;
@@ -815,6 +818,13 @@ static void format_inner(SabfState *S, Value v, bool repr, FormatGuard *guard) {
             append_cstr(S, text);
             return;
         }
+        case VAL_SHARED: {
+            char text[80];
+            snprintf(text, sizeof(text), "<shared: %lld of %lld keys>", (long long)shared_count(v),
+                     (long long)(AS_SHARED(v)->map ? shared_capacity(v) : 0));
+            append_cstr(S, text);
+            return;
+        }
         case VAL_WINDOW: {
             char text[64];  // the span in seconds, as an int when whole
             double span = AS_WINDOW(v)->span;
@@ -864,6 +874,7 @@ Value value_to_string(SabfState *S, Value v) {
 // A new list of the items `for` would visit: list items, range numbers, dict keys, characters.
 Value iterable_to_list(SabfState *S, Value v, int line) {
     if (IS_SEQ(v)) return list_copy(S, AS_LIST(v));
+    if (v.type == VAL_SHARED) return shared_keys(S, v, line);
     if (v.type == VAL_RANGE) {
         ObjRange *r = AS_RANGE(v);
         uint64_t n = range_length(r);

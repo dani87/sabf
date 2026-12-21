@@ -96,6 +96,16 @@ static void test_file_read_limit(void) {
     sabf_free(S);
 }
 
+// A shared table counts against the memory limit at its full size (both arrays), and gives it back when collected.
+static void test_shared_limit(void) {
+    SabfState *S = sabf_new();
+    sabf_set_memory_limit(S, 1024 * 1024);
+    CHECK(sabf_run(S, "t = shared(5000)") == SABF_ERROR);  // 2 x 8192 slots of 96 bytes
+    CHECK(strstr(sabf_error(S), "MemoryError: Out of memory: script exceeded the 1048576 byte limit") != NULL);
+    CHECK(sabf_run(S, "for i in range(200):\n    t = shared(1000)\n    t.add(i)\nif len(t) != 1: boom()") == SABF_OK);
+    sabf_free(S);
+}
+
 // Crypto inside the memory limit: scrypt's table counts, a result that doesn't fit is a MemoryError that leaves the
 // state usable (the C copy is wiped and freed), and an armored file read whole counts as fs.read's file does.
 static void test_crypto_memory_limit(void) {
@@ -695,6 +705,7 @@ int main(void) {
     test_template_cache_limit();
     test_command_output_limit();
     test_file_read_limit();
+    test_shared_limit();
     test_crypto_memory_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();
