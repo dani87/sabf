@@ -441,6 +441,9 @@ struct SabfState {
     double   deadline_limit;  // the hook's time limit, for the error
     unsigned deadline_ticks;  // statements and loop steps since the clock was last read
     struct Serve *serve;      // serve.c: the server while serve.auth() / serve.spoe() runs, NULL otherwise
+    uint32_t sig_taken;       // events.c: the signals open signals() streams have taken (bit n: signal n)
+    uint32_t sig_unblock;     // those of them signals() blocked (the others were blocked already)
+    uint32_t sig_ignored;     // those of them that were ignored before, and are again once given back
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
     double   net_watch_seconds;
@@ -725,7 +728,8 @@ Value       call_file_method(SabfState *S, Value target, const char *name, Value
                              const char *const *kwnames, int kwcount, int line);
 void        free_file(SabfState *S, ObjFile *f);  // closes it; for the collector
 void        define_window(SabfState *S);  // window.c: window()
-void        define_events(SabfState *S);  // events.c: events(), every()
+void        define_events(SabfState *S);  // events.c: events(), every(), signals()
+void        signals_child(const SabfState *S);  // events.c: in a new process, what signals() took, given back
 bool        window_attribute(SabfState *S, Value v, const char *name, Value *out);
 int64_t     window_length(SabfState *S, Value v);  // the keys with recent hits; v rooted
 Value       call_window_method(SabfState *S, Value target, const char *name, Value *args, int argc,

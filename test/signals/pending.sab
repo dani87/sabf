@@ -1,0 +1,7 @@
+# For test/signals.sab: a TERM that arrives and isn't read ends the script when the stream is closed
+me = fs.read("/proc/self/stat").split()[0]
+sig = signals("TERM")
+run("kill", "-TERM", me)
+print("closing")
+sig.close()
+print("not reached")

@@ -2,7 +2,7 @@
 
 A monitor usually waits on more than one thing: packets from the firewall, lines in a log, entries in the journal,
 and a timer for the periodic checks. `events(sources)` turns several of them into one stream, so one plain `for` loop
-handles them all. `every(span)` is the timer.
+handles them all. `every(span)` is the timer, and `signals(names)` turns signals such as TERM into items.
 
 ```sabf
 tmp = run("mktemp", "-d").out.strip()
@@ -112,5 +112,59 @@ time true
 <every 10>
 [stderr]
 ValueError: every() span must be more than 0 and at most 1e9 seconds on line 9
+[exit 1]
+```
+
+### signals
+
+`signals(*names)`
+
+A stream of the names of the signals that arrive: `"TERM"`, `"INT"`, `"HUP"`, `"USR1"` or `"USR2"`. Give the
+names with or without `SIG` (`signals("TERM", "SIGHUP")`); the items are always without. While the stream is open,
+those signals no longer end the script: they wait for it, so the script decides what to do. As a source of
+`events()` this gives a monitor a clean shutdown (`systemctl stop` and `docker stop` send TERM, Ctrl-C sends INT)
+and a reload on HUP, between two items and never in the middle of one.
+
+```sabf
+me = fs.read("/proc/self/stat").split()[0]
+stop = signals("TERM", "INT")
+n = 0
+for kind, item in events({"tick": every(50ms), "signal": stop}):
+    if kind == "tick":
+        n += 1
+        if n == 2:
+            run("kill", "-TERM", me)  # what systemctl stop sends
+    else:
+        print("got", item, "after", n, "ticks: saving the state")
+        break
+stop.close()
+print(stop)
+```
+
+```output
+got TERM after 2 ticks: saving the state
+<signals TERM INT>
+```
+
+- A signal that comes again before the first is read is seen once, as with any signal that waits.
+- Each signal has one reader: taking one that another open `signals()` stream has is a ValueError, and so is
+  [`serve.auth()` or `serve.spoe()`](serve.md) while a stream has TERM or INT, as they stop on those. A
+  `serve` hook can't call `signals()`.
+- QUIT can't be taken: Ctrl-\ always ends the script. KILL and STOP can't be caught by any program.
+- While a command runs, a signal the script has taken waits, and the stream gives it once `run()` returns. The
+  command itself gets nothing blocked, and neither do `parallel()` and `workers()` workers, which can take their
+  own.
+- A signal that was ignored when the script started (as under `nohup`) arrives while it's taken, and is ignored
+  again afterwards.
+- Closing the stream, or dropping it, gives the signals back as they were. One that came and wasn't read then acts
+  as it would have: TERM ends the script there, after its output is flushed.
+
+```sabf
+signals("QUIT")
+```
+
+```output
+[stderr]
+ValueError: signals(): QUIT can't be taken: it's how a stuck script is ended (Ctrl-\) on line 1
 [exit 1]
 ```

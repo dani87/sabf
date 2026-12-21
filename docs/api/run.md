@@ -123,6 +123,8 @@ done ""
 
 A command gets only stdin, stdout and stderr: no other open files of the script. If the script itself gets SIGINT,
 SIGTERM, SIGHUP or SIGQUIT while a command runs, the signal goes to the command first, and then ends the script.
+A signal the script has taken with [`signals()`](events.md#signals) instead waits: the command keeps running, and
+the script sees the signal once `run()` returns.
 
 ### parallel
 
@@ -162,8 +164,8 @@ print(parallel(bump, ["a", "b", "c"]), count)
 ```
 
 **Open files and streams.** A call can't use a file or stream the script has open, from `fs.open()`, `fs.follow()`,
-`fw.packets()`, `journal.follow()`, `every()` or `events()`: it would share the file's read position with the
-script, or take the stream's items. Using one in `fn` is a ValueError; open what the call needs inside `fn`.
+`fw.packets()`, `journal.follow()`, `every()`, `signals()` or `events()`: it would share the file's read position with
+the script, or take the stream's items. Using one in `fn` is a ValueError; open what the call needs inside `fn`.
 
 ```sabf
 users = fs.open("/etc/passwd")

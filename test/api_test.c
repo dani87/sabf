@@ -106,6 +106,37 @@ static void test_shared_limit(void) {
     sabf_free(S);
 }
 
+// signals() blocks its signals in the calling thread, and sabf_free() gives them back as they were: unblocked if it
+// blocked them, still blocked if the program had blocked them itself, and an ignored one ignored again.
+static bool blocked(int sig) {
+    sigset_t now;
+    pthread_sigmask(SIG_BLOCK, NULL, &now);
+    return sigismember(&now, sig);
+}
+
+static void test_signals_given_back(void) {
+    sigset_t usr2, old;
+    sigemptyset(&usr2);
+    sigaddset(&usr2, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &usr2, &old);
+    struct sigaction ign, was;
+    memset(&ign, 0, sizeof(ign));
+    ign.sa_handler = SIG_IGN;
+    sigaction(SIGHUP, &ign, &was);
+    SabfState *S = sabf_new();
+    CHECK(sabf_run(S, "s = signals(\"USR1\", \"USR2\", \"HUP\")") == SABF_OK);
+    CHECK(blocked(SIGUSR1) && blocked(SIGUSR2) && blocked(SIGHUP));
+    struct sigaction now;
+    sigaction(SIGHUP, NULL, &now);
+    CHECK(now.sa_handler == SIG_DFL);  // while taken, so that it reaches the signalfd
+    sabf_free(S);
+    CHECK(!blocked(SIGUSR1) && blocked(SIGUSR2) && !blocked(SIGHUP));
+    sigaction(SIGHUP, NULL, &now);
+    CHECK(now.sa_handler == SIG_IGN);
+    sigaction(SIGHUP, &was, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
 // Crypto inside the memory limit: scrypt's table counts, a result that doesn't fit is a MemoryError that leaves the
 // state usable (the C copy is wiped and freed), and an armored file read whole counts as fs.read's file does.
 static void test_crypto_memory_limit(void) {
@@ -706,6 +737,7 @@ int main(void) {
     test_command_output_limit();
     test_file_read_limit();
     test_shared_limit();
+    test_signals_given_back();
     test_crypto_memory_limit();
     test_functions_outlive_their_run();
     test_exit_and_args();

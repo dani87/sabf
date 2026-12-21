@@ -2,7 +2,8 @@
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
 // events(sources, timeout=nil): one stream of (name, item) tuples from several sources (streams and fs.follow
-// files), whichever has an item first; every(span): a stream of Times, one every span seconds.
+// files), whichever has an item first; every(span): a stream of Times, one every span seconds; signals(*names): a
+// stream of the names of the signals that arrive.
 //
 // events() is a VAL_STREAM whose fd is an epoll fd, so it can be a source of another events(). Each source's
 // fds are added with EPOLLONESHOT: a readable fd only marks its source ready, and the source is then asked
@@ -11,6 +12,12 @@
 // fs.follow files can't be polled (epoll refuses regular files): while one is a source, a wait lasts at most
 // 250 ms, after which the files are looked at again. Ready sources take turns, one item each, starting one
 // place further along each time, so a busy source can't starve the others.
+//
+// signals() takes its signals by blocking them in this thread and reading them from a signalfd: no handler, no
+// global. One that was ignored is set to its default action while taken, so it arrives. Each signal has one reader
+// (a second stream for it, or serve.auth() for TERM and INT, is refused), and every process started while one is
+// taken gets it back (signals_child(): run()'s commands, parallel() and workers() workers). Closing gives the
+// signals back as they were; one that arrived and wasn't read then acts, as it would have.
 
 #define _XOPEN_SOURCE 700  // clock_gettime
 
@@ -19,7 +26,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/epoll.h>
+#include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -319,7 +328,168 @@ static Value native_every(SabfState *S, int argc, Value *args, int line) {
     return v;
 }
 
+// ---- signals(*names) ----
+
+static const struct {
+    const char *name;
+    int         sig;
+} signal_names[] = {{"TERM", SIGTERM}, {"INT", SIGINT}, {"HUP", SIGHUP}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2}};
+#define SIGNAL_COUNT ((int)(sizeof(signal_names) / sizeof(signal_names[0])))
+
+typedef struct {
+    SabfState *S;
+    uint32_t   taken, unblock, ignored;  // as in SabfState, this stream's part
+} Taken;
+
+static void set_of(uint32_t bits, sigset_t *set) {
+    sigemptyset(set);
+    for (int sig = 1; sig < 32; ++sig)
+        if (bits & (1u << sig)) sigaddset(set, sig);
+}
+
+static void ignore(uint32_t bits) {
+    struct sigaction ign;
+    memset(&ign, 0, sizeof(ign));
+    ign.sa_handler = SIG_IGN;
+    for (int sig = 1; sig < 32; ++sig)
+        if (bits & (1u << sig)) sigaction(sig, &ign, NULL);
+}
+
+void signals_child(const SabfState *S) {
+    if (!S->sig_taken) return;
+    sigset_t set;
+    ignore(S->sig_ignored);
+    set_of(S->sig_unblock, &set);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
+// The signals given back as they were: ignored again, or unblocked, so one that came and wasn't read acts now
+static void give_back(Taken *t) {
+    SabfState *S = t->S;
+    S->sig_taken &= ~t->taken;
+    S->sig_unblock &= ~t->unblock;
+    S->sig_ignored &= ~t->ignored;
+    ignore(t->ignored);  // which also drops one of them that's pending
+    if (t->unblock) {
+        fflush(stdout);  // a pending one may end the process the moment it's unblocked
+        sigset_t set;
+        set_of(t->unblock, &set);
+        pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    }
+}
+
+static void close_signals(ObjStream *s) {
+    if (s->fd >= 0) close(s->fd);
+    if (s->data) give_back(s->data);
+    free(s->data);
+    s->data = NULL;
+}
+
+static void format_signals(ObjStream *s, char *text, size_t size) {
+    size_t n = (size_t)snprintf(text, size, "<signals");
+    for (int i = 0; i < SIGNAL_COUNT && n < size; ++i)
+        if ((uint64_t)s->num & (1u << signal_names[i].sig))
+            n += (size_t)snprintf(text + n, size - n, " %s", signal_names[i].name);
+    if (n < size) snprintf(text + n, size - n, ">");
+}
+
+static const StreamOps signals_ops = {NULL, NULL, format_signals, NULL, false, false};
+
+// The name of the next signal that arrived ("TERM")
+static Value next_signal(SabfState *S, ObjStream *s, double until, int line) {
+    for (;;) {
+        struct signalfd_siginfo si;
+        ssize_t got = read(s->fd, &si, sizeof(si));
+        if (got == (ssize_t)sizeof(si)) {
+            for (int i = 0; i < SIGNAL_COUNT; ++i)
+                if ((int)si.ssi_signo == signal_names[i].sig) {
+                    size_t n = strlen(signal_names[i].name);
+                    return make_text(S, signal_names[i].name, n, n);
+                }
+            continue;  // not one of ours: can't happen, the signalfd only takes those
+        }
+        if (got < 0 && errno != EAGAIN && errno != EINTR) sabf_raise(S, ERR_OS, line, "signals(): %s", strerror(errno));
+        int ms;
+        if (until < 0 || !until_ms(S, until, &ms, line)) return make_undef();
+        if (ms != 0) fflush(stdout);
+        struct pollfd pfd = {s->fd, POLLIN, 0};
+        if (poll(&pfd, 1, ms) < 0 && errno != EINTR) sabf_raise(S, ERR_OS, line, "signals(): %s", strerror(errno));
+    }
+}
+
+// signals(*names): "TERM", "INT", "HUP", "USR1", "USR2", with or without "SIG"
+static Value native_signals(SabfState *S, int argc, Value *args, int line) {
+    if (argc == 0) sabf_raise(S, ERR_TYPE, line, "signals() needs at least one signal name (signals(\"TERM\"))");
+    if (S->serve) sabf_raise(S, ERR_VALUE, line, "signals() can't be used in a serve hook");
+    uint32_t taken = 0;
+    for (int a = 0; a < argc; ++a) {
+        if (args[a].type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "signals() takes signal names (signals(\"TERM\")), not %s",
+                       value_type_to_string(args[a].type));
+        const ObjString *name = AS_STRING(args[a]);
+        bool sig_prefix = name->len >= 3 && memcmp(name->chars, "SIG", 3) == 0;
+        const char *bare = name->chars + (sig_prefix ? 3 : 0);
+        size_t blen = name->len - (sig_prefix ? 3 : 0);  // a NUL inside the name can't make "TERM\0x" match
+        int i = 0;
+        while (i < SIGNAL_COUNT && !(strlen(signal_names[i].name) == blen && memcmp(bare, signal_names[i].name, blen) == 0))
+            ++i;
+        if (i == SIGNAL_COUNT) {
+            if (blen == 4 && memcmp(bare, "QUIT", 4) == 0)
+                sabf_raise(S, ERR_VALUE, line,
+                           "signals(): QUIT can't be taken: it's how a stuck script is ended (Ctrl-\\)");
+            scratch_reset(S);
+            format_value(S, args[a], true);
+            sabf_raise(S, ERR_VALUE, line, "signals(): %s isn't a signal it can take (TERM, INT, HUP, USR1 or USR2)",
+                       S->scratch);
+        }
+        int sig = signal_names[i].sig;
+        if (S->sig_taken & (1u << sig))
+            sabf_raise(S, ERR_VALUE, line,
+                       "signals(): %s is taken already by another signals() stream; close that one first",
+                       signal_names[i].name);
+        taken |= 1u << sig;
+    }
+    ObjStream *s = new_stream(S, "signals");
+    Value v = stream_value(s);
+    push(S, v);
+    s->num = taken;
+    s->ops = &signals_ops;
+    s->next = next_signal;
+    Taken *t = malloc(sizeof(Taken));
+    if (!t) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    t->S = S;
+    t->taken = taken;
+    t->unblock = t->ignored = 0;
+    sigset_t set, old;
+    set_of(taken, &set);
+    pthread_sigmask(SIG_BLOCK, &set, &old);  // blocked first: one that comes from here on waits for the signalfd
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    for (int sig = 1; sig < 32; ++sig) {
+        if (!(taken & (1u << sig))) continue;
+        struct sigaction sa;
+        if (sigaction(sig, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN && sigaction(sig, &dfl, NULL) == 0)
+            t->ignored |= 1u << sig;  // an ignored signal is dropped before any signalfd sees it
+        if (!sigismember(&old, sig)) t->unblock |= 1u << sig;
+    }
+    S->sig_taken |= taken;
+    S->sig_unblock |= t->unblock;
+    S->sig_ignored |= t->ignored;
+    s->data = t;
+    s->close = close_signals;  // from here on, closing gives them back
+    s->fd = signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (s->fd < 0) {
+        int err = errno;
+        stream_close(s);
+        sabf_raise(S, ERR_OS, line, "signals(): %s", strerror(err));
+    }
+    pop(S, 1);
+    return v;
+}
+
 void define_events(SabfState *S) {
     define_builtin(S, "events", native_events, events_params, 2, false);
     define_builtin(S, "every", native_every, NULL, 0, false);
+    define_builtin(S, "signals", native_signals, NULL, 0, false);
 }

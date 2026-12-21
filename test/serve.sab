@@ -22,6 +22,7 @@ def hook(r):
     if p == "/bytes": return {"headers": {"Content-Type": "application/json"}, "body": b"{}"}
     if p == "/limited": return hits.add(str(r.client)) <= 2 or {"status": 429, "headers": {"Retry-After": 60}}
     if p.startswith("/error"): return 1 // 0
+    if p == "/signals": return signals("HUP")  # a hook can't take signals: the server reads its own
     if p == "/badstatus": return 99
     if p == "/badkey": return {"stauts": 200}
     if p == "/badheader": return {"headers": {"X-A": "a\r\nInjected: 1"}}
@@ -63,6 +64,6 @@ def hook(r):
 
 stanzas = crypto.encrypt("x", recipients=[crypto.age_keygen()["recipient"]] * 1024)  # for /age_stanzas: made here
 print(serve.auth(hook, listen=sock))  # nil (the time limit is 1s by default)
-print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 45 requests; the socket was removed: true
+print(calls, "requests; the socket was removed:", not fs.exists(sock))  # 46 requests; the socket was removed: true
 print(fs.read(out), end="")
 # needs: full (left out of MODULES=core builds)
