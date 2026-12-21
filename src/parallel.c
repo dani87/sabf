@@ -433,6 +433,8 @@ static void drop_inherited(SabfState *S) {
             s->inherited = true;
         }
     }
+    signals_child(S);  // a worker dies of TERM again, and so do the commands it starts
+    S->sig_taken = S->sig_unblock = S->sig_ignored = 0;
 }
 
 static void write_all(int fd, const char *p, size_t n) {

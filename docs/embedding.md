@@ -450,6 +450,10 @@ A few things a script does are the whole process's, not its thread's:
 - [`serve.auth()` and `serve.spoe()`](api/serve.md) block `SIGTERM` and `SIGINT` in their thread and read them
   from a signalfd, which sees a signal sent to the process only if every other thread blocks it too. Under systemd
   socket activation they remove `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` from the process's environment.
+- [`signals()`](api/events.md#signals) blocks its signals in its thread and reads them from a signalfd, which
+  sees a signal sent to the process only if every other thread blocks it too. One that was ignored is set to its
+  default action while the stream is open, for the whole process: a thread that doesn't block it would then die
+  of it.
 - A change made with `confirm=` ([`fw.apply()`](api/fw.md#fwapply), the [network changes](api/netcfg.md)) starts a
   watcher process, a `fork()` of the program, and there is one change waiting for confirmation per kind and
   network namespace on the host, whichever process or thread made it.

@@ -1,0 +1,14 @@
+# For test/signals.sab, started with SIGHUP ignored (as nohup does)
+me = fs.read("/proc/self/stat").split()[0]
+def ignored(text):
+    return int([l for l in text.splitlines() if l.startswith("SigIgn:")][0].split()[1], 16) & 1  # bit 0: SIGHUP
+print("ignored before:", ignored(fs.read("/proc/self/status")))
+sig = signals("HUP")
+print("while taken:", ignored(fs.read("/proc/self/status")))
+print("command meanwhile:", ignored(run("cat", "/proc/self/status").out))
+run("kill", "-HUP", me)
+for s in sig:
+    print("got", s)
+    break
+sig.close()
+print("ignored after:", ignored(fs.read("/proc/self/status")))

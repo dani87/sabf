@@ -446,6 +446,7 @@ static int child_main(void *arg) {
     sigprocmask(SIG_SETMASK, &sp->mask, NULL);
     sigprocmask(SIG_UNBLOCK, &sp->unblock, NULL);
     serve_child(sp->S);  // the signal mask from before serve.auth(), and none of its sockets
+    signals_child(sp->S);  // and what signals() took, given back
     int stage = STAGE_STDIN, in = sp->in;
     if (in < 0 && !sp->stream) in = open("/dev/null", O_RDONLY | O_CLOEXEC);  // dup2 clears it on 0
     if ((in >= 0 && dup2(in, 0) < 0) || (!sp->stream && (dup2(sp->out, 1) < 0 || dup2(sp->err, 2) < 0))) goto fail;

@@ -1,0 +1,19 @@
+<signals TERM HUP USR1> false
+stream
+["HUP", "TERM"]
+[("s", "USR1")]
+HUP
+0000000000004201
+0000000000000000
+["0000000000000000"]
+[(1, "0000000000000000")]
+after
+[("s", "HUP")]
+0000000000000000 <signals TERM HUP USR1>
+<signals TERM>
+"closing\n" -15
+ignored before: 1
+while taken: 0
+command meanwhile: 1
+got HUP
+ignored after: 1

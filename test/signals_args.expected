@@ -1,0 +1,15 @@
+TypeError: signals() needs at least one signal name (signals("TERM"))
+TypeError: signals() takes signal names (signals("TERM")), not int
+TypeError: signals() takes no keyword arguments
+ValueError: signals(): "term" isn't a signal it can take (TERM, INT, HUP, USR1 or USR2)
+ValueError: signals(): "TERM\x00x" isn't a signal it can take (TERM, INT, HUP, USR1 or USR2)
+ValueError: signals(): "KILL" isn't a signal it can take (TERM, INT, HUP, USR1 or USR2)
+ValueError: signals(): "SIG" isn't a signal it can take (TERM, INT, HUP, USR1 or USR2)
+ValueError: signals(): QUIT can't be taken: it's how a stuck script is ended (Ctrl-\)
+ValueError: signals(): QUIT can't be taken: it's how a stuck script is ended (Ctrl-\)
+ValueError: signals(): TERM is taken already by another signals() stream; close that one first
+<signals HUP>
+ValueError: serve.auth() stops on TERM and INT, but a signals() stream has taken TERM; close it first
+ValueError: serve.spoe() stops on TERM and INT, but a signals() stream has taken TERM; close it first
+ValueError: serve.auth() stops on TERM and INT, but a signals() stream has taken INT; close it first
+["<signals TERM>"]

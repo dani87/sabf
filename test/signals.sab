@@ -1,0 +1,59 @@
+# signals(*names): a stream of the names of the signals that arrive ("TERM"), read like any stream or as a source
+# of events(). The script sends them to itself with kill.
+me = fs.read("/proc/self/stat").split()[0]
+def send(name):
+    run("kill", "-" + name, me)
+def status(text, field):
+    return [l for l in text.splitlines() if l.startswith(field + ":")][0].split()[1]
+
+sig = signals("TERM", "SIGHUP", "USR1")  # with or without "SIG"
+print(sig, sig.closed)  # <signals TERM HUP USR1> false
+print(type(sig))  # stream
+
+# one that comes twice before it's read is seen once, as with any pending signal
+send("HUP")
+send("TERM")
+send("TERM")
+got = []
+for name, item in events({"sig": sig, "tick": every(50ms)}):
+    if name == "sig":
+        got.append(item)
+    elif len(got) >= 2:
+        break
+print(sorted(got))  # ["HUP", "TERM"]
+send("USR1")
+print(list(events({"s": sig}, timeout=0.2)))  # [("s", "USR1")]
+send("HUP")
+for s in sig:
+    print(s)  # HUP
+    break
+
+# taken here, but a command started now has nothing blocked
+print(status(fs.read("/proc/self/status"), "SigBlk"))  # 0000000000004201
+print(status(run("cat", "/proc/self/status").out, "SigBlk"))  # 0000000000000000
+print(parallel(lambda x: status(fs.read("/proc/self/status"), "SigBlk"), [1]))  # ["0000000000000000"]
+pool = workers(lambda x: status(run("cat", "/proc/self/status").out, "SigBlk"), count=1)
+pool.send(1)
+print(list(pool))  # [(1, "0000000000000000")]
+pool.close()
+# a signal taken here waits while a command runs, and is seen once run() returns
+print(run("sh", "-c", "kill -HUP " + me + "; echo after").out.strip())  # after
+print(list(events({"s": sig}, timeout=0.2)))  # [("s", "HUP")]
+
+# closing gives the signals back, and they can be taken again
+sig.close()
+print(status(fs.read("/proc/self/status"), "SigBlk"), sig)  # 0000000000000000 <signals TERM HUP USR1>
+again = signals("TERM")
+print(again)  # <signals TERM>
+again = nil  # a stream that's dropped gives them back too, when it's collected
+
+# a pending signal acts when it's given back: here it ends the script (exit code -15), output flushed first
+r = run("./sabf", "test/signals/pending.sab", check=false)
+print(repr(r.out), r.code)  # "closing\n" -15
+# a signal ignored when the script started arrives while it's taken, and is ignored again afterwards
+print(run("sh", "-c", "trap '' HUP; exec ./sabf test/signals/ignored.sab").out, end="")
+# ignored before: 1
+# while taken: 0
+# command meanwhile: 1
+# got HUP
+# ignored after: 1

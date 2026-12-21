@@ -43,7 +43,8 @@ function for one request at a time, in the same interpreter as the rest of the s
 
 **Stopping.** SIGTERM or SIGINT (Ctrl-C) stops the server: it stops accepting, finishes the requests already in
 progress, closes its connections, and then the call returns `nil` and the script goes on. `sys.exit()` in the
-function ends the script at once.
+function ends the script at once. Neither starts while a [`signals()`](events.md#signals) stream has TERM or INT
+(a ValueError), and the function can't call `signals()`.
 
 ## Listening
 
