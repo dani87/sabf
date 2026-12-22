@@ -1,10 +1,11 @@
 # needs: full (left out of MODULES=core builds)
 # serve.http(): bad arguments (raised before it listens), a socket that can't be listened on, and what's left after
-def show(f):
+def show(f):  # musl's strerror says "Address in use", glibc's "Address already in use"
     try:
         print(f())
     except Error as e:
-        print(e.kind.name + ":", str(e).replace(env["SABF_RUNTIME_DIR"], "DIR"))
+        text = str(e).replace(env["SABF_RUNTIME_DIR"], "DIR").replace("Address in use", "Address already in use")
+        print(e.kind.name + ":", text)
 
 dir = env["SABF_RUNTIME_DIR"]
 sock = fs.join(dir, "h-args.sock")
