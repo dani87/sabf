@@ -1,0 +1,6 @@
+# For test/serve_http_raw.sab: one big reply, then the script ends while it's still being sent
+srv = serve.http(listen="127.0.0.1:" + sys.args[0])
+for req in srv:
+    req.reply("z" * 20000000)
+    break
+print("ending")

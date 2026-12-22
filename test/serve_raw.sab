@@ -24,6 +24,10 @@ def hook(r):
             workers(print)
         except ValueError as e:
             print(e)  # workers() can't be used in a serve hook
+        try:
+            serve.http(listen=sock)
+        except ValueError as e:
+            print(e)  # serve.http() can't be opened in a serve.auth() hook
     if r.path == "/body": return {"body": "hello"}
     if r.path == "/error": return 1 // 0  # allowed: on_error="allow"
     if r.path == "/echo": return {"body": r.body}

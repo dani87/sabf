@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Daniel Smilevski. Commercial licenses available; see README.md.
 
-// Internal: the server shared by serve.auth() (serve.c, HTTP) and serve.spoe() (spoe.c, HAProxy's SPOP):
-// listening sockets, the poll() loop, connections, the stop signals and hook calls.
+// Internal: the server shared by serve.auth() and serve.http() (serve.c, HTTP) and serve.spoe() (spoe.c, HAProxy's
+// SPOP): listening sockets, the poll() loop, connections, the stop signals and hook calls.
 
 #ifndef SABF_SERVE_H
 #define SABF_SERVE_H
@@ -38,10 +38,14 @@ typedef struct {
     uint32_t frame_max;   // spoe.c: the max-frame-size agreed on; 0 = no HELLO yet
     bool     close_after; // close once out is sent
     bool     more;        // serve.auth: complete requests may be waiting in `in` (polled for POLLOUT, ready at once)
+    bool     ended;       // serve.http: the client shut down its side; the requests that came in full are answered
+    short    watched;     // serve.http: the poll events its epoll fd watches this connection for
+    unsigned char peer[16];  // the client's address (IPv4: the first 4 bytes), for serve.http's req.client
+    int      peer_family;    // AF_INET or AF_INET6; 0 for a unix socket
 } Conn;
 
 struct Serve {
-    const char *name;  // "serve.auth" or "serve.spoe", for messages
+    const char *name;  // "serve.auth", "serve.spoe" or "serve.http", for messages
     bool     spoe;
     sigset_t old_mask;
     int      sfd;  // signalfd for SIGTERM / SIGINT

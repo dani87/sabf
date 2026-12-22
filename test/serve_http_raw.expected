@@ -1,0 +1,50 @@
+14 requests
+pipelined, the second not answered:
+  HTTP/1.1 200 OK ['Content-Length: 18'] b'GET /a 127.0.0.1 0' 
+  HTTP/1.1 500 Internal Server Error ['Content-Length: 0'] b'' 
+  HTTP/1.1 200 OK ['Content-Length: 19'] b'POST /b 127.0.0.1 5' 
+HEAD, then a GET on the same connection:
+  HTTP/1.1 200 OK ['Content-Length: 19'] b'' 
+  HTTP/1.1 200 OK ['Content-Length: 27'] b'GET /after-head 127.0.0.1 0' 
+HTTP/1.0:
+  HTTP/1.1 200 OK ['Content-Length: 20', 'Connection: close'] b'GET /old 127.0.0.1 0' 
+  (closed) <- the end
+a client that shut down its side after two requests:
+  HTTP/1.1 200 OK ['Content-Length: 22'] b'GET /half1 127.0.0.1 0' 
+  HTTP/1.1 200 OK ['Content-Length: 22'] b'GET /half2 127.0.0.1 0' 
+  (closed) <- the end
+HTTP/2.0:
+  HTTP/1.1 505 HTTP Version Not Supported ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+a bad request line:
+  HTTP/1.1 400 Bad Request ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+%00 in the path:
+  HTTP/1.1 400 Bad Request ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+chunked:
+  HTTP/1.1 501 Not Implemented ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+a body too big:
+  HTTP/1.1 413 Content Too Large ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+headers too big:
+  HTTP/1.1 431 Request Header Fields Too Large ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+a big reply to a slow reader, while another client is served:
+  HTTP/1.1 200 OK ['Content-Length: 22'] b'GET /other 127.0.0.1 0' <- while the big one waits
+  HTTP/1.1 200 OK ['Content-Length: 3000000'] 3000000 bytes of b'x' 
+  HTTP/1.1 200 OK ['Content-Length: 26'] b'GET /after-big 127.0.0.1 0' 
+a client that reads nothing:
+  closed with part of the first answer unread: True after 10 to 14 s: True
+close() with a request read in full but not taken, and an idle connection:
+  HTTP/1.1 200 OK ['Content-Length: 7'] b'closing' 
+  HTTP/1.1 503 Service Unavailable ['Content-Length: 0', 'Connection: close'] b'' 
+  (closed) <- the end
+  (closed) <- the idle one
+a reply still being sent as the script ends:
+  HTTP/1.1 200 OK ['Content-Length: 20000000'] 20000000 bytes of b'z' 
+  (closed) <- the end
+  b'ending\n' 0
+[stderr]
+serve.http: GET /skip from 127.0.0.1: not answered (500)
