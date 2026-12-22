@@ -1,5 +1,5 @@
 # flags: --allow-net=127.0.0.1:9
-# serve.auth() listens only where --allow-net allows: host:port items, and /path items for unix sockets
+# serve.auth() and serve.http() listen only where --allow-net allows: host:port items, and /path items for unix sockets
 def show(f):
     try:
         print(f())
@@ -9,5 +9,6 @@ def show(f):
 def hook(r): return true
 show(lambda: serve.auth(hook, listen="127.0.0.1:10"))  # NotAllowedError
 show(lambda: serve.auth(hook, listen="localhost:9"))  # NotAllowedError
+show(lambda: serve.http("127.0.0.1:10"))  # NotAllowedError: serve.http() too
 serve.auth(hook, listen=fs.join(env.get("SABF_RUNTIME_DIR", "/tmp"), "na.sock"))  # NotAllowedError
 # needs: full (left out of MODULES=core builds)

@@ -1,0 +1,18 @@
+TypeError: serve.http() listen must be a string or a list of them, not int
+ValueError: serve.http() listen is an empty list
+TypeError: serve.http() listen must be a string or a list of them, not a list holding nil
+ValueError: serve.http() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "localhost"
+ValueError: serve.http() mode is for a unix socket (listen="/path")
+TypeError: serve.http() mode must be an int (0o660), not string
+TypeError: serve.http() proxy must be true or false, not int
+TypeError: serve.http() takes 0 to 3 arguments, got 4
+TypeError: serve.http() got an unexpected keyword argument 'colour'
+ValueError: serve.http() needs listen= (or sockets from systemd socket activation)
+ValueError: serve.http() listen must be "host:port", "[ipv6]:port" or a unix socket "/path", not "127.0.0.1:65536"
+false
+ValueError: serve.http(): only one unix socket can be given
+OSError: serve.http(): another server is listening on DIR/h-args.sock: Address already in use
+<serve.http DIR/h-args.sock>
+[]
+false
+true false

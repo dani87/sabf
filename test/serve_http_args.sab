@@ -1,0 +1,34 @@
+# needs: full (left out of MODULES=core builds)
+# serve.http(): bad arguments (raised before it listens), a socket that can't be listened on, and what's left after
+def show(f):
+    try:
+        print(f())
+    except Error as e:
+        print(e.kind.name + ":", str(e).replace(env["SABF_RUNTIME_DIR"], "DIR"))
+
+dir = env["SABF_RUNTIME_DIR"]
+sock = fs.join(dir, "h-args.sock")
+show(lambda: serve.http(5))  # TypeError
+show(lambda: serve.http([]))  # ValueError: an empty list
+show(lambda: serve.http([sock, nil]))  # TypeError
+show(lambda: serve.http("localhost"))  # ValueError: host:port
+show(lambda: serve.http("127.0.0.1:8080", mode=0o600))  # ValueError: for a unix socket
+show(lambda: serve.http(sock, mode="600"))  # TypeError
+show(lambda: serve.http(sock, proxy=1))  # TypeError
+show(lambda: serve.http(sock, 0o600, false, 1))  # TypeError: 0 to 3 arguments
+show(lambda: serve.http(listen=sock, colour=1))  # TypeError
+show(lambda: serve.http())  # ValueError: needs listen= (or systemd socket activation)
+
+# several addresses; one that fails closes those opened before it, and removes the socket file it made
+other = fs.join(dir, "h-other.sock")
+show(lambda: serve.http([other, "127.0.0.1:65536"]))  # ValueError
+print(fs.exists(other))  # false
+show(lambda: serve.http([sock, other]))  # ValueError: only one unix socket
+
+srv = serve.http(listen=[sock])
+show(lambda: serve.http(sock))  # OSError: another server is listening on it
+print(str(srv).replace(dir, "DIR"))  # <serve.http DIR/h-args.sock>
+print(list(events({"http": srv}, timeout=0.05)))  # []: no request came within the timeout
+print(srv.closed)  # false: the stream stays open
+srv.close()
+print(srv.closed, fs.exists(sock))  # true false

@@ -800,6 +800,8 @@ static Value call_method(SabfState *S, Value target, const char *name, Value *ar
     if (target.type == VAL_NAMESPACE) {
         if (strcmp(name, "json") == 0 && kwcount == 0 && http_is_response(target))
             return http_response_json(S, target, argc, line);
+        if (strcmp(name, "reply") == 0 && serve_is_request(target))
+            return serve_request_reply(S, target, args, argc, kwnames, kwcount, line);
         Value member = get_attribute(S, target, name, line);
         return call_value(S, member, args, argc, kwnames, kwcount, line);
     }
@@ -2115,12 +2117,18 @@ static const struct {
     {VAL_SHARED, "shared", shared_methods},
 };
 
+// The namespaces with a method of their own: an http response's r.json(), a serve.http() request's req.reply()
+static bool namespace_method(Value target, const char *name) {
+    return (strcmp(name, "json") == 0 && http_is_response(target)) ||
+           (strcmp(name, "reply") == 0 && serve_is_request(target));
+}
+
 // Whether target has a method called name. Keep named_methods in step with the call_*_method functions: a name
 // missing there makes that method unreachable, which any test of it shows.
 static bool has_method(Value target, const char *name) {
     if (IS_SEQ(target) || target.type == VAL_DICT || target.type == VAL_STRING || target.type == VAL_BYTES)
         return method_index(target, name) >= 0;
-    if (target.type == VAL_NAMESPACE) return strcmp(name, "json") == 0 && http_is_response(target);
+    if (target.type == VAL_NAMESPACE) return namespace_method(target, name);
     ValueType type = target.type == VAL_BOOL ? VAL_INT : target.type;
     for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
         if (named_methods[i].type == type) {
@@ -2143,6 +2151,10 @@ void each_method(MethodFn fn, void *ctx) {
     for (size_t i = 0; i < sizeof(named_methods) / sizeof(named_methods[0]); ++i)
         for (const char *const *names = named_methods[i].names; *names; ++names)
             fn(ctx, named_methods[i].what, *names, NULL, -1);
+#ifndef SABF_CORE
+    static const char *const reply_params[] = {"body", "status", "headers"};
+    fn(ctx, "request", "reply", reply_params, 3);
+#endif
 }
 
 // x.name(args). As in Python, the method is found before the arguments are evaluated: a missing one raises
@@ -2155,7 +2167,7 @@ static Value ev_method(SabfState *S, Expr *e) {
     Value target = S->stack[base], result;
     bool member = false;
     if (target.type + 1 != e->as.method.cache_type) {
-        if ((target.type == VAL_NAMESPACE && !(strcmp(name, "json") == 0 && http_is_response(target))) ||
+        if ((target.type == VAL_NAMESPACE && !namespace_method(target, name)) ||
             (target.type == VAL_NATIVE && AS_NATIVE(target)->members.type == VAL_NAMESPACE) ||
             target.type == VAL_MODULE) {
             S->stack[base] = get_attribute(S, target, name, e->line);

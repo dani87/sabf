@@ -1,6 +1,7 @@
 true
 serve.auth() is already running
 workers() can't be used in a serve hook
+serve.http() can't be opened in a serve.auth() hook
 nil
 319 requests; socket mode 0o600
 keep-alive: two requests, one connection
@@ -73,4 +74,4 @@ new connection: refused
 HTTP/1.1 200 OK | X-N: 319 | Content-Length: 0 | Connection: close
   closed after
 [stderr]
-serve.auth: GET /error: ZeroDivisionError: Floor division by zero on line 28 (allowed)
+serve.auth: GET /error: ZeroDivisionError: Floor division by zero on line 32 (allowed)

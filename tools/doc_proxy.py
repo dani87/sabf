@@ -3,13 +3,13 @@
 #
 # The proxy for docs examples marked <!-- needs: proxy -->: python3 -I tools/doc_proxy.py COMMAND...
 # Run by tools/doctest.py in the example's directory, inside a new network namespace, so the ports are always free.
-# It brings lo up, starts COMMAND (a serve.auth() or serve.spoe() script), plays the reverse proxy that asks it,
-# sends it SIGTERM and exits with its exit code. COMMAND shares our stdout
+# It brings lo up, starts COMMAND (a serve.auth(), serve.spoe() or serve.http() script), plays the reverse proxy (for
+# serve.http() the client) that asks it, sends it SIGTERM and exits with its exit code. COMMAND shares our stdout
 # and stderr, and sabf writes each print at once, so what a hook prints comes before the line for its answer.
 #
-# ./requests.txt: serve.auth() on 127.0.0.1:9000 gets the requests, as nginx's auth_request would send them. A line
-# "METHOD TARGET" starts a request, and the "Name: value" lines after it are its headers. Printed for each:
-# "METHOD TARGET -> STATUS", then the answer's headers (but Content-Length and Connection) and its body, indented.
+# ./requests.txt: serve.auth() or serve.http() on 127.0.0.1:9000 gets the requests, as nginx's auth_request would send
+# them. A line "METHOD TARGET" starts a request, and the "Name: value" lines after it are its headers. Printed for
+# each: "METHOD TARGET -> STATUS", then the answer's headers (but Content-Length and Connection) and its body, indented.
 #
 # ./messages.txt: serve.spoe() on 127.0.0.1:12345 gets one NOTIFY frame per line, as HAProxy would send it, after a
 # HELLO. A line is "MESSAGE name=value ...", split as the shell would: a value that is an IP address goes as

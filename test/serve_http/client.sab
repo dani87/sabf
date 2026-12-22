@@ -1,0 +1,31 @@
+# The client for test/serve_http.sab: requests over the unix sockets sys.args[0] (plain) and sys.args[1] (proxy=true)
+sock = sys.args[0]
+psock = sys.args[1]
+
+def show(r):
+    hs = [k + "=" + v for k, v in r.headers.items() if k not in ["connection"]]
+    print(r.status, sorted(hs), repr(r.body))
+
+def get(path, headers=nil, at=sock):
+    show(http.get("http://web" + path, unix=at, check=false, headers=headers))
+
+forwarded = {"X-Forwarded-Method": "PUT", "X-Forwarded-Uri": "/x/../info?q=1", "X-Forwarded-Host": "example.com", "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9, 10.1.2.3"}
+get("/info/../info?a=1&a=2&b=c+d", {"X-Forwarded-For": "203.0.113.9"})  # not trusted without proxy=true
+get("/info", forwarded)
+get("/info", forwarded, psock)  # the proxy's view, with proxy=true
+show(http.post("http://web/info", unix=sock, check=false, data=b"\x00body"))
+get("/json")
+get("/list")
+get("/status")
+get("/type")
+get("/bytes")
+get("/empty")
+get("/nocontent")
+show(http.head("http://web/status", unix=sock, check=false))
+get("/skip")
+get("/twice")
+get("/errors")
+get("/keep")
+get("/late")
+get("/workers")
+get("/stop")

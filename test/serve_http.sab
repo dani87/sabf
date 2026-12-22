@@ -1,0 +1,81 @@
+# needs: full (left out of MODULES=core builds)
+# serve.http(listen=, mode=, proxy=): streams of requests, each answered with req.reply(). Two of them (one with
+# proxy=true) are sources of one events() loop; test/serve_http/client.sab (a second sabf) sends the requests.
+dir = env["SABF_RUNTIME_DIR"]
+sock = fs.join(dir, "h-web.sock")
+psock = fs.join(dir, "h-proxy.sock")
+out = fs.join(dir, "h-web.out")
+def clean(text): return str(text).replace(dir, "DIR")
+
+srv = serve.http(listen=sock, mode=0o600)
+api = serve.http(psock, nil, true)
+print(clean(srv), type(srv), srv.closed)  # <serve.http DIR/h-web.sock> stream false
+print(oct(fs.stat(sock).mode & 0o777))  # 0o600
+run("sh", "-c", "(./sabf test/serve_http/client.sab \"$0\" \"$1\" >\"$2\" 2>&1; touch \"$2.done\") </dev/null >/dev/null 2>&1 &", sock, psock, out)
+
+def show(f):
+    try:
+        f()
+    except Error as e:
+        print(e.kind.name + ":", clean(e))
+
+kept = nil
+last = nil
+for name, req in events({"http": srv, "proxy": api}):
+    p = req.path
+    print(name, req.method, req.uri, type(req))
+    if p == "/info":
+        req.reply(repr([req.method, req.uri, req.path, req.query, req.host, req.proto, req.client, req.body, req.headers.get("x-forwarded-for")]))
+    elif p == "/json":
+        req.reply({"a": [1, 2], "b": nil, "c": (3, "x")})
+    elif p == "/list":
+        req.reply([1, "two"], status=201)
+    elif p == "/status":
+        req.reply("nope", status=404, headers={"X-A": ["1", 2], "Cache-Control": "no-store"})
+    elif p == "/type":
+        req.reply("<p>hi</p>", headers={"content-type": "text/html; charset=utf-8"})
+    elif p == "/bytes":
+        req.reply(b"\x00\x01", 200, {"X-B": true and 1})
+    elif p == "/empty":
+        req.reply()
+    elif p == "/nocontent":
+        req.reply(status=204, headers={"X-A": "1"})
+    elif p == "/skip":
+        pass  # not answered: 500 once the next request is taken, and a line on stderr
+    elif p == "/twice":
+        req.reply("first")
+        show(lambda: req.reply("second"))  # ValueError: answered already
+    elif p == "/errors":  # each one leaves the request unanswered, so it can still be answered
+        show(lambda: req.reply(status=99))  # ValueError
+        show(lambda: req.reply(status="200"))  # TypeError
+        show(lambda: req.reply(headers=[("X-A", "1")]))  # TypeError
+        show(lambda: req.reply(headers={"X-A": "a\r\nInjected: 1"}))  # ValueError
+        show(lambda: req.reply(headers={"Content-Length": 5}))  # ValueError: the server's own
+        show(lambda: req.reply(headers={"Bad Name": "x"}))  # ValueError
+        show(lambda: req.reply(headers={"X-A": 1.5}))  # TypeError
+        show(lambda: req.reply(5))  # TypeError
+        show(lambda: req.reply({"x": float("nan")}))  # ValueError: not valid JSON
+        show(lambda: req.reply("x", status=204))  # ValueError: no body
+        show(lambda: req.reply("a", 200, nil, 1))  # TypeError: at most 3
+        show(lambda: req.reply(colour="red"))  # TypeError
+        req.reply("after the errors")
+    elif p == "/keep":
+        kept = req  # not answered here
+    elif p == "/late":
+        show(lambda: kept.reply("too late"))  # ValueError: the /keep request was answered with 500
+        req.reply("late")
+    elif p == "/workers":
+        # a worker can't open a stream, and can't answer a request the script took
+        for e in parallel(lambda i: serve.http(listen=fs.join(dir, "h-worker.sock")) if i == 0 else req.reply("from a worker"), [0, 1], errors="collect"):
+            print(clean(e))
+        req.reply("still mine")
+    elif p == "/stop":
+        last = req  # answered with 500 by close(), which says so on stderr
+        break
+api.close()
+srv.close()
+print(clean(srv), srv.closed, fs.exists(sock))  # <serve.http DIR/h-web.sock, closed> true false
+show(lambda: last.reply("after close"))  # ValueError: the stream is closed
+show(lambda: srv.close())  # closing twice is fine
+wait_for(lambda: fs.exists(out + ".done"), timeout=20s, interval=0.02, what="the client")
+print(fs.read(out), end="")

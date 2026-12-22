@@ -444,6 +444,8 @@ struct SabfState {
     uint32_t sig_taken;       // events.c: the signals open signals() streams have taken (bit n: signal n)
     uint32_t sig_unblock;     // those of them signals() blocked (the others were blocked already)
     uint32_t sig_ignored;     // those of them that were ignored before, and are again once given back
+    struct Http *http;        // serve.c: the open serve.http() streams, newest first
+    uint64_t http_ids;        // the number of serve.http() streams opened so far (each one's id)
     int      net_watcher;     // netcfg.c: the pid of the watcher for this run's network change (confirm=), or 0
     int      net_watch_line;  // the line that started it or last set its deadline
     double   net_watch_seconds;
@@ -510,6 +512,9 @@ void  define_http(SabfState *S);     // http.c: the http namespace
 void  http_free(SabfState *S);
 bool  http_is_response(Value v);     // a response namespace, which has r.json()
 Value http_response_json(SabfState *S, Value v, int argc, int line);  // r.json(); v rooted
+bool  serve_is_request(Value v);     // a serve.http() request, which has req.reply()
+Value serve_request_reply(SabfState *S, Value v, Value *args, int argc, const char *const *kwnames, int kwcount,
+                          int line);  // req.reply(); v and args rooted
 #endif
 void define_re(SabfState *S);       // re.c: the re namespace
 void define_net(SabfState *S);      // net.c: the net namespace
@@ -581,6 +586,12 @@ static inline void serve_child(const SabfState *S) { (void)S; }
 static inline bool http_is_response(Value v) { (void)v; return false; }
 static inline Value http_response_json(SabfState *S, Value v, int argc, int line) {
     (void)S, (void)argc, (void)line;
+    return v;
+}
+static inline bool serve_is_request(Value v) { (void)v; return false; }
+static inline Value serve_request_reply(SabfState *S, Value v, Value *args, int argc, const char *const *kwnames,
+                                        int kwcount, int line) {
+    (void)S, (void)args, (void)argc, (void)kwnames, (void)kwcount, (void)line;
     return v;
 }
 #else

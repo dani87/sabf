@@ -1,0 +1,62 @@
+<serve.http DIR/h-web.sock> stream false
+0o600
+http GET /info/../info?a=1&a=2&b=c+d namespace
+http GET /info namespace
+proxy PUT /x/../info?q=1 namespace
+http POST /info namespace
+http GET /json namespace
+http GET /list namespace
+http GET /status namespace
+http GET /type namespace
+http GET /bytes namespace
+http GET /empty namespace
+http GET /nocontent namespace
+http HEAD /status namespace
+http GET /skip namespace
+http GET /twice namespace
+ValueError: reply(): this request was answered already
+http GET /errors namespace
+ValueError: reply() status must be 200 to 599, not 99
+TypeError: reply() status must be an int, not string
+TypeError: reply() headers must be a dict, not list
+ValueError: reply(): header "X-A" has a line break or NUL in its value
+ValueError: reply(): the server sets the Content-Length header itself
+ValueError: reply(): "Bad Name" isn't a valid header name
+TypeError: reply(): header "X-A" must be a string, an int or a list of them, not float
+TypeError: reply() body must be a string, bytes, a dict or a list, not int
+ValueError: reply() can't encode nan: it isn't valid JSON
+ValueError: reply(): a 204 response can't have a body
+TypeError: reply() takes 0 to 3 arguments, got 4
+TypeError: reply() got an unexpected keyword argument 'colour'
+http GET /keep namespace
+http GET /late namespace
+ValueError: reply(): too late: the stream took the next request, so this one was answered with 500
+http GET /workers namespace
+serve.http() can't run in a parallel() or workers() worker
+reply(): this request came before this worker started; answer it in the script that took it
+http GET /stop namespace
+<serve.http DIR/h-web.sock, closed> true false
+ValueError: reply(): the serve.http stream this request came from is closed
+200 ["content-length=111", "content-type=text/plain; charset=utf-8"] b"[\"GET\", \"/info/../info?a=1&a=2&b=c+d\", \"/info\", {\"a\": \"1\", \"b\": \"c d\"}, \"web\", \"http\", nil, b\"\", \"203.0.113.9\"]"
+200 ["content-length=79", "content-type=text/plain; charset=utf-8"] b"[\"GET\", \"/info\", \"/info\", {}, \"web\", \"http\", nil, b\"\", \"203.0.113.9, 10.1.2.3\"]"
+200 ["content-length=110", "content-type=text/plain; charset=utf-8"] b"[\"PUT\", \"/x/../info?q=1\", \"/info\", {\"q\": \"1\"}, \"example.com\", \"https\", 10.1.2.3, b\"\", \"203.0.113.9, 10.1.2.3\"]"
+200 ["content-length=68", "content-type=text/plain; charset=utf-8"] b"[\"POST\", \"/info\", \"/info\", {}, \"web\", \"http\", nil, b\"\\x00body\", nil]"
+200 ["content-length=39", "content-type=application/json"] b"{\"a\": [1, 2], \"b\": null, \"c\": [3, \"x\"]}"
+201 ["content-length=10", "content-type=application/json"] b"[1, \"two\"]"
+404 ["cache-control=no-store", "content-length=4", "content-type=text/plain; charset=utf-8", "x-a=1, 2"] b"nope"
+200 ["content-length=9", "content-type=text/html; charset=utf-8"] b"<p>hi</p>"
+200 ["content-length=2", "content-type=application/octet-stream", "x-b=1"] b"\x00\x01"
+200 ["content-length=0"] b""
+204 ["x-a=1"] b""
+404 ["cache-control=no-store", "content-length=4", "content-type=text/plain; charset=utf-8", "x-a=1, 2"] b""
+500 ["content-length=0"] b""
+200 ["content-length=5", "content-type=text/plain; charset=utf-8"] b"first"
+200 ["content-length=16", "content-type=text/plain; charset=utf-8"] b"after the errors"
+500 ["content-length=0"] b""
+200 ["content-length=4", "content-type=text/plain; charset=utf-8"] b"late"
+200 ["content-length=10", "content-type=text/plain; charset=utf-8"] b"still mine"
+500 ["content-length=0"] b""
+[stderr]
+serve.http: GET /skip: not answered (500)
+serve.http: GET /keep: not answered (500)
+serve.http: GET /stop: not answered (500)

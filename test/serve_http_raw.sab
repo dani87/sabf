@@ -1,0 +1,29 @@
+# needs: python3
+# needs: full (left out of MODULES=core builds)
+# serve.http() at the HTTP level (test/serve_http/raw.py): a TCP listener, pipelining with an unanswered request in
+# between, a client that reads nothing, HEAD, HTTP/1.0, a client that shuts down its side, malformed requests, a big
+# reply to a slow reader while another client is served, close() with a request waiting (503), and a reply still
+# being sent as a script ends
+out = fs.join(env["SABF_RUNTIME_DIR"], "h-raw.out")
+free = "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
+port = run("python3", "-I", "-c", free).out.strip()
+port2 = run("python3", "-I", "-c", free).out.strip()
+run("sh", "-c", "(python3 -I test/serve_http/raw.py \"$0\" \"$1\" >\"$2\" 2>&1; touch \"$2.done\") </dev/null >/dev/null 2>&1 &", port, port2, out)
+
+srv = serve.http(listen="127.0.0.1:" + port)
+n = 0
+for req in srv:
+    n += 1
+    p = req.path
+    if p == "/skip": continue  # 500 when the next one is taken
+    if p == "/big":
+        req.reply("x" * 3000000)
+        continue
+    if p == "/close":
+        req.reply("closing")
+        break
+    req.reply(req.method + " " + p + " " + str(req.client) + " " + str(len(req.body)))
+srv.close()
+print(n, "requests")  # 14 requests
+wait_for(lambda: fs.exists(out + ".done"), timeout=30s, interval=0.02, what="the client")
+print(fs.read(out), end="")

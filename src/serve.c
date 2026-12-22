@@ -20,6 +20,9 @@
 //
 // serve.spoe() (spoe.c, HAProxy's SPOP) shares all of this through include/serve.h: the listening, the loop
 // (Serve.spoe picks the protocol per connection), the stop and the hook calls (serve_protected, serve_call).
+//
+// serve.http() (at the end) is a stream of requests instead, answered with req.reply(): no hook, no loop of its own
+// and no signals; it shares the listening, the parser and the response writer.
 
 #define _GNU_SOURCE  // accept4, SOCK_NONBLOCK, signalfd, strcasecmp
 #include <errno.h>
@@ -34,9 +37,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <arpa/inet.h>
+#include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "serve.h"
@@ -56,21 +62,65 @@ void serve_child(const SabfState *S) {
 
 // ---- Setting up and tearing down ----
 
-static void free_serve(SabfState *S, Serve *sv) {
-    if (!sv) return;
-    S->serve = NULL;
-    S->deadline = 0;
+// Closes the listeners and removes our unix socket file
+static void close_listeners(Serve *sv) {
+    for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
+    sv->nlisten = 0;
+    struct stat st;
+    if (sv->unix_path[0] && fstatat(sv->unix_dir, sv->unix_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+        st.st_dev == sv->unix_dev && st.st_ino == sv->unix_ino)
+        unlinkat(sv->unix_dir, sv->unix_name, 0);  // ours, not one a later server made
+    sv->unix_path[0] = '\0';
+    if (sv->unix_dir >= 0) close(sv->unix_dir);
+    sv->unix_dir = -1;
+}
+
+// Closes the connections and listeners, and removes our unix socket file
+static void close_sockets(Serve *sv) {
     for (int i = 0; i < sv->nconns; ++i) {
         close(sv->conns[i].fd);
         free(sv->conns[i].in);
         free(sv->conns[i].out);
     }
-    for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
-    struct stat st;
-    if (sv->unix_path[0] && fstatat(sv->unix_dir, sv->unix_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
-        st.st_dev == sv->unix_dev && st.st_ino == sv->unix_ino)
-        unlinkat(sv->unix_dir, sv->unix_name, 0);  // ours, not one a later server made
-    if (sv->unix_dir >= 0) close(sv->unix_dir);
+    sv->nconns = 0;
+    close_listeners(sv);
+}
+
+static void free_memory(Serve *sv) {
+    free(sv->conns);
+    free(sv->fds);
+    free(sv->revents);
+    free(sv->buf);
+    free(sv);
+}
+
+// A Serve with room for every connection, or NULL if out of memory
+static Serve *new_serve(const char *name) {
+    Serve *sv = calloc(1, sizeof(Serve));
+    Conn *conns = calloc(CONN_MAX, sizeof(Conn));
+    struct pollfd *fds = calloc(1 + LISTEN_MAX + CONN_MAX, sizeof(struct pollfd));
+    short *revents = calloc(CONN_MAX, sizeof(short));
+    if (!sv || !conns || !fds || !revents) {
+        free(sv);
+        free(conns);
+        free(fds);
+        free(revents);
+        return NULL;
+    }
+    sv->conns = conns;
+    sv->fds = fds;
+    sv->revents = revents;
+    sv->sfd = -1;
+    sv->unix_dir = AT_FDCWD;
+    sv->name = name;
+    return sv;
+}
+
+static void free_serve(SabfState *S, Serve *sv) {
+    if (!sv) return;
+    S->serve = NULL;
+    S->deadline = 0;
+    close_sockets(sv);
     if (sv->sfd >= 0) {
         // Once stopping, later SIGTERMs are taken too, so serve.auth() returns; otherwise a signal that came
         // meanwhile stays pending and acts once unblocked, as it would have
@@ -79,11 +129,7 @@ static void free_serve(SabfState *S, Serve *sv) {
         close(sv->sfd);
         pthread_sigmask(SIG_SETMASK, &sv->old_mask, NULL);
     }
-    free(sv->conns);
-    free(sv->fds);
-    free(sv->revents);
-    free(sv->buf);
-    free(sv);
+    free_memory(sv);
 }
 
 static void add_listener(SabfState *S, Serve *sv, int fd, const char *what, int line) {
@@ -283,7 +329,9 @@ static void close_conn(Serve *sv, int i) {
 static void accept_all(Serve *sv, int lfd) {
     double now = monotonic_seconds();
     while (sv->nconns < CONN_MAX) {
-        int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        struct sockaddr_storage peer;
+        socklen_t peer_len = sizeof(peer);
+        int fd = accept4(lfd, (struct sockaddr *)&peer, &peer_len, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (fd < 0 && errno == EINTR) continue;
         if (fd < 0 && (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM))
             sv->accept_after = monotonic_seconds() + 0.1;  // rather than poll() saying "ready" over and over
@@ -291,6 +339,13 @@ static void accept_all(Serve *sv, int lfd) {
         Conn *c = &sv->conns[sv->nconns++];
         memset(c, 0, sizeof(*c));
         c->fd = fd;
+        if (peer.ss_family == AF_INET) {
+            c->peer_family = AF_INET;
+            memcpy(c->peer, &((struct sockaddr_in *)&peer)->sin_addr, 4);
+        } else if (peer.ss_family == AF_INET6) {
+            c->peer_family = AF_INET6;
+            memcpy(c->peer, &((struct sockaddr_in6 *)&peer)->sin6_addr, 16);
+        }
         c->started = now;
         c->until = now + (sv->spoe ? PARTIAL_SECONDS : IDLE_SECONDS);
     }
@@ -397,11 +452,11 @@ static const char *header(const Request *rq, const char *name, size_t *len) {
     return NULL;
 }
 
-// The URI a hook sees (r.uri): X-Forwarded-Uri, else X-Original-URI, else the request target; an absolute form is
-// cut to its path and query, and an empty one is "/"
-static const char *request_uri(const Request *rq, size_t *len) {
+// The URI a hook sees (r.uri): with proxy, X-Forwarded-Uri, else X-Original-URI, else the request target; an absolute
+// form is cut to its path and query, and an empty one is "/"
+static const char *request_uri(const Request *rq, bool proxy, size_t *len) {
     const char *v;
-    if (!(v = header(rq, "x-forwarded-uri", len)) && !(v = header(rq, "x-original-uri", len))) {
+    if (!proxy || (!(v = header(rq, "x-forwarded-uri", len)) && !(v = header(rq, "x-original-uri", len)))) {
         v = rq->target;
         *len = rq->target_len;
     }
@@ -440,9 +495,9 @@ static bool has_token(const char *v, size_t len, const char *token) {
     return false;
 }
 
-// Parses a request at c->in. Returns 1 when it's all there, 0 if more is needed, or an HTTP status to
-// refuse it with.
-static int parse_request(Conn *c, Request *rq) {
+// Parses a request at c->in (proxy: the URI may come from X-Forwarded-Uri). Returns 1 when it's all there, 0 if more
+// is needed, or an HTTP status to refuse it with.
+static int parse_request(Conn *c, Request *rq, bool proxy) {
     const char *p = c->in, *end = c->in + c->len;
     while (p < end && (*p == '\r' || *p == '\n')) ++p;  // blank lines before a request are allowed
     if (p > c->in) {
@@ -533,7 +588,7 @@ static int parse_request(Conn *c, Request *rq) {
     }
     v = header(rq, "connection", &len);
     rq->keep_alive = rq->minor >= 1 ? !(v && has_token(v, len, "close")) : v && has_token(v, len, "keep-alive");
-    v = request_uri(rq, &len);
+    v = request_uri(rq, proxy, &len);
     if (path_has_nul(v, len)) return 400;
     if (c->len < rq->head_len + rq->body_len) return 0;
     return 1;
@@ -630,8 +685,18 @@ static Value object_value(Obj *o, ValueType type) {
 static const char *const request_names[] = {"method", "uri", "path", "query", "host", "proto", "client", "headers", "body"};
 enum { REQUEST_MEMBERS = 9 };
 
-// The original request, as the proxy describes it in its X-Forwarded-* / X-Original-* headers
-static Value make_request(SabfState *S, Conn *c, const Request *rq) {
+// serve.http(): which server and which of its requests a request is, kept after its members (ObjNamespace.extra).
+// Plain numbers, not pointers: the request can outlive the server.
+typedef struct {
+    uint64_t server, serial;
+    bool     replied;
+} RequestLink;
+
+static RequestLink *request_link(ObjNamespace *ns) { return (RequestLink *)(void *)&ns->values[ns->count]; }
+
+// The request: with proxy, the original one as the proxy describes it in its X-Forwarded-* / X-Original-* headers;
+// otherwise as it came, with the peer's address as the client. link: a serve.http() request's, or NULL.
+static Value make_request(SabfState *S, Conn *c, const Request *rq, bool proxy, const RequestLink *link) {
     int base = S->sp;
     size_t len;
     const char *v;
@@ -661,11 +726,11 @@ static Value make_request(SabfState *S, Conn *c, const Request *rq) {
     }
 
     // method, uri
-    if ((v = header(rq, "x-forwarded-method", &len)) || (v = header(rq, "x-original-method", &len)))
+    if (proxy && ((v = header(rq, "x-forwarded-method", &len)) || (v = header(rq, "x-original-method", &len))))
         push(S, make_string(S, v, len));
     else
         push(S, make_string(S, rq->method, rq->method_len));
-    v = request_uri(rq, &len);
+    v = request_uri(rq, proxy, &len);
     push(S, make_string(S, v, len));  // uri: base + 2
     const char *qm = memchr(v, '?', len);
     size_t path_len = qm ? (size_t)(qm - v) : len;
@@ -674,27 +739,35 @@ static Value make_request(SabfState *S, Conn *c, const Request *rq) {
     push(S, query_dict(S, qm ? qm + 1 : "", qm ? len - path_len - 1 : 0));
 
     // host, proto, client
-    if ((v = header(rq, "x-forwarded-host", &len)) || (v = header(rq, "host", &len))) push(S, make_string(S, v, len));
-    else push(S, make_nil());
-    if ((v = header(rq, "x-forwarded-proto", &len))) push(S, make_string(S, v, len));
+    if ((proxy && (v = header(rq, "x-forwarded-host", &len))) || (v = header(rq, "host", &len)))
+        push(S, make_string(S, v, len));
+    else
+        push(S, make_nil());
+    if (proxy && (v = header(rq, "x-forwarded-proto", &len))) push(S, make_string(S, v, len));
     else push(S, make_string(S, "http", 4));
     Value client = make_nil();
-    if ((v = header(rq, "x-forwarded-for", &len))) {  // the last entry: what our proxy saw
+    if (!proxy) {
+        char text[INET6_ADDRSTRLEN];
+        if (c->peer_family && inet_ntop(c->peer_family, c->peer, text, sizeof(text)))
+            client = ip_from_text(S, text, strlen(text));
+    } else if ((v = header(rq, "x-forwarded-for", &len))) {  // the last entry: what our proxy saw
         const char *e = v + len, *s = e;
         while (s > v && s[-1] != ',') --s;
         while (s < e && (*s == ' ' || *s == '\t')) ++s;
         client = ip_from_text(S, s, (size_t)(e - s));
     }
-    if (client.type == VAL_NIL && (v = header(rq, "x-real-ip", &len))) client = ip_from_text(S, v, len);
+    if (proxy && client.type == VAL_NIL && (v = header(rq, "x-real-ip", &len))) client = ip_from_text(S, v, len);
     push(S, client);
     push(S, make_bytes(S, (const unsigned char *)c->in + rq->head_len, rq->body_len));
 
-    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * REQUEST_MEMBERS,
+    size_t extra = link ? sizeof(RequestLink) : 0;
+    ObjNamespace *ns = (ObjNamespace *)alloc_obj(S, sizeof(ObjNamespace) + sizeof(Value) * REQUEST_MEMBERS + extra,
                                                  VAL_NAMESPACE);
     ns->name = "request";
     ns->count = REQUEST_MEMBERS;
     ns->names = (const char **)request_names;
-    ns->extra = 0;
+    ns->extra = extra;
+    if (link) *request_link(ns) = *link;
     for (int i = 0; i < 7; ++i) ns->values[i] = S->stack[base + 1 + i];  // method ... client
     ns->values[7] = S->stack[base];       // headers
     ns->values[8] = S->stack[base + 8];   // body
@@ -714,7 +787,8 @@ static void buf_add(SabfState *S, Serve *sv, const char *s, size_t len) { serve_
 
 static void buf_text(SabfState *S, Serve *sv, const char *s) { buf_add(S, sv, s, strlen(s)); }
 
-static void header_value(SabfState *S, Serve *sv, const char *name, Value v, int line) {
+// who: the call the messages name ("serve.auth()", "reply()")
+static void header_value(SabfState *S, Serve *sv, const char *who, const char *name, Value v, int line) {
     char num[32];
     const char *s;
     size_t len;
@@ -725,17 +799,20 @@ static void header_value(SabfState *S, Serve *sv, const char *name, Value v, int
         len = (size_t)snprintf(num, sizeof(num), "%lld", (long long)v.as.i);
         s = num;
     } else {
-        sabf_raise(S, ERR_TYPE, line, "serve.auth(): header \"%s\" must be a string, an int or a list of them, not %s",
+        sabf_raise(S, ERR_TYPE, line, "%s: header \"%s\" must be a string, an int or a list of them, not %s", who,
                    name, value_type_to_string(v.type));
     }
     for (size_t i = 0; i < len; ++i)
         if (s[i] == '\r' || s[i] == '\n' || s[i] == '\0')
-            sabf_raise(S, ERR_VALUE, line, "serve.auth(): header \"%s\" has a line break or NUL in its value", name);
+            sabf_raise(S, ERR_VALUE, line, "%s: header \"%s\" has a line break or NUL in its value", who, name);
     buf_text(S, sv, name);
     buf_add(S, sv, ": ", 2);
     buf_add(S, sv, s, len);
     buf_add(S, sv, "\r\n", 2);
 }
+
+static int write_response(SabfState *S, Serve *sv, const char *who, int status, Value headers, Value body,
+                          const char *type, bool head_only, bool closing, int line);
 
 // The hook's answer (rooted) as a response in sv->buf: true 200, false 403, an int status, or a dict
 // {"status": 200, "headers": {...}, "body": text or bytes}
@@ -787,9 +864,16 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
                    value_type_to_string(v.type));
     }
 
+    return write_response(S, sv, "serve.auth()", status, headers, body, NULL, head_only, closing, line);
+}
+
+// A response in sv->buf: headers nil or a dict (rooted), body nil, a string or bytes (rooted), type the Content-Type
+// for a body when headers have none (NULL: text/plain for a string, application/octet-stream for bytes)
+static int write_response(SabfState *S, Serve *sv, const char *who, int status, Value headers, Value body,
+                          const char *type, bool head_only, bool closing, int line) {
     bool no_body = status == 204 || status == 304;  // RFC 9110: no content, and no Content-Length that says 0
     if (no_body && body.type != VAL_NIL && AS_STRING(body)->len)
-        sabf_raise(S, ERR_VALUE, line, "serve.auth(): a %d response can't have a body", status);
+        sabf_raise(S, ERR_VALUE, line, "%s: a %d response can't have a body", who, status);
     sv->buf_len = 0;
     char line_text[128];
     snprintf(line_text, sizeof(line_text), "HTTP/1.1 %d %s\r\n", status, reason(status));
@@ -801,30 +885,32 @@ static int build_response(SabfState *S, Serve *sv, Value v, bool head_only, bool
             DictEntry *e = &d->entries[i];
             if (e->key.type == VAL_UNDEF) continue;
             if (e->key.type != VAL_STRING)
-                sabf_raise(S, ERR_TYPE, line, "serve.auth(): header names must be strings, not %s",
+                sabf_raise(S, ERR_TYPE, line, "%s: header names must be strings, not %s", who,
                            value_type_to_string(e->key.type));
             const char *name = AS_STRING(e->key)->chars;
             size_t nlen = AS_STRING(e->key)->len;
             for (size_t k = 0; k < nlen; ++k)
                 if (!is_token_char((unsigned char)name[k]))
-                    sabf_raise(S, ERR_VALUE, line, "serve.auth(): \"%.100s\" isn't a valid header name", name);
-            if (nlen == 0) sabf_raise(S, ERR_VALUE, line, "serve.auth(): a header name is empty");
+                    sabf_raise(S, ERR_VALUE, line, "%s: \"%.100s\" isn't a valid header name", who, name);
+            if (nlen == 0) sabf_raise(S, ERR_VALUE, line, "%s: a header name is empty", who);
             if (strcasecmp(name, "content-length") == 0 || strcasecmp(name, "connection") == 0 ||
                 strcasecmp(name, "transfer-encoding") == 0)
-                sabf_raise(S, ERR_VALUE, line, "serve.auth(): the server sets the %s header itself", name);
+                sabf_raise(S, ERR_VALUE, line, "%s: the server sets the %s header itself", who, name);
             if (strcasecmp(name, "content-type") == 0) has_type = true;
             if (IS_SEQ(e->value)) {
                 ObjList *l = AS_LIST(e->value);
-                for (int k = 0; k < l->count; ++k) header_value(S, sv, name, l->items[k], line);
+                for (int k = 0; k < l->count; ++k) header_value(S, sv, who, name, l->items[k], line);
             } else {
-                header_value(S, sv, name, e->value, line);
+                header_value(S, sv, who, name, e->value, line);
             }
         }
     }
     size_t blen = body.type == VAL_NIL ? 0 : AS_STRING(body)->len;
-    if (blen && !has_type)
-        buf_text(S, sv, body.type == VAL_STRING ? "Content-Type: text/plain; charset=utf-8\r\n"
-                                                : "Content-Type: application/octet-stream\r\n");
+    if (blen && !has_type) {
+        buf_text(S, sv, "Content-Type: ");
+        buf_text(S, sv, type ? type : body.type == VAL_STRING ? "text/plain; charset=utf-8" : "application/octet-stream");
+        buf_add(S, sv, "\r\n", 2);
+    }
     char tail[80];
     if (no_body)
         snprintf(tail, sizeof(tail), "%s\r\n", closing ? "Connection: close\r\n" : "");
@@ -927,7 +1013,7 @@ typedef struct {
 
 static void handle_body(SabfState *S, void *ctx) {
     Handling *h = ctx;
-    S->stack[h->slot] = make_request(S, h->c, h->rq);
+    S->stack[h->slot] = make_request(S, h->c, h->rq, true, NULL);
     Value result = serve_call(S, h->o, h->o->fn, &S->stack[h->slot]);
     push(S, result);
     build_response(S, h->sv, result, h->head_only, h->closing, h->o->line);
@@ -996,7 +1082,7 @@ static bool serve_conn(SabfState *S, Serve *sv, Conn *c, const ServeOptions *o, 
             break;
         }
         Request rq;
-        int r = parse_request(c, &rq);
+        int r = parse_request(c, &rq, true);
         if (r == 0) break;
         if (r != 1) {
             plain_response(c, r);
@@ -1086,22 +1172,67 @@ static void serve_loop(SabfState *S, Serve *sv, const ServeOptions *o) {
     }
 }
 
+// listen= and mode= as fname() takes them; returns the number of listen items (0: systemd's sockets)
+static int check_listen(SabfState *S, const char *fname, Value listen, Value mode, int line) {
+    int count = 0;
+    if (listen.type == VAL_STRING) count = 1;
+    else if (IS_SEQ(listen)) count = AS_LIST(listen)->count;
+    else if (listen.type != VAL_NIL)
+        sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not %s", fname,
+                   value_type_to_string(listen.type));
+    if (IS_SEQ(listen) && count == 0) sabf_raise(S, ERR_VALUE, line, "%s() listen is an empty list", fname);
+    bool unix_given = false;
+    for (int i = 0; i < count; ++i) {
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
+        if (item.type != VAL_STRING)
+            sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not a list holding %s", fname,
+                       value_type_to_string(item.type));
+        if (memchr(AS_STRING(item)->chars, '\0', AS_STRING(item)->len) || AS_STRING(item)->len == 0)
+            sabf_raise(S, ERR_VALUE, line, "%s() listen is empty or holds a NUL character", fname);
+        if (AS_STRING(item)->chars[0] == '/') unix_given = true;
+    }
+    if (mode.type != VAL_NIL) {
+        if (!int_like(mode))
+            sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int (0o660), not %s", fname, value_type_to_string(mode.type));
+        if (mode.as.i < 0 || mode.as.i > 0777)
+            sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o777", fname);
+        if (!unix_given) sabf_raise(S, ERR_VALUE, line, "%s() mode is for a unix socket (listen=\"/path\")", fname);
+    }
+    return count;
+}
+
+// The start is audited once, with what it listens on; never skipped in a dry run: listening is the point
+static void audit_listen(SabfState *S, const char *fname, Value listen, int count, int line) {
+    audit_begin(S, fname, line);
+    for (int i = 0; i < count; ++i) {
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
+        audit_arg(S, AS_STRING(item)->chars, AS_STRING(item)->len);
+    }
+    if (count == 0) audit_arg(S, "systemd", 7);
+    audit_ahead(S);
+}
+
 typedef struct {
     Value   listen, mode;  // rooted: serve.auth()'s arguments
     int     count;         // listen items; 0 = systemd's sockets
     ServeOptions o;
 } Setup;
 
+// listen= (checked by check_listen): its `count` items, or systemd's sockets
+static void listen_all(SabfState *S, Serve *sv, Value listen, Value mode, int count, int line) {
+    for (int i = 0; i < count; ++i) {
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
+        const char *text = AS_STRING(item)->chars;
+        if (text[0] == '/') listen_unix(S, sv, text, mode, line);
+        else listen_tcp(S, sv, text, line);
+    }
+    if (count == 0) listen_systemd(S, sv, line);
+}
+
 // Listens, blocks the stop signals, then serves until stopped
 static void run_server(SabfState *S, Serve *sv, const Setup *u) {
     int line = u->o.line;
-    for (int i = 0; i < u->count; ++i) {
-        Value item = IS_SEQ(u->listen) ? AS_LIST(u->listen)->items[i] : u->listen;
-        const char *text = AS_STRING(item)->chars;
-        if (text[0] == '/') listen_unix(S, sv, text, u->mode, line);
-        else listen_tcp(S, sv, text, line);
-    }
-    if (u->count == 0) listen_systemd(S, sv, line);
+    listen_all(S, sv, u->listen, u->mode, u->count, line);
 
     sigset_t mask;
     sigemptyset(&mask);
@@ -1160,30 +1291,7 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
             sabf_raise(S, ERR_VALUE, line, "%s() on_error must be \"deny\" or \"allow\", not \"%.100s\"", fname,
                        AS_STRING(on_error)->chars);
     }
-    int count = 0;
-    if (listen.type == VAL_STRING) count = 1;
-    else if (IS_SEQ(listen)) count = AS_LIST(listen)->count;
-    else if (listen.type != VAL_NIL)
-        sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not %s", fname,
-                   value_type_to_string(listen.type));
-    if (IS_SEQ(listen) && count == 0) sabf_raise(S, ERR_VALUE, line, "%s() listen is an empty list", fname);
-    bool unix_given = false;
-    for (int i = 0; i < count; ++i) {
-        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
-        if (item.type != VAL_STRING)
-            sabf_raise(S, ERR_TYPE, line, "%s() listen must be a string or a list of them, not a list holding %s", fname,
-                       value_type_to_string(item.type));
-        if (memchr(AS_STRING(item)->chars, '\0', AS_STRING(item)->len) || AS_STRING(item)->len == 0)
-            sabf_raise(S, ERR_VALUE, line, "%s() listen is empty or holds a NUL character", fname);
-        if (AS_STRING(item)->chars[0] == '/') unix_given = true;
-    }
-    if (mode.type != VAL_NIL) {
-        if (!int_like(mode))
-            sabf_raise(S, ERR_TYPE, line, "%s() mode must be an int (0o660), not %s", fname, value_type_to_string(mode.type));
-        if (mode.as.i < 0 || mode.as.i > 0777)
-            sabf_raise(S, ERR_VALUE, line, "%s() mode must be 0 to 0o777", fname);
-        if (!unix_given) sabf_raise(S, ERR_VALUE, line, "%s() mode is for a unix socket (listen=\"/path\")", fname);
-    }
+    int count = check_listen(S, fname, listen, mode, line);
     if (S->serve || S->deadline != 0)
         sabf_raise(S, ERR_VALUE, line, "%s() is already running", S->serve ? S->serve->name : fname);
     if (S->worker) sabf_raise(S, ERR_VALUE, line, "%s() can't run in a parallel() or workers() worker", fname);
@@ -1191,31 +1299,10 @@ static Value serve_start(SabfState *S, const char *fname, bool spoe, int argc, V
         sabf_raise(S, ERR_VALUE, line, "%s() stops on TERM and INT, but a signals() stream has taken %s; close it first",
                    fname, S->sig_taken & 1u << SIGTERM ? "TERM" : "INT");
 
-    audit_begin(S, fname, line);
-    for (int i = 0; i < count; ++i) {
-        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
-        audit_arg(S, AS_STRING(item)->chars, AS_STRING(item)->len);
-    }
-    if (count == 0) audit_arg(S, "systemd", 7);
-    audit_ahead(S);  // never skipped in a dry run: listening is the point
+    audit_listen(S, fname, listen, count, line);
 
-    Serve *sv = calloc(1, sizeof(Serve));
-    Conn *conns = calloc(CONN_MAX, sizeof(Conn));
-    struct pollfd *fds = calloc(1 + LISTEN_MAX + CONN_MAX, sizeof(struct pollfd));
-    short *revents = calloc(CONN_MAX, sizeof(short));
-    if (!sv || !conns || !fds || !revents) {
-        free(sv);
-        free(conns);
-        free(fds);
-        free(revents);
-        sabf_raise(S, ERR_MEMORY, line, "Out of memory");
-    }
-    sv->conns = conns;
-    sv->fds = fds;
-    sv->revents = revents;
-    sv->sfd = -1;
-    sv->unix_dir = AT_FDCWD;
-    sv->name = fname;
+    Serve *sv = new_serve(fname);
+    if (!sv) sabf_raise(S, ERR_MEMORY, line, "Out of memory");
     sv->spoe = spoe;
 
     // Everything after setjmp() goes through u (in memory), so longjmp can't clobber what it needs
@@ -1248,13 +1335,474 @@ static Value serve_spoe(SabfState *S, int argc, Value *args, int line) {
     return serve_start(S, "serve.spoe", true, 5, a, line);
 }
 
+// ---- serve.http() ----
+//
+// serve.http(listen=nil, mode=nil, proxy=false): a stream of requests, each answered with req.reply(). The server's
+// work happens inside next(), without blocking the script elsewhere: accepting, reading, sending replies and closing
+// connections whose time is up (poll()). The stream's fd is an epoll fd that watches exactly what next() would act on
+// (Conn.watched, the listeners while they accept, a timerfd set to the earliest deadline), so as an events() source
+// it's readable only when next() has something to do. One request is out at a time (Http.held), and no I/O happens
+// until it's answered, so its connection keeps its place in sv->conns. A request knows its stream by number
+// (RequestLink), so one that outlives its stream finds it gone instead of following a stale pointer.
+
+struct Http {
+    struct Http *older;      // the next in S->http
+    SabfState   *S;
+    uint64_t     id;         // RequestLink.server
+    uint64_t     serial;     // the last request handed out
+    Serve       *sv;
+    int          ep;         // the stream's fd: an epoll fd
+    int          timer;      // a timerfd at the earliest deadline, in ep
+    int          turn;       // the connection looked at first for the next request
+    bool         proxy;
+    bool         listening;  // the listeners are in ep
+    bool         held;       // request `serial` is out and not answered yet
+    bool         held_keep;  // ... its connection may stay open
+    bool         held_head;  // ... it's a HEAD request
+    bool         closing;    // being closed: answers close their connections
+    bool         finished;   // closed down: no sockets left
+    bool         dropped;    // a worker's copy
+    int          held_conn;  // ... its index in sv->conns
+    size_t       held_used;  // ... its bytes, at the start of the connection's `in`
+    char         held_text[1360];  // ... "GET /x from 10.0.0.5", for the line on stderr
+};
+typedef struct Http Http;
+
+static Http *find_http(SabfState *S, uint64_t id) {
+    for (Http *h = S->http; h; h = h->older)
+        if (h->id == id) return h;
+    return NULL;
+}
+
+// What a connection waits for: to send, to read, or nothing (its request waits for the script, or it's done)
+static short conn_interest(const Conn *c) {
+    if (c->out_len > c->out_off) return POLLOUT;
+    if (c->more || c->ended || c->close_after) return 0;
+    return POLLIN;
+}
+
+// A complete request waits for the script, with nothing unsent: no time limit. One whose answers lie unread keeps
+// the deadline of its writes, so a client that sends requests and reads nothing can't hold its place for good.
+static bool waits_on_script(const Conn *c) { return c->more && c->out_len == c->out_off; }
+
+static void http_close_conn(Http *h, int i) {
+    if (h->sv->conns[i].watched) epoll_ctl(h->ep, EPOLL_CTL_DEL, h->sv->conns[i].fd, NULL);
+    close_conn(h->sv, i);
+}
+
+// Whether a complete request waits at the start of c->in (Conn.more); a bad one is refused at once. A client that
+// shut down its side gets the requests that came in full answered, and nothing more.
+static void http_settle(const Http *h, Conn *c) {
+    if (!c->more && !c->close_after && c->len > 0) {
+        Request rq;
+        int r = parse_request(c, &rq, h->proxy);
+        if (r == 1) c->more = true;
+        else if (r > 1) plain_response(c, r);
+    }
+    if (c->ended && !c->more) c->close_after = true;
+}
+
+// The request out was answered: its bytes go, and a pipelined one may be next
+static void http_done(Http *h, Conn *c, bool closing) {
+    memmove(c->in, c->in + h->held_used, c->len - h->held_used);
+    c->len -= h->held_used;
+    h->held = false;
+    if (closing) {
+        c->close_after = true;
+        c->len = 0;
+    }
+    c->until = monotonic_seconds() + WRITE_SECONDS;  // serve_flush() moves it on once it's sent
+    http_settle(h, c);
+}
+
+// The request out wasn't answered before the next was taken, or the stream closed: 500. Plain C (no values), so it
+// can run during a collection.
+static void http_unanswered(Http *h) {
+    Conn *c = &h->sv->conns[h->held_conn];
+    bool closing = !h->held_keep || h->closing;
+    char head[128];
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n%s\r\n",
+                     closing ? "Connection: close\r\n" : "");
+    serve_queue(c, head, (size_t)n);
+    http_done(h, c, closing);
+    fflush(stdout);
+    fprintf(stderr, "serve.http: %s: not answered (500)\n", h->held_text);
+    fflush(stderr);
+}
+
+// One connection after poll(): sends, reads, and says whether it stays open
+static bool http_conn(Http *h, Conn *c, short re, double now) {
+    if (re & (POLLERR | POLLNVAL)) return false;
+    if ((re & (POLLOUT | POLLHUP)) && c->out_len > c->out_off && !serve_flush(c)) return false;
+    if ((re & (POLLIN | POLLHUP)) && conn_interest(c) == POLLIN) {
+        for (;;) {
+            if (!serve_grow(&c->in, &c->cap, c->len + 16384 + 1)) return false;
+            ssize_t n = recv(c->fd, c->in + c->len, c->cap - c->len - 1, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            if (n < 0) return false;  // the connection broke
+            if (n == 0) {
+                c->ended = true;
+                break;
+            }
+            if (c->len == 0) c->until = now + PARTIAL_SECONDS;
+            c->len += (size_t)n;
+            if (c->len > HEAD_MAX + BODY_MAX) break;  // the parser refuses it, or it's complete
+        }
+        http_settle(h, c);
+    }
+    if (c->close_after && c->out_len == 0) return false;
+    return waits_on_script(c) || now < c->until;
+}
+
+// One round of I/O, waiting up to ms (-1: until something happens) or the earliest deadline
+static void http_step(SabfState *S, Http *h, int ms, int line) {
+    Serve *sv = h->sv;
+    for (int i = sv->nconns - 1; i >= 0; --i)  // done since the last step (a reply sent in full, then closing)
+        if (sv->conns[i].close_after && sv->conns[i].out_len == 0) http_close_conn(h, i);
+    double now = monotonic_seconds(), wait = -1;
+    int n = 0;
+    if (sv->nlisten && sv->nconns < CONN_MAX) {
+        if (now >= sv->accept_after)
+            for (int i = 0; i < sv->nlisten; ++i) sv->fds[n++] = (struct pollfd){sv->listen[i], POLLIN, 0};
+        else
+            wait = sv->accept_after - now;
+    }
+    int nl = n;
+    for (int i = 0; i < sv->nconns; ++i) {
+        Conn *c = &sv->conns[i];
+        sv->fds[n++] = (struct pollfd){c->fd, conn_interest(c), 0};
+        if (waits_on_script(c)) continue;
+        double left = c->until > now ? c->until - now : 0;
+        if (wait < 0 || left < wait) wait = left;
+    }
+    int limit = wait < 0 ? -1 : wait > 3600 ? 3600000 : (int)(wait * 1000) + 1;
+    if (ms < 0 || (limit >= 0 && limit < ms)) ms = limit;
+    if (poll(sv->fds, (nfds_t)n, ms) < 0 && errno != EINTR)
+        sabf_raise(S, ERR_OS, line, "serve.http(): %s", strerror(errno));
+    uint64_t ticks;
+    if (read(h->timer, &ticks, sizeof(ticks)) < 0) {}  // it fired, or not: the deadlines are looked at below
+    int polled = sv->nconns;  // accept() only appends after them
+    for (int i = 0; i < polled; ++i) sv->revents[i] = sv->fds[nl + i].revents;
+    for (int i = 0; i < nl; ++i)
+        if (sv->fds[i].revents) accept_all(sv, sv->fds[i].fd);
+    now = monotonic_seconds();
+    for (int i = polled - 1; i >= 0; --i)  // backwards: close_conn moves the last one into the hole
+        if (!http_conn(h, &sv->conns[i], sv->revents[i], now)) http_close_conn(h, i);
+}
+
+// Before next() says "nothing yet": ep watches what the next step would act on, and the timer the earliest deadline
+static void http_arm(Http *h) {
+    Serve *sv = h->sv;
+    double now = monotonic_seconds(), first = 0;
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    bool accepting = sv->nlisten && sv->nconns < CONN_MAX && now >= sv->accept_after;
+    if (accepting != h->listening) {
+        ev.events = EPOLLIN;
+        for (int i = 0; i < sv->nlisten; ++i)
+            epoll_ctl(h->ep, accepting ? EPOLL_CTL_ADD : EPOLL_CTL_DEL, sv->listen[i], &ev);
+        h->listening = accepting;
+    }
+    if (sv->nlisten && sv->nconns < CONN_MAX && now < sv->accept_after) first = sv->accept_after;
+    for (int i = 0; i < sv->nconns; ++i) {
+        Conn *c = &sv->conns[i];
+        short want = conn_interest(c);
+        if (want != c->watched) {
+            ev.events = want == POLLOUT ? EPOLLOUT : EPOLLIN;
+            int op = !want ? EPOLL_CTL_DEL : c->watched ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+            if (epoll_ctl(h->ep, op, c->fd, &ev) == 0 || !want) c->watched = want;
+        }
+        if (!waits_on_script(c) && c->until > 0 && (first == 0 || c->until < first)) first = c->until;
+    }
+    struct itimerspec at;
+    memset(&at, 0, sizeof(at));
+    if (first > 0) {
+        at.it_value.tv_sec = (time_t)first;
+        long ns = (long)((first - (double)at.it_value.tv_sec) * 1e9);
+        at.it_value.tv_nsec = ns < 1 ? 1 : ns > 999999999 ? 999999999 : ns;
+    }
+    timerfd_settime(h->timer, TFD_TIMER_ABSTIME, &at, NULL);
+}
+
+// The next request waiting in full, round-robin over the connections; VAL_UNDEF if none
+static Value http_take(SabfState *S, Http *h) {
+    Serve *sv = h->sv;
+    for (int k = 0; k < sv->nconns; ++k) {
+        int i = (h->turn + k) % sv->nconns;
+        Conn *c = &sv->conns[i];
+        if (!c->more || c->out_len - c->out_off >= PASS_OUT) continue;  // a client that leaves answers unread waits
+        Request rq;
+        if (parse_request(c, &rq, h->proxy) != 1) {  // can't happen: `in` is as it was when checked
+            c->more = false;
+            continue;
+        }
+        RequestLink link = {h->id, h->serial + 1, false};
+        Value req = make_request(S, c, &rq, h->proxy, &link);
+        push(S, req);
+        h->serial++;
+        h->held = true;
+        h->held_conn = i;
+        h->held_used = rq.head_len + rq.body_len;
+        h->held_keep = rq.keep_alive;
+        h->held_head = rq.method_len == 4 && memcmp(rq.method, "HEAD", 4) == 0;
+        h->turn = i + 1;
+        c->more = false;
+        // for the line on stderr if it isn't answered; the method and uri can come from the client
+        ObjNamespace *ns = (ObjNamespace *)req.as.obj;
+        char method[84], uri[1204], client[64] = "";
+        const ObjString *m = AS_STRING(ns->values[0]), *u = AS_STRING(ns->values[1]);
+        safe_text(method, sizeof(method), m->chars, m->len < 20 ? m->len : 20);
+        safe_text(uri, sizeof(uri), u->chars, u->len < 300 ? u->len : 300);
+        if (ns->values[6].type == VAL_IP) {
+            scratch_reset(S);
+            format_value(S, ns->values[6], false);
+            snprintf(client, sizeof(client), " from %.50s", S->scratch);
+        }
+        snprintf(h->held_text, sizeof(h->held_text), "%s %s%s", method, uri, client);
+        pop(S, 1);
+        return req;
+    }
+    return make_undef();
+}
+
+// The next request; VAL_UNDEF when there's none by `until` (see ObjStream). The one before must have been answered.
+static Value next_http(SabfState *S, ObjStream *s, double until, int line) {
+    Http *h = s->data;
+    if (h->held) http_unanswered(h);
+    bool looked = false;
+    for (;;) {
+        Value req = http_take(S, h);
+        if (req.type != VAL_UNDEF) return req;
+        int ms;
+        if (until < 0 || !until_ms(S, until, &ms, line)) {
+            if (looked) {
+                http_arm(h);
+                return make_undef();
+            }
+            looked = true;
+            ms = 0;
+        }
+        if (ms != 0) fflush(stdout);
+        http_step(S, h, ms, line);
+    }
+}
+
+// Stops accepting, answers the request out (500) and those read in full but not taken (503), then sends what's
+// queued until `until` and closes everything. Plain C, so it can run during a collection.
+static void http_finish(Http *h, double until) {
+    if (h->finished) return;
+    h->finished = true;
+    h->closing = true;
+    Serve *sv = h->sv;
+    if (h->held) http_unanswered(h);
+    close_listeners(sv);
+    for (int i = sv->nconns - 1; i >= 0; --i) {
+        Conn *c = &sv->conns[i];
+        if (c->more) plain_response(c, 503);
+        c->more = false;
+        c->close_after = true;
+        c->len = 0;
+        if (c->out_len == 0) close_conn(sv, i);
+    }
+    while (sv->nconns > 0) {
+        for (int i = sv->nconns - 1; i >= 0; --i)
+            if (!serve_flush(&sv->conns[i]) || sv->conns[i].out_len == 0) close_conn(sv, i);
+        double left = until - monotonic_seconds();
+        if (sv->nconns == 0 || left <= 0) break;
+        for (int i = 0; i < sv->nconns; ++i) sv->fds[i] = (struct pollfd){sv->conns[i].fd, POLLOUT, 0};
+        fflush(stdout);
+        if (poll(sv->fds, (nfds_t)sv->nconns, (int)(left * 1000) + 1) < 0 && errno != EINTR) break;
+    }
+    close_sockets(sv);
+    if (h->timer >= 0) close(h->timer);
+    h->timer = -1;
+}
+
+// close(), the end of the script, or the collector: closes down, sending what's queued for up to WRITE_SECONDS
+static void close_http(ObjStream *s) {
+    Http *h = s->data;
+    if (!h) return;
+    http_finish(h, monotonic_seconds() + WRITE_SECONDS);
+    if (h->ep >= 0) close(h->ep);  // s->fd
+    for (Http **p = &h->S->http; *p; p = &(*p)->older)
+        if (*p == h) {
+            *p = h->older;
+            break;
+        }
+    free_memory(h->sv);
+    free(h);
+    s->data = NULL;
+}
+
+// In a forked worker: this process's copies of the sockets go, so it holds no port or client open. The unix
+// socket file stays: it's the parent's. A request the worker inherited then can't be answered (reply_target).
+static void drop_http(ObjStream *s) {
+    Http *h = s->data;
+    Serve *sv = h->sv;
+    for (int i = 0; i < sv->nlisten; ++i) close(sv->listen[i]);
+    for (int i = 0; i < sv->nconns; ++i) close(sv->conns[i].fd);
+    if (sv->unix_dir >= 0) close(sv->unix_dir);
+    if (h->timer >= 0) close(h->timer);
+    h->dropped = true;
+}
+
+static void format_http(ObjStream *s, char *text, size_t size) {
+    const char *on = AS_STRING(s->keep)->chars;
+    if (s->fd < 0) snprintf(text, size, "<serve.http %.60s, closed>", on);
+    else snprintf(text, size, "<serve.http %.70s>", on);
+}
+
+static const StreamOps http_ops = {NULL, NULL, format_http, drop_http, false, false};
+
+// serve.http(listen=nil, mode=nil, proxy=false)
+static Value serve_http(SabfState *S, int argc, Value *args, int line) {
+    expect_argc(S, "serve.http", argc, 0, 3, line);
+    Value listen = argc > 0 ? args[0] : make_nil(), mode = argc > 1 ? args[1] : make_nil();
+    Value proxy = argc > 2 ? args[2] : make_nil();
+    if (proxy.type != VAL_NIL && proxy.type != VAL_BOOL)
+        sabf_raise(S, ERR_TYPE, line, "serve.http() proxy must be true or false, not %s", value_type_to_string(proxy.type));
+    int count = check_listen(S, "serve.http", listen, mode, line);
+    if (S->serve) sabf_raise(S, ERR_VALUE, line, "serve.http() can't be opened in a %s() hook", S->serve->name);
+    if (S->worker) sabf_raise(S, ERR_VALUE, line, "serve.http() can't run in a parallel() or workers() worker");
+
+    ObjStream *s = new_stream(S, "serve.http");
+    Value v = object_value(&s->obj, VAL_STREAM);
+    push(S, v);
+    scratch_reset(S);  // what it listens on, for printing
+    if (count == 0) scratch_append(S, "systemd", 7);
+    for (int i = 0; i < count; ++i) {
+        Value item = IS_SEQ(listen) ? AS_LIST(listen)->items[i] : listen;
+        if (i) scratch_append(S, " ", 1);
+        scratch_append(S, AS_STRING(item)->chars, AS_STRING(item)->len);
+    }
+    s->keep = make_string(S, S->scratch, S->scratch_len);
+    audit_listen(S, "serve.http", listen, count, line);
+
+    Http *h = calloc(1, sizeof(Http));
+    Serve *sv = h ? new_serve("serve.http") : NULL;
+    if (!sv) {
+        free(h);
+        sabf_raise(S, ERR_MEMORY, line, "Out of memory");
+    }
+    h->S = S;
+    h->sv = sv;
+    h->proxy = proxy.type == VAL_BOOL && proxy.as.i;
+    h->id = ++S->http_ids;
+    h->ep = epoll_create1(EPOLL_CLOEXEC);
+    h->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    h->older = S->http;
+    S->http = h;
+    s->data = h;
+    s->fd = h->ep;
+    s->ops = &http_ops;
+    s->next = next_http;
+    s->close = close_http;  // from here on, closing frees all of it
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    if (h->ep < 0 || h->timer < 0 || epoll_ctl(h->ep, EPOLL_CTL_ADD, h->timer, &ev) != 0) {
+        int err = errno;
+        stream_close(s);
+        os_error(S, line, err, "serve.http()");
+    }
+
+    jmp_buf on_error;
+    jmp_buf *volatile outer = S->error_jmp;
+    ObjStream *volatile held = s;
+    S->error_jmp = &on_error;
+    if (setjmp(on_error) != 0) {  // a socket it can't listen on: the ones opened before it close again
+        S->error_jmp = outer;
+        stream_close(held);
+        sabf_rethrow(S);
+    }
+    listen_all(S, sv, listen, mode, count, line);
+    S->error_jmp = outer;
+    http_arm(h);
+    audit_end(S, AUDIT_NO_CODE);
+    pop(S, 1);
+    return v;
+}
+
+bool serve_is_request(Value v) {
+    if (v.type != VAL_NAMESPACE) return false;
+    const ObjNamespace *ns = (const ObjNamespace *)v.as.obj;
+    return ns->names == (const char **)request_names && ns->extra == sizeof(RequestLink);
+}
+
+// The stream a request came from, while it waits on that request; raises otherwise
+static Http *reply_target(SabfState *S, const RequestLink *link, int line) {
+    if (link->replied) sabf_raise(S, ERR_VALUE, line, "reply(): this request was answered already");
+    Http *h = find_http(S, link->server);
+    if (!h || h->finished) sabf_raise(S, ERR_VALUE, line, "reply(): the serve.http stream this request came from is closed");
+    if (h->dropped)
+        sabf_raise(S, ERR_VALUE, line,
+                   "reply(): this request came before this worker started; answer it in the script that took it");
+    if (!h->held || h->serial != link->serial)
+        sabf_raise(S, ERR_VALUE, line,
+                   "reply(): too late: the stream took the next request, so this one was answered with 500");
+    return h;
+}
+
+static const char *const reply_names[] = {"body", "status", "headers"};
+
+// req.reply(body=nil, status=200, headers=nil); v is rooted
+Value serve_request_reply(SabfState *S, Value v, Value *args, int argc, const char *const *kwnames, int kwcount,
+                          int line) {
+    expect_argc(S, "reply", argc, 0, 3, line);
+    argc = bind_keywords(S, "reply", reply_names, 3, false, args, argc, kwnames, kwcount, line);
+    int base = S->sp;
+    Value body = argc > 0 ? args[0] : make_nil(), st = argc > 1 ? args[1] : make_nil();
+    Value headers = argc > 2 ? args[2] : make_nil();
+    RequestLink *link = request_link((ObjNamespace *)v.as.obj);
+    reply_target(S, link, line);
+    int status = 200;
+    if (st.type != VAL_NIL) {
+        if (!int_like(st))
+            sabf_raise(S, ERR_TYPE, line, "reply() status must be an int, not %s", value_type_to_string(st.type));
+        if (st.as.i < 200 || st.as.i > 599)
+            sabf_raise(S, ERR_VALUE, line, "reply() status must be 200 to 599, not %lld", (long long)st.as.i);
+        status = (int)st.as.i;
+    }
+    if (headers.type != VAL_NIL && headers.type != VAL_DICT)
+        sabf_raise(S, ERR_TYPE, line, "reply() headers must be a dict, not %s", value_type_to_string(headers.type));
+    const char *type = NULL;
+    if (body.type == VAL_DICT || IS_SEQ(body)) {
+        json_encode(S, "reply", body, line);
+        body = make_string(S, S->scratch, S->scratch_len);
+        push(S, body);
+        type = "application/json";
+    } else if (body.type != VAL_NIL && body.type != VAL_STRING && body.type != VAL_BYTES) {
+        sabf_raise(S, ERR_TYPE, line, "reply() body must be a string, bytes, a dict or a list, not %s",
+                   value_type_to_string(body.type));
+    }
+    // Looked up again: making the body may have run the collector, and that may have closed an unreachable stream.
+    // Nothing below makes a value.
+    Http *h = reply_target(S, link, line);
+    Serve *sv = h->sv;
+    Conn *c = &sv->conns[h->held_conn];
+    bool closing = !h->held_keep;
+    write_response(S, sv, "reply()", status, headers, body, type, h->held_head, closing, line);
+    fflush(stdout);  // what the script printed for this request, before the client has the answer (as serve.auth)
+    serve_queue(c, sv->buf, sv->buf_len);
+    link->replied = true;
+    http_done(h, c, closing);
+    // Sent in full and closing, or the client is gone: closed now, so a client reading to the end isn't kept waiting
+    // until the script asks for the next request. Nothing is held now, so no index has to stay put.
+    if (!serve_flush(c) || (c->close_after && c->out_len == 0)) http_close_conn(h, (int)(c - sv->conns));
+    S->sp = base;
+    return make_nil();
+}
+
 static const char *const auth_params[] = {NULL, "listen", "timeout", "on_error", "mode"};
 static const char *const spoe_params[] = {NULL, "listen", "timeout", "mode"};
+static const char *const http_params[] = {"listen", "mode", "proxy"};
 
 void define_serve(SabfState *S) {
     static const BuiltinSpec specs[] = {
         {"auth", serve_auth, auth_params, 5, false},
         {"spoe", serve_spoe, spoe_params, 4, false},
+        {"http", serve_http, http_params, 3, false},
     };
-    define_namespace(S, "serve", specs, 2, NULL, 0);
+    define_namespace(S, "serve", specs, 3, NULL, 0);
 }

@@ -1,5 +1,6 @@
 NotAllowedError: Not allowed to listen on 127.0.0.1:10 (see --allow-net)
 NotAllowedError: Not allowed to listen on localhost:9 (see --allow-net)
+NotAllowedError: Not allowed to listen on 127.0.0.1:10 (see --allow-net)
 [stderr]
-NotAllowedError: Not allowed to listen on /tmp/na.sock (see --allow-net) on line 12
+NotAllowedError: Not allowed to listen on /tmp/na.sock (see --allow-net) on line 13
 [exit 1]
